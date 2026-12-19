@@ -89,12 +89,15 @@ class GroupLineEntity {
     @Column(nullable = false) String name;
     @Column(name = "unit_price", nullable = false) BigDecimal unitPrice;
     @Column(nullable = false) int quantity;
+    @Column(name = "option_ids", nullable = false) String optionIds = "";
+    String options;
 
     protected GroupLineEntity() {}
 
     GroupLineEntity(UUID groupOrderId, Line l) {
         id = UUID.randomUUID(); this.groupOrderId = groupOrderId; employeeId = l.employeeId(); itemId = l.itemId();
         categoryId = l.categoryId(); name = l.name(); unitPrice = l.unitPrice().amount(); quantity = l.quantity();
+        optionIds = l.optionIds(); options = l.options();
     }
 }
 
@@ -222,7 +225,7 @@ class JpaGroupOrderRepository implements GroupOrderRepository {
                 .collect(Collectors.groupingBy(e -> e.groupOrderId, Collectors.mapping(e -> new Member(e.employeeId, e.joinedAt), Collectors.toList())));
         Map<UUID, List<Line>> l = lines.findAllByGroupOrderIdIn(ids).stream()
                 .collect(Collectors.groupingBy(e -> e.groupOrderId, Collectors.mapping(e -> new Line(e.employeeId, e.itemId, e.categoryId, e.name,
-                        Money.of(e.unitPrice, Money.EGP), e.quantity), Collectors.toList())));
+                        Money.of(e.unitPrice, Money.EGP), e.quantity, e.optionIds, e.options), Collectors.toList())));
         Map<UUID, List<Share>> s = shares.findAllByGroupOrderIdIn(ids).stream()
                 .collect(Collectors.groupingBy(e -> e.groupOrderId, Collectors.mapping(e -> new Share(e.employeeId, Money.of(e.itemsTotal, Money.EGP),
                         Money.of(e.delivery, Money.EGP), Money.of(e.companySubsidy, Money.EGP), Money.of(e.employeePays, Money.EGP)), Collectors.toList())));

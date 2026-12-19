@@ -25,7 +25,9 @@ import java.util.function.Function;
  */
 public final class GroupCosting {
 
-    public record CartLine(UUID itemId, UUID categoryId, String name, Money unitPrice, int quantity) {
+    public record CartLine(UUID itemId, UUID categoryId, String name, Money unitPrice, int quantity, String optionIds, String options) {
+        public CartLine(UUID itemId, UUID categoryId, String name, Money unitPrice, int quantity) { this(itemId, categoryId, name, unitPrice, quantity, "", null); }
+
         public Money total() { return unitPrice.times(BigDecimal.valueOf(quantity)); }
     }
 
@@ -87,10 +89,14 @@ public final class GroupCosting {
 
     /** What the vendor prepares: the same dish ordered by several people is one line with the summed quantity. */
     public static List<OrderLineView> consolidate(List<CartLine> lines) {
-        Map<UUID, OrderLineView> byItem = new LinkedHashMap<>();
+        // the same dish with the same options is one line; different options (or a different price) stay separate
+        Map<String, OrderLineView> byItem = new LinkedHashMap<>();
         for (CartLine l : lines) {
-            byItem.merge(l.itemId(), new OrderLineView(l.itemId(), l.name(), l.unitPrice(), l.quantity(), l.total()),
-                    (a, b) -> new OrderLineView(a.itemId(), a.name(), a.unitPrice(), a.quantity() + b.quantity(), a.total().plus(b.total())));
+            String key = l.itemId() + "|" + (l.optionIds() == null ? "" : l.optionIds()) + "|" + l.name();
+            java.util.List<UUID> ids = l.optionIds() == null || l.optionIds().isEmpty() ? java.util.List.of()
+                    : java.util.Arrays.stream(l.optionIds().split(",")).map(UUID::fromString).toList();
+            byItem.merge(key, new OrderLineView(l.itemId(), l.name(), l.unitPrice(), l.quantity(), l.total(), l.options(), ids),
+                    (a, b) -> new OrderLineView(a.itemId(), a.name(), a.unitPrice(), a.quantity() + b.quantity(), a.total().plus(b.total()), a.options(), a.optionIds()));
         }
         return List.copyOf(byItem.values());
     }

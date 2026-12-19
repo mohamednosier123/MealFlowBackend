@@ -49,10 +49,10 @@ class GroupOrderController {
     record CreateRequest(@NotNull UUID vendorId, String title, Instant closesAt) {}
     record JoinRequest(@NotBlank String code) {}
     record InviteRequest(@NotNull UUID employeeId) {}
-    record ItemRequest(@NotNull UUID itemId, @PositiveOrZero int quantity) {}
+    record ItemRequest(@NotNull UUID itemId, @PositiveOrZero int quantity, List<UUID> optionIds) {}
     record MyItemsRequest(@NotNull List<@Valid ItemRequest> items) {}
 
-    record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total) {}
+    record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options, List<UUID> optionIds) {}
     record MemberResponse(UUID employeeId, String employeeName, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryShare,
                           MoneyDto companySubsidy, MoneyDto employeePays) {}
     record GroupResponse(UUID me, UUID id, String title, String shareCode, UUID organizerId, String organizerName, UUID vendorId,
@@ -135,7 +135,7 @@ class GroupOrderController {
     @PutMapping("/{id}/my-items")
     GroupResponse setMyItems(@PathVariable UUID id, @Valid @RequestBody MyItemsRequest r, @AuthenticationPrincipal Jwt jwt) {
         UUID me = employee(jwt).id();
-        return response(me, groups.setMyItems(TenantContext.require(), me, id, r.items().stream().map(i -> new OrderLineInput(i.itemId(), i.quantity())).toList()));
+        return response(me, groups.setMyItems(TenantContext.require(), me, id, r.items().stream().map(i -> new OrderLineInput(i.itemId(), i.quantity(), i.optionIds())).toList()));
     }
 
     @PostMapping("/{id}/confirm")
@@ -186,7 +186,7 @@ class GroupOrderController {
     }
 
     private static LineResponse line(OrderLineView l) {
-        return new LineResponse(l.itemId(), l.name(), MoneyDto.of(l.unitPrice()), l.quantity(), MoneyDto.of(l.total()));
+        return new LineResponse(l.itemId(), l.name(), MoneyDto.of(l.unitPrice()), l.quantity(), MoneyDto.of(l.total()), l.options(), l.optionIds());
     }
 
     private static MessageResponse message(GroupMessageView m) {

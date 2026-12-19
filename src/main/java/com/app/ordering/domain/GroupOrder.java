@@ -14,7 +14,33 @@ public record GroupOrder(UUID id, UUID tenantId, UUID organizerId, UUID vendorId
 
     public record Member(UUID employeeId, Instant joinedAt) {}
 
-    public record Line(UUID employeeId, UUID itemId, UUID categoryId, String name, Money unitPrice, int quantity) {}
+    /** optionIds: the chosen sizes/add-ons as sorted, comma-separated ids (empty for a plain item); options: readable summary. unitPrice already includes them. */
+    public record Line(UUID employeeId, UUID itemId, UUID categoryId, String name, Money unitPrice, int quantity, String optionIds, String options) {
+        public Line {
+            optionIds = optionIds == null ? "" : optionIds;
+        }
+
+        public Line(UUID employeeId, UUID itemId, UUID categoryId, String name, Money unitPrice, int quantity) { this(employeeId, itemId, categoryId, name, unitPrice, quantity, "", null); }
+
+        /** Identity of this line within one person's items: the item itself, or the item with its options. */
+        public UUID key() { return lineKey(itemId, optionIds); }
+
+        public Line withQuantity(int q) { return new Line(employeeId, itemId, categoryId, name, unitPrice, q, optionIds, options); }
+    }
+
+    /** Sorted, comma-separated ids; the stored form of a line's chosen options. */
+    public static String csv(java.util.Collection<UUID> ids) {
+        return ids == null ? "" : ids.stream().map(UUID::toString).sorted().collect(java.util.stream.Collectors.joining(","));
+    }
+
+    public static List<UUID> idsOf(String csv) {
+        if (csv == null || csv.isBlank()) return List.of();
+        return java.util.Arrays.stream(csv.split(",")).map(UUID::fromString).toList();
+    }
+
+    public static UUID lineKey(UUID itemId, String optionIds) {
+        return optionIds == null || optionIds.isEmpty() ? itemId : UUID.nameUUIDFromBytes((itemId + "|" + optionIds).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
 
     public record Share(UUID employeeId, Money itemsTotal, Money delivery, Money companySubsidy, Money employeePays) {}
 
@@ -28,7 +54,7 @@ public record GroupOrder(UUID id, UUID tenantId, UUID organizerId, UUID vendorId
 
     public Map<UUID, Integer> quantitiesOf(UUID employeeId) {
         Map<UUID, Integer> q = new HashMap<>();
-        for (Line l : lines) if (l.employeeId().equals(employeeId)) q.put(l.itemId(), l.quantity());
+        for (Line l : lines) if (l.employeeId().equals(employeeId)) q.put(l.key(), l.quantity());
         return q;
     }
 

@@ -116,7 +116,7 @@ class OrderingService implements OrderingApi {
             Money unitPrice = item.price().plus(chosen.priceDelta());
             Money lineTotal = unitPrice.times(BigDecimal.valueOf(e.getValue()));
             lines.add(new OrderLineView(item.itemId(), item.name(), unitPrice, e.getValue(), lineTotal,
-                    chosen.summary().isBlank() ? null : chosen.summary()));
+                    chosen.summary().isBlank() ? null : chosen.summary(), chosen.optionIds()));
             quoteLines.add(new QuoteLine(item.itemId().toString(), ServiceType.EXTERNAL_ORDER, item.itemId().toString(),
                     item.categoryId().toString(), vendor.id().toString(), lineTotal));
             itemsTotal = itemsTotal.plus(lineTotal);

@@ -135,7 +135,7 @@ class GroupOrderService implements GroupOrderApi {
             categories.put(p.itemId(), p.categoryId());
         }
         List<Line> lines = single.lines().stream()
-                .map(l -> new Line(employeeId, l.itemId(), categories.get(l.itemId()), l.options() == null ? l.name() : l.name() + " (" + l.options() + ")", l.unitPrice(), l.quantity())).toList();
+                .map(l -> new Line(employeeId, l.itemId(), categories.get(l.itemId()), l.name(), l.unitPrice(), l.quantity(), GroupOrder.csv(l.optionIds()), l.options())).toList();
         Instant now = Instant.now();
         GroupOrder shared = new GroupOrder(UUID.randomUUID(), tenantId, employeeId, single.vendorId(), single.vendorName(),
                 single.vendorName() + " - " + name(tenantId, employeeId), newCode(tenantId), GroupOrderStatus.valueOf(single.status().name()), single.deliveryFee(),
@@ -177,37 +177,37 @@ class GroupOrderService implements GroupOrderApi {
     public GroupOrderView setMyItems(UUID tenantId, UUID employeeId, UUID groupOrderId, List<OrderLineInput> items) {
         GroupOrder order = locked(tenantId, groupOrderId);
         requireMember(order, employeeId);
-        Map<UUID, Integer> requested = quantities(items);
+        Map<UUID, OrderLineInput> inputs = new LinkedHashMap<>();
+        Map<UUID, Integer> requested = quantities(items, inputs);
         Map<UUID, Integer> current = order.quantitiesOf(employeeId);
         ensureBeforeDeadline(order);
         GroupOrderRules.checkEdit(order.status(), current, requested);
 
         // Items that are new or increased must exist, be available and be priced by the catalog, never by the client.
         Set<UUID> needCatalog = new HashSet<>();
-        requested.forEach((itemId, qty) -> { if (qty > current.getOrDefault(itemId, 0)) needCatalog.add(itemId); });
+        requested.forEach((key, qty) -> { if (qty > current.getOrDefault(key, 0)) needCatalog.add(inputs.get(key).itemId()); });
         Map<UUID, PricedItem> priced = new HashMap<>();
         if (!needCatalog.isEmpty()) {
             for (PricedItem p : vendors.priceItems(tenantId, order.vendorId(), needCatalog)) {
                 if (!p.available()) throw new ConflictException("ITEM_UNAVAILABLE: " + p.name());
-                // Shared-order lines are keyed by item only, so an item whose size/add-on must be chosen cannot be added here yet;
-                // refusing is better than silently ordering it without the required choice.
-                if (modifiers.groupsForItem(tenantId, p.itemId()).stream().anyMatch(com.app.vendor.ModifierApi.GroupView::required)) {
-                    throw new ConflictException("OPTIONS_REQUIRED: " + p.name() + " needs a size or option, order it on its own instead of in a shared order");
-                }
                 priced.put(p.itemId(), p);
             }
         }
 
         Map<UUID, Line> mineBefore = new HashMap<>();
-        for (Line l : order.lines()) if (l.employeeId().equals(employeeId)) mineBefore.put(l.itemId(), l);
+        for (Line l : order.lines()) if (l.employeeId().equals(employeeId)) mineBefore.put(l.key(), l);
         List<Line> lines = new ArrayList<>(order.lines().stream().filter(l -> !l.employeeId().equals(employeeId)).toList());
         for (Map.Entry<UUID, Integer> e : requested.entrySet()) {
             Line old = mineBefore.get(e.getKey());
             if (old != null) {
-                lines.add(new Line(employeeId, old.itemId(), old.categoryId(), old.name(), old.unitPrice(), e.getValue()));
+                lines.add(old.withQuantity(e.getValue()));
             } else {
-                PricedItem p = priced.get(e.getKey());
-                lines.add(new Line(employeeId, p.itemId(), p.categoryId(), p.name(), p.price(), e.getValue()));
+                OrderLineInput in = inputs.get(e.getKey());
+                PricedItem p = priced.get(in.itemId());
+                // sizes and add-ons are validated and priced here from the catalog, never taken from the client
+                com.app.vendor.ModifierApi.Resolved chosen = modifiers.resolve(tenantId, p.itemId(), in.optionIds());
+                lines.add(new Line(employeeId, p.itemId(), p.categoryId(), p.name(), p.price().plus(chosen.priceDelta()), e.getValue(),
+                        GroupOrder.csv(chosen.optionIds()), chosen.summary().isBlank() ? null : chosen.summary()));
             }
         }
 
@@ -334,7 +334,7 @@ class GroupOrderService implements GroupOrderApi {
         Map<UUID, List<CartLine>> byEmployee = new LinkedHashMap<>();
         for (Member m : order.members()) byEmployee.put(m.employeeId(), new ArrayList<>());
         for (Line l : order.lines()) byEmployee.computeIfAbsent(l.employeeId(), k -> new ArrayList<>())
-                .add(new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity()));
+                .add(new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity(), l.optionIds(), l.options()));
         List<MemberCart> carts = byEmployee.entrySet().stream().map(e -> new MemberCart(e.getKey(), e.getValue())).toList();
 
         GroupCosting.Result result = GroupCosting.compute(Money.EGP, order.deliveryFee(), carts,
@@ -398,15 +398,17 @@ class GroupOrderService implements GroupOrderApi {
 
     /** "1× Foul, 3× Falafel": what the vendor prepares, for notifications. */
     private static String summary(GroupOrder o) {
-        return GroupCosting.consolidate(o.lines().stream().map(l -> new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity())).toList())
+        return GroupCosting.consolidate(o.lines().stream().map(l -> new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity(), l.optionIds(), l.options())).toList())
                 .stream().map(l -> l.quantity() + "× " + l.name()).collect(java.util.stream.Collectors.joining(", "));
     }
 
     /** What changed in one person's list: "+1× Potato, -1× Falafel". */
+    private static String display(Line l) { return l.options() == null ? l.name() : l.name() + " (" + l.options() + ")"; }
+
     private static String describe(Map<UUID, Integer> before, Map<UUID, Integer> after, List<Line> oldLines, List<Line> newLines) {
         Map<UUID, String> names = new HashMap<>();
-        for (Line l : oldLines) names.put(l.itemId(), l.name());
-        for (Line l : newLines) names.put(l.itemId(), l.name());
+        for (Line l : oldLines) names.put(l.key(), display(l));
+        for (Line l : newLines) names.put(l.key(), display(l));
         Set<UUID> ids = new java.util.TreeSet<>(Comparator.<UUID, String>comparing(id -> names.getOrDefault(id, id.toString())).thenComparing(UUID::toString));
         ids.addAll(before.keySet());
         ids.addAll(after.keySet());
@@ -458,14 +460,17 @@ class GroupOrderService implements GroupOrderApi {
         return company.findEmployee(tenantId, employeeId).map(EmployeeView::fullName).orElse("");
     }
 
-    private static Map<UUID, Integer> quantities(List<OrderLineInput> items) {
+    /** Quantities per line key (item, or item with its options); inputs remembers what was asked for under each key. */
+    private static Map<UUID, Integer> quantities(List<OrderLineInput> items, Map<UUID, OrderLineInput> inputs) {
         Map<UUID, Integer> merged = new LinkedHashMap<>();
         if (items != null) {
             for (OrderLineInput i : items) {
                 if (i.itemId() == null || i.quantity() < 0 || i.quantity() > MAX_QUANTITY) {
                     throw new DomainException("Each quantity must be between 0 and " + MAX_QUANTITY);
                 }
-                merged.merge(i.itemId(), i.quantity(), Integer::sum);
+                UUID key = GroupOrder.lineKey(i.itemId(), GroupOrder.csv(i.optionIds()));
+                inputs.putIfAbsent(key, i);
+                merged.merge(key, i.quantity(), Integer::sum);
             }
         }
         merged.values().removeIf(q -> q <= 0);
@@ -489,13 +494,13 @@ class GroupOrderService implements GroupOrderApi {
         for (Member m : o.members()) {
             List<OrderLineView> lines = o.lines().stream().filter(l -> l.employeeId().equals(m.employeeId()))
                     .map(l -> new OrderLineView(l.itemId(), l.name(), l.unitPrice(), l.quantity(),
-                            l.unitPrice().times(java.math.BigDecimal.valueOf(l.quantity())))).toList();
+                            l.unitPrice().times(java.math.BigDecimal.valueOf(l.quantity())), l.options(), GroupOrder.idsOf(l.optionIds()))).toList();
             Share s = shareOf.get(m.employeeId());
             members.add(new GroupMemberView(m.employeeId(), name(tenantId, m.employeeId()), lines,
                     s == null ? zero : s.itemsTotal(), s == null ? zero : s.delivery(), s == null ? zero : s.companySubsidy(),
                     s == null ? zero : s.employeePays()));
         }
-        List<CartLine> all = o.lines().stream().map(l -> new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity())).toList();
+        List<CartLine> all = o.lines().stream().map(l -> new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity(), l.optionIds(), l.options())).toList();
         Money items = zero, subsidy = zero, pay = zero;
         for (Share s : o.shares()) { items = items.plus(s.itemsTotal()); subsidy = subsidy.plus(s.companySubsidy()); pay = pay.plus(s.employeePays()); }
         boolean deadlineOpen=o.closesAt()==null||o.closesAt().isAfter(Instant.now());

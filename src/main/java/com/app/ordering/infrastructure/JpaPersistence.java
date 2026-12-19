@@ -77,6 +77,7 @@ class OrderItemEntity {
     @Column(nullable = false) int quantity;
     @Column(nullable = false) BigDecimal total;
     String options;
+    @Column(name = "option_ids", nullable = false) String optionIds = "";
 
     protected OrderItemEntity() {}
 
@@ -84,11 +85,12 @@ class OrderItemEntity {
         OrderItemEntity e = new OrderItemEntity();
         e.id = UUID.randomUUID(); e.orderId = orderId; e.itemId = l.itemId(); e.name = l.name();
         e.unitPrice = l.unitPrice().amount(); e.quantity = l.quantity(); e.total = l.total().amount(); e.options = l.options();
+        e.optionIds = com.app.ordering.domain.GroupOrder.csv(l.optionIds());
         return e;
     }
 
     OrderLineView toView() {
-        return new OrderLineView(itemId, name, Money.of(unitPrice, Money.EGP), quantity, Money.of(total, Money.EGP), options);
+        return new OrderLineView(itemId, name, Money.of(unitPrice, Money.EGP), quantity, Money.of(total, Money.EGP), options, com.app.ordering.domain.GroupOrder.idsOf(optionIds));
     }
 }
 
