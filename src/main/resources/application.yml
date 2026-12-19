@@ -38,6 +38,8 @@ app:
     enabled: ${MAIL_ENABLED:false}
     from: ${MAIL_FROM:no-reply@mealflow.local}
     poll-ms: ${MAIL_OUTBOX_POLL_MS:15000}
+  delivery:
+    average-speed-kmh: ${DELIVERY_AVERAGE_SPEED_KMH:25}   # used to estimate arrival; not a routing engine
   payments:
     sandbox:
       enabled: ${PAYMENTS_SANDBOX:false}   # true: CARD, FAWRY and INSTAPAY use a pretend provider (no account needed)

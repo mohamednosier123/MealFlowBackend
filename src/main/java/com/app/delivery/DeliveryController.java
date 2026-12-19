@@ -24,15 +24,36 @@ class DeliveryController {
     private final OrderingApi orders;
     private final CompanyApi company;
     private final com.app.audit.AuditService audit;
-    DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit){
-        this.db=db;this.orders=orders;this.company=company;this.audit=audit;
+    private final double speedKmh;
+    DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit,
+                       @org.springframework.beans.factory.annotation.Value("${app.delivery.average-speed-kmh:25}") double speedKmh){
+        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.speedKmh=speedKmh;
     }
+
+    record DestinationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
+        @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,@Size(max=200) String label){}
+    record DestinationView(BigDecimal latitude,BigDecimal longitude,String label){}
+
+    @PutMapping("/company/delivery-destination")
+    @PreAuthorize("hasRole('COMPANY_ADMIN')")
+    DestinationView setDestination(@Valid @RequestBody DestinationRequest r){
+        db.update("insert into delivery_destinations(tenant_id,latitude,longitude,label) values(?,?,?,?) on conflict(tenant_id) do update set latitude=excluded.latitude,longitude=excluded.longitude,label=excluded.label,updated_at=now()",
+            TenantContext.require(),r.latitude(),r.longitude(),r.label());
+        return new DestinationView(r.latitude(),r.longitude(),r.label());
+    }
+
+    @GetMapping("/company/delivery-destination")
+    DestinationView destination(){
+        return db.query("select latitude,longitude,label from delivery_destinations where tenant_id=?",(rs,n)->new DestinationView(rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getString(3)),TenantContext.require())
+            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"No delivery destination set"));
+    }
+
     record AssignRequest(@NotNull UUID driverUserId,OffsetDateTime estimatedAt){}
     record LocationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
         @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,@PositiveOrZero Double accuracyMeters){}
     record StatusRequest(@NotBlank String status){}
     record TrackingView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,BigDecimal latitude,
-        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt){}
+        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt,Integer etaMinutes,Integer distanceMeters){}
     record DriverDeliveryView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,OffsetDateTime updatedAt){}
 
     @PostMapping("/orders/{orderId}/delivery/assign")
@@ -69,6 +90,11 @@ class DeliveryController {
         if(updated==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Active delivery not found");
         db.update("insert into delivery_location_history(id,tenant_id,delivery_id,latitude,longitude,accuracy_meters) values(?,?,?,?,?,?)",
             UUID.randomUUID(),tenant,deliveryId,r.latitude(),r.longitude(),r.accuracyMeters());
+        // every position refreshes the estimated arrival, so the employee sees a live "about N minutes"
+        db.query("select latitude,longitude from delivery_destinations where tenant_id=?",(rs,n)->new double[]{rs.getDouble(1),rs.getDouble(2)},tenant).stream().findFirst().ifPresent(d->{
+            var eta=EtaCalculator.estimate(r.latitude().doubleValue(),r.longitude().doubleValue(),d[0],d[1],speedKmh);
+            db.update("update delivery_assignments set estimated_at=now()+(?*interval '1 minute') where tenant_id=? and id=?",eta.minutes(),tenant,deliveryId);
+        });
     }
 
     @PostMapping("/driver/deliveries/{deliveryId}/status")
@@ -125,10 +151,17 @@ class DeliveryController {
                 .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND)).id();
             if(!order.employeeId().equals(employee)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         }
+        double[] dest=db.query("select latitude,longitude from delivery_destinations where tenant_id=?",(rs,n)->new double[]{rs.getDouble(1),rs.getDouble(2)},tenant).stream().findFirst().orElse(null);
         return db.query("select id,order_id,status,estimated_at,latitude,longitude,accuracy_meters,last_location_at from delivery_assignments where tenant_id=? and order_id=?",
-            (rs,n)->new TrackingView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
-                rs.getObject(4,OffsetDateTime.class),rs.getBigDecimal(5),rs.getBigDecimal(6),
-                rs.getObject(7)==null?null:rs.getDouble(7),rs.getObject(8,OffsetDateTime.class)),tenant,orderId)
+            (rs,n)->{
+                BigDecimal lat=rs.getBigDecimal(5),lon=rs.getBigDecimal(6);
+                String status=rs.getString(3);
+                boolean active=!status.equals("DELIVERED")&&!status.equals("FAILED");
+                EtaCalculator.Eta eta=dest!=null&&lat!=null&&lon!=null&&active?EtaCalculator.estimate(lat.doubleValue(),lon.doubleValue(),dest[0],dest[1],speedKmh):null;
+                return new TrackingView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),status,
+                    rs.getObject(4,OffsetDateTime.class),lat,lon,
+                    rs.getObject(7)==null?null:rs.getDouble(7),rs.getObject(8,OffsetDateTime.class),eta==null?null:eta.minutes(),eta==null?null:eta.distanceMeters());
+            },tenant,orderId)
             .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery not assigned yet"));
     }
 }
