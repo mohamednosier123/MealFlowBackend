@@ -15,7 +15,18 @@ jobs:
           java-version: 21
           cache: maven
       # Docker is on the runner, so the Testcontainers tests run against a real PostgreSQL.
-      - run: mvn -B verify
+      - name: Build and test
+        shell: bash
+        run: |
+          set +e
+          mvn -B verify 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            # Put the first errors where they can be read without opening the full log.
+            summary=$(grep -E "\[ERROR\]|Tests run:.*(Failures: [1-9]|Errors: [1-9])|COMPILATION" build.log | head -60 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Build failed::${summary}"
+          fi
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
