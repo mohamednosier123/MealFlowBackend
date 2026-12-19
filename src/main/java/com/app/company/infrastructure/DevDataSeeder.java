@@ -1,0 +1,66 @@
+package com.app.company.infrastructure;
+
+import com.app.company.AddEmployeeCommand;
+import com.app.company.CompanyApi;
+import com.app.company.DemoTenantSeeded;
+import com.app.company.RegisterCompanyCommand;
+import com.app.identity.IdentityApi;
+import com.app.identity.RegisterUserCommand;
+import com.app.identity.Role;
+import com.app.identity.UserView;
+import java.util.Set;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
+
+/**
+ * Local development only (profile "dev"). Safe to run on every start: it creates only what is missing, so a database
+ * seeded by an older version gets the newer demo accounts, menus and policies without being reset.
+ */
+@Component
+@Profile("dev")
+class DevDataSeeder implements ApplicationRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(DevDataSeeder.class);
+    private static final String PASSWORD = "ChangeMe-123!";
+    private static final String ADMIN_EMAIL = "admin@demo.local";
+
+    private final IdentityApi identity;
+    private final CompanyApi company;
+    private final ApplicationEventPublisher events;
+
+    DevDataSeeder(IdentityApi identity, CompanyApi company, ApplicationEventPublisher events) {
+        this.identity = identity;
+        this.company = company;
+        this.events = events;
+    }
+
+    @Override
+    public void run(ApplicationArguments args) {
+        if (identity.findByEmail("root@mealflow.local").isEmpty()) {
+            identity.registerUser(new RegisterUserCommand(new UUID(0, 0), "root@mealflow.local", PASSWORD, Set.of(Role.SUPER_ADMIN)));
+        }
+        UserView admin = identity.findByEmail(ADMIN_EMAIL).orElse(null);
+        UUID tenant = admin != null
+                ? admin.tenantId()
+                : company.registerCompany(new RegisterCompanyCommand("Demo Co", "Demo Admin", ADMIN_EMAIL, PASSWORD)).id();
+
+        ensureEmployee(tenant, "Demo Employee", "employee@demo.local", Set.of());
+        ensureEmployee(tenant, "Demo Vendor Manager", "vendor@demo.local", Set.of(Role.VENDOR_MANAGER));
+
+        // Other modules add their own demo data when it is missing (each listener checks first).
+        events.publishEvent(new DemoTenantSeeded(tenant));
+        log.info("Dev data ready: root@mealflow.local, admin@demo.local, vendor@demo.local, employee@demo.local (password {})", PASSWORD);
+    }
+
+    private void ensureEmployee(UUID tenant, String name, String email, Set<Role> roles) {
+        if (identity.findByEmail(email).isEmpty()) {
+            company.addEmployee(tenant, new AddEmployeeCommand(name, email, PASSWORD, null, roles));
+        }
+    }
+}

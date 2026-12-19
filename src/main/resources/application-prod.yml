@@ -1,0 +1,10 @@
+# Production: every secret comes from the environment or a secret manager. Nothing here is a default credential.
+logging:
+  structured:
+    format:
+      console: ecs
+server:
+  forward-headers-strategy: framework
+  error:
+    include-message: never
+    include-stacktrace: never

@@ -1,0 +1,44 @@
+package com.app.ledger;
+
+import com.app.costallocation.AllocationResult;
+import com.app.shared.Money;
+import java.time.ZonedDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Public contract of the ledger. Every posting needs an idempotency key: repeating a request with the same key
+ * returns the original transaction and writes nothing. Participant ids in allocations are employee ids.
+ */
+public interface LedgerApi {
+    PostedTransaction postOrderCharge(UUID tenantId, UUID orderId, AllocationResult allocation, UUID actorId, String idempotencyKey);
+
+    /** Charges an employee for a buffet reservation without applying a meal subsidy. */
+    PostedTransaction postBuffetCharge(UUID tenantId, UUID employeeId, UUID buffetSessionId, Money amount, UUID actorId, String idempotencyKey);
+
+    /** An employee settles part of what they owe, in cash to a collector or online. */
+    PostedTransaction postPayment(UUID tenantId, UUID employeeId, UUID orderId, Money amount, PaymentChannel channel,
+                                  UUID collectorEmployeeId, UUID actorId, String idempotencyKey);
+
+    /** Money leaves the collector's cash (or online clearing) to pay the vendor. */
+    PostedTransaction postVendorSettlement(UUID tenantId, UUID orderId, Money amount, LedgerAccount source,
+                                           UUID holderEmployeeId, UUID actorId, String idempotencyKey);
+
+    /** Pays money back to an employee who has a credit balance. */
+    PostedTransaction postRefundPayout(UUID tenantId, UUID employeeId, UUID orderId, Money amount, LedgerAccount source,
+                                       UUID holderEmployeeId, UUID actorId, String idempotencyKey);
+
+    /** Exact reversing transaction (reason: CANCELLATION_ADJUSTMENT or CORRECTION). A transaction can be reversed only once. */
+    PostedTransaction reverse(UUID tenantId, UUID transactionId, TransactionType reason, UUID actorId, String idempotencyKey);
+
+    WalletView wallet(UUID tenantId, UUID employeeId, ZonedDateTime at);
+
+    List<LedgerEntryView> history(UUID tenantId, UUID employeeId, int page, int size);
+
+    RemainingAllowance remainingAllowance(UUID tenantId, UUID employeeId, ZonedDateTime at);
+
+    AllowancePolicy setAllowance(UUID tenantId, AllowancePolicy policy);
+
+    Optional<AllowancePolicy> companyAllowance(UUID tenantId);
+}

@@ -1,0 +1,76 @@
+package com.app.notification.domain;
+
+import com.app.notification.NotificationType;
+import java.util.Map;
+
+/** Wording of every notification in Arabic and English. Placeholders: {actor} {title} {vendor} {detail} {status}. */
+public final class NotificationTemplates {
+
+    public record Rendered(String title, String body) {}
+
+    private NotificationTemplates() {}
+
+    public static Rendered render(NotificationType type, String language, Map<String, String> params) {
+        boolean ar = "ar".equalsIgnoreCase(language);
+        String[] text = switch (type) {
+            case GROUP_INVITED -> ar ? new String[] {"تمت دعوتك إلى طلب مشترك", "{actor} دعاك تنضم لطلب «{title}» من {vendor}"}
+                    : new String[] {"You were invited to a shared order", "{actor} invited you to \"{title}\" at {vendor}"};
+            case GROUP_JOINED -> ar ? new String[] {"{actor} انضم إلى الطلب", "«{title}»"} : new String[] {"{actor} joined the order", "\"{title}\""};
+            case GROUP_ITEMS_CHANGED -> ar ? new String[] {"{actor} عدّل الطلب", "{detail}"} : new String[] {"{actor} updated the order", "{detail}"};
+            case GROUP_CONFIRMED -> ar ? new String[] {"تم إرسال الطلب للمطعم", "{actor} أكد الطلب «{title}» من {vendor}"}
+                    : new String[] {"The order was sent to the vendor", "{actor} confirmed \"{title}\" at {vendor}"};
+            case GROUP_STATUS, ORDER_STATUS -> statusText(params.getOrDefault("status", ""), ar);
+            case GROUP_NUDGE -> ar ? new String[] {"{actor} بيطلب منك تضيف أصنافك", "الطلب «{title}» من {vendor}"}
+                    : new String[] {"{actor} asks you to add your items", "Order \"{title}\" at {vendor}"};
+            case GROUP_MESSAGE -> ar ? new String[] {"{actor} في «{title}»", "{detail}"} : new String[] {"{actor} in \"{title}\"", "{detail}"};
+            case VENDOR_NEW_ORDER -> ar ? new String[] {"طلب جديد", "{actor}: {detail}"} : new String[] {"New order", "{actor}: {detail}"};
+            case VENDOR_CALL -> ar ? new String[] {"مكالمة من التطبيق", "{actor} بيتصل بيك بخصوص طلب من {vendor}"}
+                    : new String[] {"Incoming app call", "{actor} is calling you about an order from {vendor}"};
+            case CALL_OUTCOME -> ar ? new String[] {"{actor} كلم المطعم", "{detail}"} : new String[] {"{actor} spoke with the vendor", "{detail}"};
+            case VENDOR_ORDER_UPDATED -> ar ? new String[] {"تم تعديل طلب", "{actor} غيّر «{title}»: {detail}"}
+                    : new String[] {"An order was updated", "{actor} changed \"{title}\": {detail}"};
+            case LOW_STOCK -> ar ? new String[] {"المخزون قرب يخلص", "{title} · المتاح {detail}"}
+                    : new String[] {"Low stock alert", "{title} · available {detail}"};
+        };
+        String body = text[1];
+        if (type == NotificationType.CALL_OUTCOME) body = outcomeText(params.getOrDefault("outcome", ""), params.getOrDefault("eta", ""), ar);
+        if (type == NotificationType.GROUP_STATUS || type == NotificationType.ORDER_STATUS) {
+            body = params.getOrDefault("title", "").isBlank() ? (ar ? "من {vendor}" : "From {vendor}") : (ar ? "«{title}» من {vendor}" : "\"{title}\" at {vendor}");
+        }
+        return new Rendered(fill(text[0], params), fill(body, params));
+    }
+
+    /** What the vendor told the caller, in words: "The vendor confirmed - about 20 minutes". */
+    private static String outcomeText(String outcome, String eta, boolean ar) {
+        String text = switch (outcome) {
+            case "CONFIRMED" -> ar ? "المطعم أكد الطلب" : "The vendor confirmed the order";
+            case "REFUSED" -> ar ? "المطعم مش قادر ينفذ الطلب" : "The vendor cannot make the order";
+            case "DELAYED" -> ar ? "الطلب هيتأخر" : "The order will be late";
+            case "CHANGED" -> ar ? "في صنف اتغير في الطلب" : "Something in the order was replaced";
+            case "ON_THE_WAY" -> ar ? "الطلب في الطريق" : "The order is on the way";
+            case "DELIVERED" -> ar ? "الطلب وصل" : "The order arrived";
+            default -> ar ? "تم التواصل مع المطعم" : "Spoke with the vendor";
+        };
+        return eta.isBlank() ? text : text + (ar ? " - حوالي " + eta + " دقيقة" : " - about " + eta + " minutes");
+    }
+
+    private static String[] statusText(String status, boolean ar) {
+        String title = switch (status) {
+            case "SUBMITTED" -> ar ? "تم إرسال الطلب" : "Order sent";
+            case "ACCEPTED" -> ar ? "المطعم قبل طلبك" : "The vendor accepted your order";
+            case "PREPARING" -> ar ? "جاري تحضير طلبك" : "Your order is being prepared";
+            case "READY" -> ar ? "طلبك جاهز" : "Your order is ready";
+            case "DELIVERED" -> ar ? "تم تسليم طلبك" : "Your order was delivered";
+            case "REJECTED" -> ar ? "المطعم رفض طلبك" : "The vendor rejected your order";
+            case "CANCELLED" -> ar ? "تم إلغاء الطلب" : "The order was cancelled";
+            default -> ar ? "تحديث على طلبك" : "Order update";
+        };
+        return new String[] {title, ""};
+    }
+
+    private static String fill(String template, Map<String, String> params) {
+        String out = template;
+        for (String key : new String[] {"actor", "title", "vendor", "detail", "status"}) out = out.replace("{" + key + "}", params.getOrDefault(key, ""));
+        return out;
+    }
+}

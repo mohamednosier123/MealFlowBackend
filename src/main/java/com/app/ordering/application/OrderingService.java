@@ -1,0 +1,234 @@
+package com.app.ordering.application;
+
+import com.app.company.CompanyApi;
+import com.app.company.EmployeeView;
+import com.app.costallocation.AllocationRequest;
+import com.app.costallocation.AllocationResult;
+import com.app.costallocation.AllocationRule;
+import com.app.costallocation.CostAllocationApi;
+import com.app.costallocation.Participant;
+import com.app.costallocation.ParticipantAllocation;
+import com.app.costallocation.SharedAmount;
+import com.app.ledger.LedgerApi;
+import com.app.ledger.PostedTransaction;
+import com.app.ledger.RemainingAllowance;
+import com.app.ledger.TransactionType;
+import com.app.ordering.OrderAction;
+import com.app.ordering.OrderLineInput;
+import com.app.ordering.OrderLineView;
+import com.app.ordering.OrderStatus;
+import com.app.ordering.OrderQuoteView;
+import com.app.ordering.OrderStatusChanged;
+import com.app.ordering.OrderView;
+import com.app.ordering.OrderingApi;
+import com.app.ordering.PaymentStatus;
+import com.app.ordering.PlaceOrderCommand;
+import com.app.ordering.domain.Actor;
+import com.app.ordering.domain.Order;
+import com.app.ordering.domain.OrderRepository;
+import com.app.ordering.domain.OrderStateMachine;
+import com.app.pricing.EmployeeLimits;
+import com.app.pricing.PricingApi;
+import com.app.pricing.Quote;
+import com.app.pricing.QuoteLine;
+import com.app.pricing.QuoteRequest;
+import com.app.pricing.ServiceType;
+import com.app.shared.ConflictException;
+import com.app.shared.DomainException;
+import com.app.shared.Money;
+import com.app.shared.NotFoundException;
+import com.app.vendor.ModifierApi;
+import com.app.vendor.PricedItem;
+import com.app.vendor.VendorApi;
+import com.app.vendor.VendorView;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Place order = price from the catalog, quote the subsidy, allocate, post to the ledger and save, all in one transaction.
+ * If any step fails nothing is kept: no order without its charge and no charge without its order.
+ */
+@Service
+@Transactional
+class OrderingService implements OrderingApi {
+
+    private static final int MAX_LINES = 40;
+    private static final int MAX_QUANTITY = 50;
+
+    private final OrderRepository orders;
+    private final VendorApi vendors;
+    private final ModifierApi modifiers;
+    private final PricingApi pricing;
+    private final CostAllocationApi allocation;
+    private final LedgerApi ledger;
+    private final CompanyApi company;
+    private final ApplicationEventPublisher events;
+    private final ZoneId zone;
+
+    OrderingService(OrderRepository orders, VendorApi vendors, ModifierApi modifiers, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
+                    CompanyApi company, ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.orders = orders;
+        this.vendors = vendors;
+        this.modifiers = modifiers;
+        this.pricing = pricing;
+        this.allocation = allocation;
+        this.ledger = ledger;
+        this.company = company;
+        this.events = events;
+        this.zone = ZoneId.of(zone);
+    }
+
+    private record Computed(VendorView vendor, List<OrderLineView> lines, Money itemsTotal, Quote quote, AllocationResult allocated) {}
+
+    /** The single pricing path used by both the preview and the real order, so they can never disagree. */
+    private Computed compute(UUID tenantId, UUID employeeId, PlaceOrderCommand cmd) {
+        EmployeeView employee = company.findEmployee(tenantId, employeeId).orElseThrow(() -> new NotFoundException("Employee not found"));
+        VendorView vendor = vendors.findVendor(tenantId, cmd.vendorId()).orElseThrow(() -> new NotFoundException("Vendor not found"));
+        if (!vendor.active()) throw new ConflictException("VENDOR_INACTIVE: " + vendor.name() + " is not taking orders");
+
+        Map<LineKey, Integer> quantities = mergeLines(cmd.lines());
+        Map<UUID, PricedItem> priced = new LinkedHashMap<>();
+        java.util.Set<UUID> itemIds = new java.util.LinkedHashSet<>();
+        for (LineKey k : quantities.keySet()) itemIds.add(k.itemId());
+        for (PricedItem p : vendors.priceItems(tenantId, vendor.id(), itemIds)) priced.put(p.itemId(), p);
+
+        List<OrderLineView> lines = new ArrayList<>();
+        List<QuoteLine> quoteLines = new ArrayList<>();
+        Money itemsTotal = Money.zero(Money.EGP);
+        int totalQuantity = 0;
+        for (Map.Entry<LineKey, Integer> e : quantities.entrySet()) {
+            PricedItem item = priced.get(e.getKey().itemId());
+            if (!item.available()) throw new ConflictException("ITEM_UNAVAILABLE: " + item.name());
+            // Sizes and add-ons are validated and priced here, on the server, from the catalog.
+            ModifierApi.Resolved chosen = modifiers.resolve(tenantId, item.itemId(), e.getKey().optionIds());
+            Money unitPrice = item.price().plus(chosen.priceDelta());
+            Money lineTotal = unitPrice.times(BigDecimal.valueOf(e.getValue()));
+            lines.add(new OrderLineView(item.itemId(), item.name(), unitPrice, e.getValue(), lineTotal,
+                    chosen.summary().isBlank() ? null : chosen.summary()));
+            quoteLines.add(new QuoteLine(item.itemId().toString(), ServiceType.EXTERNAL_ORDER, item.itemId().toString(),
+                    item.categoryId().toString(), vendor.id().toString(), lineTotal));
+            itemsTotal = itemsTotal.plus(lineTotal);
+            totalQuantity += e.getValue();
+        }
+
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        RemainingAllowance remaining = ledger.remainingAllowance(tenantId, employeeId, now);
+        Quote quote = pricing.quote(tenantId, new QuoteRequest(Money.EGP,
+                employee.departmentId() == null ? null : employee.departmentId().toString(), now, quoteLines, vendor.deliveryFee(),
+                new EmployeeLimits(remaining.perOrderCap(), remaining.daily(), remaining.monthly())));
+
+        AllocationResult allocated = allocation.allocate(new AllocationRequest(Money.EGP,
+                List.of(new Participant(employeeId, itemsTotal, totalQuantity)), null,
+                SharedAmount.of(vendor.deliveryFee(), AllocationRule.EQUAL), null,
+                SharedAmount.of(quote.totalSubsidy(), AllocationRule.EQUAL)));
+        return new Computed(vendor, lines, itemsTotal, quote, allocated);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderQuoteView quote(UUID tenantId, UUID employeeId, PlaceOrderCommand cmd) {
+        Computed c = compute(tenantId, employeeId, cmd);
+        ParticipantAllocation mine = c.allocated().lines().get(0);
+        return new OrderQuoteView(c.vendor().id(), c.vendor().name(), c.lines(), c.itemsTotal(), c.vendor().deliveryFee(),
+                c.quote().deliverySubsidy(), mine.companySubsidy(), mine.employeePays(), c.quote().notes());
+    }
+
+    @Override
+    public OrderView placeOrder(UUID tenantId, UUID employeeId, PlaceOrderCommand cmd, String idempotencyKey) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            Optional<Order> existing = orders.findByIdempotencyKey(tenantId, employeeId, idempotencyKey);
+            if (existing.isPresent()) return view(tenantId, existing.get());
+        }
+        Computed c = compute(tenantId, employeeId, cmd);
+        ParticipantAllocation mine = c.allocated().lines().get(0);
+
+        UUID orderId = UUID.randomUUID();
+        PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), employeeId, "order-" + orderId);
+        Order order = orders.save(new Order(orderId, tenantId, employeeId, c.vendor().id(), c.vendor().name(), OrderStatus.SUBMITTED,
+                PaymentStatus.UNPAID, c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),
+                cmd.note(), idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey, charge.transactionId(), Instant.now(), null));
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED));
+        return view(tenantId, order);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<OrderView> findOrder(UUID tenantId, UUID orderId) {
+        return orders.findById(tenantId, orderId).map(o -> view(tenantId, o));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderView> myOrders(UUID tenantId, UUID employeeId, int page, int size) {
+        return orders.findByEmployee(tenantId, employeeId, page, size).stream().map(o -> view(tenantId, o)).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderView> orders(UUID tenantId, OrderStatus status, int page, int size) {
+        return orders.findAll(tenantId, status, page, size).stream().filter(o -> o.status() != OrderStatus.SHARED)   // shared orders are handled as group orders
+                .map(o -> view(tenantId, o)).toList();
+    }
+
+    @Override
+    public OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId) {
+        Order order = load(tenantId, orderId);
+        if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        return move(tenantId, order, OrderAction.CANCEL, Actor.EMPLOYEE, employeeId);
+    }
+
+    @Override
+    public OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId) {
+        return move(tenantId, load(tenantId, orderId), action, Actor.STAFF, actorEmployeeId);
+    }
+
+    private OrderView move(UUID tenantId, Order order, OrderAction action, Actor actor, UUID actorId) {
+        OrderStatus next = OrderStateMachine.apply(order.status(), action, actor);
+        if (OrderStateMachine.releasesMoney(next)) {
+            ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CANCELLATION_ADJUSTMENT, actorId, "reverse-" + order.id());
+        }
+        Order saved = orders.save(order.withStatus(next));
+        events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), next));
+        return view(tenantId, saved);
+    }
+
+    private Order load(UUID tenantId, UUID orderId) {
+        return orders.findById(tenantId, orderId).orElseThrow(() -> new NotFoundException("Order not found"));
+    }
+
+    /** The same item with different options is a different line; the same item with the same options is merged. */
+    private record LineKey(UUID itemId, List<UUID> optionIds) {}
+
+    private static Map<LineKey, Integer> mergeLines(List<OrderLineInput> input) {
+        if (input == null || input.isEmpty()) throw new DomainException("An order needs at least one item");
+        Map<LineKey, Integer> merged = new LinkedHashMap<>();
+        for (OrderLineInput l : input) {
+            if (l.itemId() == null || l.quantity() < 1 || l.quantity() > MAX_QUANTITY) {
+                throw new DomainException("Each quantity must be between 1 and " + MAX_QUANTITY);
+            }
+            List<UUID> options = l.optionIds().stream().sorted().toList();
+            merged.merge(new LineKey(l.itemId(), options), l.quantity(), Integer::sum);
+        }
+        if (merged.size() > MAX_LINES) throw new DomainException("Too many different items in one order");
+        merged.replaceAll((k, v) -> Math.min(v, MAX_QUANTITY));
+        return merged;
+    }
+
+    private OrderView view(UUID tenantId, Order o) {
+        String name = company.findEmployee(tenantId, o.employeeId()).map(EmployeeView::fullName).orElse("");
+        return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
+                o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt());
+    }
+}

@@ -1,0 +1,65 @@
+spring:
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:25}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${SMTP_STARTTLS:false}
+  application:
+    name: mealflow-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/mealflow}
+    username: ${DB_USER:mealflow}
+    password: ${DB_PASSWORD:mealflow}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    # one folder per module; Flyway versions are global, so keep them unique across folders
+    locations: classpath:db/migration/identity,classpath:db/migration/company,classpath:db/migration/vendor,classpath:db/migration/pricing,classpath:db/migration/ledger,classpath:db/migration/ordering,classpath:db/migration/notification,classpath:db/migration/ai,classpath:db/migration/inventory,classpath:db/migration/buffet,classpath:db/migration/payment,classpath:db/migration/audit,classpath:db/migration/reporting,classpath:db/migration/delivery,classpath:db/migration/platform
+  modulith:
+    events:
+      jdbc:
+        schema-initialization:
+          enabled: true
+app:
+  push:
+    fcm:
+      enabled: false                 # true + service-account-file turns on real push messages
+      service-account-file: ${FCM_SERVICE_ACCOUNT_FILE:}
+  mail:
+    enabled: ${MAIL_ENABLED:false}
+    from: ${MAIL_FROM:no-reply@mealflow.local}
+    poll-ms: ${MAIL_OUTBOX_POLL_MS:15000}
+  rate-limit:
+    requests-per-minute: ${RATE_LIMIT_PER_MINUTE:600}   # per client per minute on /api/; 0 switches it off
+  rls:
+    enabled: ${RLS_ENABLED:false}   # true: every request connection carries its tenant so PostgreSQL row-level security applies (V1600)
+  business-zone: Africa/Cairo   # local time used to evaluate policy time windows (per-company setting later)
+  security:
+    jwt:
+      secret: ${JWT_SECRET}   # required, at least 32 characters; no default on purpose
+      ttl: PT15M
+management:
+  server:
+    port: 8081          # metrics and health live on a separate port that is not published to the internet
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+
+# OpenAPI documentation; endpoints are public but application APIs remain authenticated.
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+  api-docs:
+    path: /v3/api-docs

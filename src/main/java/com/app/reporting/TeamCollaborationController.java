@@ -1,0 +1,122 @@
+package com.app.reporting;
+
+import com.app.shared.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.time.OffsetDateTime;
+import java.util.*;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1")
+class TeamCollaborationController {
+    private final JdbcTemplate db;
+    private final com.app.audit.AuditService audit;
+    private final ObjectMapper mapper;
+    TeamCollaborationController(JdbcTemplate db, com.app.audit.AuditService audit,ObjectMapper mapper){this.db=db;this.audit=audit;this.mapper=mapper;}
+    record CreatePoll(@NotNull UUID vendorId,@NotBlank @Size(max=180) String title,@NotEmpty List<@NotBlank String> options,@NotNull OffsetDateTime closesAt){}
+    record PollView(UUID id,UUID vendorId,String title,List<String> options,OffsetDateTime closesAt,String status){}
+    record VoteRequest(@NotBlank String optionId){}
+    @PostMapping("/team-polls") @ResponseStatus(HttpStatus.CREATED)
+    PollView create(@Valid @RequestBody CreatePoll r){
+        UUID tenant=TenantContext.require(); UUID actor=actor(); UUID id=UUID.randomUUID();
+        if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
+        if(!r.closesAt().isAfter(OffsetDateTime.now())) throw new IllegalArgumentException("Poll closing time must be in the future");
+        List<String> opts=r.options().stream().distinct().limit(20).toList();
+        if(opts.size()<2) throw new IllegalArgumentException("At least two distinct options are required");
+        String json=writeOptions(opts);
+        db.update("insert into team_polls(id,tenant_id,created_by,vendor_id,title,options,closes_at) values(?,?,?,?,?,cast(? as jsonb),?)",
+            id,tenant,actor,r.vendorId(),r.title(),json,r.closesAt());
+        audit.record(actor, "TEAM_POLL_CREATED", "TEAM_POLL", id.toString(), "{}");
+        return new PollView(id,r.vendorId(),r.title(),opts,r.closesAt(),"OPEN");
+    }
+    @GetMapping("/team-polls") List<PollView> list(){
+        return db.query("select id,vendor_id,title,options::text,closes_at,case when closes_at<=now() then 'CLOSED' else status end status from team_polls where tenant_id=? order by created_at desc",
+            (rs,n)->new PollView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),parse(rs.getString(4)),rs.getObject(5,OffsetDateTime.class),rs.getString(6)),TenantContext.require());
+    }
+    @PostMapping("/team-polls/{id}/vote") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void vote(@PathVariable UUID id,@Valid @RequestBody VoteRequest r){
+        UUID tenant=TenantContext.require();
+        PollView poll=list().stream().filter(p->p.id().equals(id)).findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(!"OPEN".equals(poll.status())||!poll.closesAt().isAfter(OffsetDateTime.now())) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Poll is closed");
+        if(!poll.options().contains(r.optionId())) throw new IllegalArgumentException("Unknown poll option");
+        UUID user=actor();
+        UUID employee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Employee profile required"));
+        db.update("insert into team_poll_votes(id,tenant_id,poll_id,employee_id,option_id) values(?,?,?,?,?) on conflict(tenant_id,poll_id,employee_id) do update set option_id=excluded.option_id,created_at=now()",
+            UUID.randomUUID(),tenant, id,employee,r.optionId());
+        audit.record(user, "TEAM_POLL_VOTED", "TEAM_POLL", id.toString(), "{}");
+    }
+
+    record CreateRecurring(@NotNull UUID vendorId,@NotBlank String scheduleKind,@NotEmpty List<Integer> daysOfWeek,
+        @NotBlank String localTime,@NotBlank String orderPayload){}
+    record RecurringView(UUID id,UUID vendorId,String scheduleKind,List<Integer> daysOfWeek,String localTime,
+        String orderPayload,boolean active,OffsetDateTime nextRunAt){}
+    @PostMapping("/recurring-orders") @ResponseStatus(HttpStatus.CREATED)
+    RecurringView createRecurring(@Valid @RequestBody CreateRecurring r){
+        if(!List.of("DAILY","WEEKLY").contains(r.scheduleKind())) throw new IllegalArgumentException("scheduleKind must be DAILY or WEEKLY");
+        if(r.daysOfWeek().stream().anyMatch(d->d<1||d>7)) throw new IllegalArgumentException("daysOfWeek must use ISO values 1..7");
+        java.time.LocalTime time=java.time.LocalTime.parse(r.localTime());
+        UUID tenant=TenantContext.require(),employee=employeeId(tenant);
+        if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0)
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
+        UUID id=UUID.randomUUID();
+        db.update("insert into recurring_orders(id,tenant_id,employee_id,vendor_id,schedule_kind,days_of_week,local_time,order_payload,next_run_at) values(?,?,?,?,?,cast(? as integer[]),?,cast(? as jsonb),?)",
+            id,tenant,employee,r.vendorId(),r.scheduleKind(),"{"+r.daysOfWeek().stream().map(String::valueOf).reduce((a,b)->a+","+b).orElse("")+"}",time,r.orderPayload(),nextRun(r.scheduleKind(),r.daysOfWeek(),time));
+        audit.record(actor(),"RECURRING_ORDER_CREATED","RECURRING_ORDER",id.toString(),"{}");
+        return recurring(id);
+    }
+    @GetMapping("/recurring-orders") List<RecurringView> recurringOrders(){
+        return db.query("select id,vendor_id,schedule_kind,days_of_week,local_time,order_payload::text,active,next_run_at from recurring_orders where tenant_id=? and employee_id=? order by created_at desc",
+            (rs,n)->new RecurringView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                Arrays.stream((Integer[])rs.getArray(4).getArray()).toList(),rs.getString(5),rs.getString(6),rs.getBoolean(7),rs.getObject(8,OffsetDateTime.class)),
+            TenantContext.require(),employeeId(TenantContext.require()));
+    }
+    @PostMapping("/recurring-orders/{id}/deactivate") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deactivateRecurring(@PathVariable UUID id){
+        int changed=db.update("update recurring_orders set active=false where tenant_id=? and employee_id=? and id=?",
+            TenantContext.require(),employeeId(TenantContext.require()),id);
+        if(changed==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        audit.record(actor(),"RECURRING_ORDER_DEACTIVATED","RECURRING_ORDER",id.toString(),"{}");
+    }
+    private RecurringView recurring(UUID id){
+        return db.query("select id,vendor_id,schedule_kind,days_of_week,local_time,order_payload::text,active,next_run_at from recurring_orders where tenant_id=? and id=?",
+            (rs,n)->new RecurringView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                Arrays.stream((Integer[])rs.getArray(4).getArray()).toList(),rs.getString(5),rs.getString(6),rs.getBoolean(7),rs.getObject(8,OffsetDateTime.class)),
+            TenantContext.require(),id).stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+    private OffsetDateTime nextRun(String kind,List<Integer> days,java.time.LocalTime time){
+        java.time.ZoneId zone=java.time.ZoneId.of("Africa/Cairo");
+        java.time.ZonedDateTime now=java.time.ZonedDateTime.now(zone);
+        for(int offset=0;offset<=8;offset++){
+            java.time.LocalDate date=now.toLocalDate().plusDays(offset);
+            int dow=date.getDayOfWeek().getValue();
+            if(kind.equals("DAILY") || days.contains(dow)){
+                java.time.ZonedDateTime candidate=date.atTime(time).atZone(zone);
+                if(candidate.isAfter(now)) return candidate.toOffsetDateTime();
+            }
+        }
+        return now.plusDays(1).toOffsetDateTime();
+    }
+    private UUID employeeId(UUID tenant){
+        return db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,actor()).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Employee profile required"));
+    }
+
+    private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
+    private String writeOptions(List<String> options){
+        try{return mapper.writeValueAsString(options);}catch(JacksonException ex){throw new IllegalArgumentException("Invalid poll options",ex);}
+    }
+    private List<String> parse(String json){
+        try{return mapper.readValue(json,new TypeReference<List<String>>(){});}
+        catch(JacksonException ex){throw new IllegalStateException("Stored poll options are invalid",ex);}
+    }
+}

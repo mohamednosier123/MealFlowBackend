@@ -1,0 +1,3 @@
+package com.app.identity;
+
+public enum Role { SUPER_ADMIN, COMPANY_ADMIN, FINANCE_ADMIN, VENDOR_MANAGER, BUFFET_OPERATOR, EMPLOYEE, DRIVER }

@@ -1,0 +1,133 @@
+package com.app.ordering.api;
+
+import com.app.company.CompanyApi;
+import com.app.company.EmployeeView;
+import com.app.ordering.OrderAction;
+import com.app.ordering.OrderLineInput;
+import com.app.ordering.OrderLineView;
+import com.app.ordering.OrderStatus;
+import com.app.ordering.OrderView;
+import com.app.ordering.OrderingApi;
+import com.app.ordering.PaymentStatus;
+import com.app.ordering.PlaceOrderCommand;
+import com.app.shared.NotFoundException;
+import com.app.shared.TenantContext;
+import com.app.shared.web.MoneyDto;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/orders")
+class OrderController {
+
+    private static final String STAFF = "hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')";
+    private static final Map<String, OrderAction> ACTIONS = Map.of("accept", OrderAction.ACCEPT, "reject", OrderAction.REJECT,
+            "prepare", OrderAction.PREPARE, "ready", OrderAction.MARK_READY, "deliver", OrderAction.DELIVER, "cancel", OrderAction.CANCEL);
+
+    record LineRequest(@NotNull UUID itemId, @Positive int quantity, List<UUID> optionIds) {}
+    record PlaceOrderRequest(@NotNull UUID vendorId, @NotEmpty List<@Valid LineRequest> lines, String note) {}
+    record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options) {}
+    record OrderResponse(UUID id, UUID employeeId, String employeeName, UUID vendorId, String vendorName, OrderStatus status,
+                         PaymentStatus paymentStatus, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
+                         MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt) {}
+
+    record QuoteResponse(UUID vendorId, String vendorName, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
+                         MoneyDto deliverySubsidy, MoneyDto companySubsidy, MoneyDto employeePays, List<String> notes) {}
+
+    private final OrderingApi ordering;
+    private final CompanyApi company;
+
+    OrderController(OrderingApi ordering, CompanyApi company) {
+        this.ordering = ordering;
+        this.company = company;
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    OrderResponse place(@Valid @RequestBody PlaceOrderRequest r, @RequestHeader(value = "Idempotency-Key", required = false) String key,
+                        @AuthenticationPrincipal Jwt jwt) {
+        PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note());
+        return response(ordering.placeOrder(TenantContext.require(), employee(jwt).id(), cmd, key));
+    }
+
+    /** Exact price and subsidy for the same request, computed by the same code that places the order. Nothing is saved. */
+    @PostMapping("/quote")
+    QuoteResponse quote(@Valid @RequestBody PlaceOrderRequest r, @AuthenticationPrincipal Jwt jwt) {
+        PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note());
+        var q = ordering.quote(TenantContext.require(), employee(jwt).id(), cmd);
+        return new QuoteResponse(q.vendorId(), q.vendorName(), q.lines().stream().map(OrderController::line).toList(), MoneyDto.of(q.itemsTotal()),
+                MoneyDto.of(q.deliveryFee()), MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.companySubsidy()), MoneyDto.of(q.employeePays()), q.notes());
+    }
+
+    @GetMapping("/mine")
+    List<OrderResponse> mine(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        return ordering.myOrders(TenantContext.require(), employee(jwt).id(), Math.max(page, 0), clamp(size)).stream().map(OrderController::response).toList();
+    }
+
+    @GetMapping
+    @PreAuthorize(STAFF)
+    List<OrderResponse> all(@RequestParam(required = false) OrderStatus status, @RequestParam(defaultValue = "0") int page,
+                            @RequestParam(defaultValue = "30") int size) {
+        return ordering.orders(TenantContext.require(), status, Math.max(page, 0), clamp(size)).stream().map(OrderController::response).toList();
+    }
+
+    @GetMapping("/{id}")
+    OrderResponse get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        OrderView o = ordering.findOrder(TenantContext.require(), id).orElseThrow(() -> new NotFoundException("Order not found"));
+        boolean staff = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN") || a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
+        if (!staff && !o.employeeId().equals(employee(jwt).id())) throw new NotFoundException("Order not found");
+        return response(o);
+    }
+
+    /** The signed-in employee cancels their own order while it is still SUBMITTED. */
+    @PostMapping("/{id}/cancel-mine")
+    OrderResponse cancelMine(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        return response(ordering.cancelOwn(TenantContext.require(), employee(jwt).id(), id));
+    }
+
+    /** Staff actions: accept, reject, prepare, ready, deliver, cancel. */
+    @PostMapping("/{id}/{action}")
+    @PreAuthorize(STAFF)
+    OrderResponse staffAction(@PathVariable UUID id, @PathVariable String action, @AuthenticationPrincipal Jwt jwt) {
+        OrderAction a = ACTIONS.get(action);
+        if (a == null) throw new NotFoundException("Unknown action");
+        return response(ordering.transition(TenantContext.require(), id, a, employee(jwt).id()));
+    }
+
+    private EmployeeView employee(Jwt jwt) {
+        return company.findEmployeeByUser(TenantContext.require(), UUID.fromString(jwt.getSubject()))
+                .orElseThrow(() -> new NotFoundException("Employee profile not found"));
+    }
+
+    private static int clamp(int size) { return Math.min(Math.max(size, 1), 100); }
+
+    private static OrderResponse response(OrderView o) {
+        return new OrderResponse(o.id(), o.employeeId(), o.employeeName(), o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(),
+                o.lines().stream().map(OrderController::line).toList(), MoneyDto.of(o.itemsTotal()), MoneyDto.of(o.deliveryFee()),
+                MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt());
+    }
+
+    private static LineResponse line(OrderLineView l) {
+        return new LineResponse(l.itemId(), l.name(), MoneyDto.of(l.unitPrice()), l.quantity(), MoneyDto.of(l.total()), l.options());
+    }
+}

@@ -1,0 +1,12 @@
+# A public test server (free hosting) used from a phone. Run with SPRING_PROFILES_ACTIVE=demo,dev and set JWT_SECRET.
+# The dev profile creates demo accounts with a known password: use this only for testing, never with real data.
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+management:
+  server:
+    port: ${PORT:8080}      # one port only: free hosts expose a single port
+logging:
+  structured:
+    format:
+      console: ecs

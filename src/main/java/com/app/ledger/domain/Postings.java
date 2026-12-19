@@ -1,0 +1,117 @@
+package com.app.ledger.domain;
+
+import static com.app.ledger.LedgerAccount.CASH_ON_HAND;
+import static com.app.ledger.LedgerAccount.COMPANY_SUBSIDY_EXPENSE;
+import static com.app.ledger.LedgerAccount.EMPLOYEE_RECEIVABLE;
+import static com.app.ledger.LedgerAccount.PAYMENT_CLEARING;
+import static com.app.ledger.LedgerAccount.VENDOR_PAYABLE;
+
+import com.app.costallocation.AllocationResult;
+import com.app.costallocation.ParticipantAllocation;
+import com.app.ledger.LedgerAccount;
+import com.app.ledger.PaymentChannel;
+import com.app.ledger.TransactionType;
+import com.app.shared.DomainException;
+import com.app.shared.Money;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** The only place that decides which accounts a business event touches. Pure functions, easy to test. */
+public final class Postings {
+
+    private Postings() {}
+
+    private record Leg(LedgerAccount account, UUID employeeId, UUID orderId, Money amount) {}
+
+    /**
+     * Per participant: receivable +pays, subsidy +company share, vendor payable -subtotal. Each participant's three legs
+     * sum to zero (pays + subsidy = subtotal), so the whole transaction does too.
+     */
+    public static LedgerTransaction orderCharge(UUID tenantId, UUID orderId, AllocationResult a, UUID actorId, String key, Instant at) {
+        List<Leg> legs = new ArrayList<>();
+        for (ParticipantAllocation l : a.lines()) {
+            legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), orderId, l.employeePays()));
+            legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), orderId, l.companySubsidy()));
+            legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), orderId, l.subtotal().negate()));
+        }
+        return build(tenantId, TransactionType.ORDER_CHARGE, key, orderId, actorId, null, at, legs, "Order charge");
+    }
+
+    /** Buffet reservation charge: employee receivable increases and the vendor payable is credited. */
+    public static LedgerTransaction buffetCharge(UUID tenantId, UUID employeeId, UUID sessionId, Money amount,
+                                                 UUID actorId, String key, Instant at) {
+        requirePositive(amount);
+        List<Leg> legs = List.of(
+                new Leg(EMPLOYEE_RECEIVABLE, employeeId, sessionId, amount),
+                new Leg(VENDOR_PAYABLE, null, sessionId, amount.negate()));
+        return build(tenantId, TransactionType.BUFFET_CHARGE, key, sessionId, actorId, null, at, legs, "Buffet reservation charge");
+    }
+
+    /** Cash goes to the collector, online goes to clearing; either way the employee's receivable shrinks. */
+    public static LedgerTransaction payment(UUID tenantId, UUID employeeId, UUID orderId, Money amount, PaymentChannel channel,
+                                            UUID collectorEmployeeId, UUID actorId, String key, Instant at) {
+        requirePositive(amount);
+        List<Leg> legs = new ArrayList<>();
+        legs.add(new Leg(EMPLOYEE_RECEIVABLE, employeeId, orderId, amount.negate()));
+        if (channel == PaymentChannel.CASH) {
+            if (collectorEmployeeId == null) throw new DomainException("A cash collection needs a collector");
+            legs.add(new Leg(CASH_ON_HAND, collectorEmployeeId, orderId, amount));
+            return build(tenantId, TransactionType.CASH_COLLECTION, key, orderId, actorId, null, at, legs, "Cash collected");
+        }
+        legs.add(new Leg(PAYMENT_CLEARING, null, orderId, amount));
+        return build(tenantId, TransactionType.EMPLOYEE_PAYMENT, key, orderId, actorId, null, at, legs, "Online payment");
+    }
+
+    /** The vendor payable (a credit) is cleared by paying out of cash on hand or clearing. */
+    public static LedgerTransaction vendorSettlement(UUID tenantId, UUID orderId, Money amount, LedgerAccount source,
+                                                     UUID holderEmployeeId, UUID actorId, String key, Instant at) {
+        requirePositive(amount);
+        requirePayoutSource(source);
+        List<Leg> legs = List.of(
+                new Leg(VENDOR_PAYABLE, null, orderId, amount),
+                new Leg(source, source == CASH_ON_HAND ? holderEmployeeId : null, orderId, amount.negate()));
+        return build(tenantId, TransactionType.VENDOR_SETTLEMENT, key, orderId, actorId, null, at, legs, "Vendor settlement");
+    }
+
+    /** Pays money back to an employee whose receivable is negative (a credit). */
+    public static LedgerTransaction refundPayout(UUID tenantId, UUID employeeId, UUID orderId, Money amount, LedgerAccount source,
+                                                 UUID holderEmployeeId, UUID actorId, String key, Instant at) {
+        requirePositive(amount);
+        requirePayoutSource(source);
+        List<Leg> legs = List.of(
+                new Leg(EMPLOYEE_RECEIVABLE, employeeId, orderId, amount),
+                new Leg(source, source == CASH_ON_HAND ? holderEmployeeId : null, orderId, amount.negate()));
+        return build(tenantId, TransactionType.REFUND, key, orderId, actorId, null, at, legs, "Refund paid out");
+    }
+
+    /** The exact opposite of an existing transaction, linked to it. Used for cancellations and corrections. */
+    public static LedgerTransaction reversal(LedgerTransaction original, TransactionType reason, UUID actorId, String key, Instant at) {
+        if (reason != TransactionType.CANCELLATION_ADJUSTMENT && reason != TransactionType.CORRECTION) {
+            throw new DomainException("A reversal must be a CANCELLATION_ADJUSTMENT or a CORRECTION");
+        }
+        List<Leg> legs = original.entries().stream()
+                .map(e -> new Leg(e.account(), e.employeeId(), e.orderId(), e.amount().negate()))
+                .toList();
+        return build(original.tenantId(), reason, key, original.orderId(), actorId, original.id(), at, legs,
+                "Reversal of " + original.id());
+    }
+
+    private static LedgerTransaction build(UUID tenantId, TransactionType type, String key, UUID orderId, UUID actorId,
+                                           UUID reverses, Instant at, List<Leg> legs, String memo) {
+        UUID txId = UUID.randomUUID();
+        List<LedgerEntry> entries = legs.stream()
+                .map(l -> new LedgerEntry(UUID.randomUUID(), tenantId, txId, type, l.account(), l.employeeId(), l.orderId(), l.amount(), memo, at))
+                .toList();
+        return new LedgerTransaction(txId, tenantId, type, key, orderId, actorId, reverses, at, entries);
+    }
+
+    private static void requirePositive(Money amount) {
+        if (!amount.isPositive()) throw new DomainException("Amount must be positive");
+    }
+
+    private static void requirePayoutSource(LedgerAccount source) {
+        if (source != CASH_ON_HAND && source != PAYMENT_CLEARING) throw new DomainException("Payouts come from cash on hand or payment clearing");
+    }
+}

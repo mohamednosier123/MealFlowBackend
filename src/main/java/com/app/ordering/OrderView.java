@@ -1,0 +1,10 @@
+package com.app.ordering;
+
+import com.app.shared.Money;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+public record OrderView(UUID id, UUID employeeId, String employeeName, UUID vendorId, String vendorName, OrderStatus status,
+                        PaymentStatus paymentStatus, List<OrderLineView> lines, Money itemsTotal, Money deliveryFee,
+                        Money companySubsidy, Money employeePays, String note, Instant createdAt) {}

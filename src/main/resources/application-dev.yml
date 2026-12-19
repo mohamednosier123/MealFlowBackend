@@ -1,0 +1,4 @@
+app:
+  security:
+    jwt:
+      secret: ${JWT_SECRET:dev-only-secret-dev-only-secret-0123456789}

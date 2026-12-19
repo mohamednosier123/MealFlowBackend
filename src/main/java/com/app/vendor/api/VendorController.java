@@ -1,0 +1,118 @@
+package com.app.vendor.api;
+
+import com.app.shared.Money;
+import com.app.shared.TenantContext;
+import com.app.shared.web.MoneyDto;
+import com.app.vendor.CategoryView;
+import com.app.vendor.MenuCategoryView;
+import com.app.vendor.MenuItemView;
+import com.app.vendor.MenuView;
+import com.app.vendor.VendorApi;
+import com.app.vendor.VendorType;
+import com.app.vendor.VendorView;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1")
+class VendorController {
+
+    private static final String MANAGERS = "hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')";
+
+    record VendorResponse(UUID id, String name, VendorType type, String description, MoneyDto deliveryFee, boolean active, String phone) {}
+    record ItemResponse(UUID id, UUID categoryId, String name, String description, MoneyDto price, boolean available) {}
+    record CategoryResponse(UUID id, String name, List<ItemResponse> items) {}
+    record MenuResponse(VendorResponse vendor, List<CategoryResponse> categories) {}
+
+    record CreateVendorRequest(@NotBlank String name, @NotNull VendorType type, String description, @PositiveOrZero BigDecimal deliveryFee, String phone) {}
+    record PhoneRequest(String phone) {}
+    record CreateCategoryRequest(@NotBlank String name) {}
+    record CreateItemRequest(@NotNull UUID categoryId, @NotBlank String name, String description, @NotNull @PositiveOrZero BigDecimal price) {}
+    record UpdateItemRequest(String name, @PositiveOrZero BigDecimal price, Boolean available) {}
+    record ActiveRequest(boolean active) {}
+
+    private final VendorApi vendors;
+
+    VendorController(VendorApi vendors) { this.vendors = vendors; }
+
+    @GetMapping("/vendors")
+    List<VendorResponse> list() {
+        return vendors.listVendors(TenantContext.require()).stream().map(VendorController::vendor).toList();
+    }
+
+    @GetMapping("/vendors/{id}/menu")
+    MenuResponse menu(@PathVariable UUID id) {
+        MenuView m = vendors.getMenu(TenantContext.require(), id);
+        return new MenuResponse(vendor(m.vendor()), m.categories().stream().map(VendorController::category).toList());
+    }
+
+    @PostMapping("/vendors")
+    @PreAuthorize(MANAGERS)
+    @ResponseStatus(HttpStatus.CREATED)
+    VendorResponse create(@Valid @RequestBody CreateVendorRequest r) {
+        UUID tenant = TenantContext.require();
+        VendorView created = vendors.createVendor(tenant, r.name(), r.type(), r.description(), Money.of(r.deliveryFee() == null ? BigDecimal.ZERO : r.deliveryFee(), Money.EGP));
+        if (r.phone() != null && !r.phone().isBlank()) vendors.setPhone(tenant, created.id(), r.phone());
+        return vendor(vendors.findVendor(tenant, created.id()).orElse(created));
+    }
+
+    @PatchMapping("/vendors/{id}/phone")
+    @PreAuthorize(MANAGERS)
+    void setPhone(@PathVariable UUID id, @RequestBody PhoneRequest r) {
+        vendors.setPhone(TenantContext.require(), id, r.phone());
+    }
+
+    @PatchMapping("/vendors/{id}/active")
+    @PreAuthorize(MANAGERS)
+    void setActive(@PathVariable UUID id, @RequestBody ActiveRequest r) {
+        vendors.setVendorActive(TenantContext.require(), id, r.active());
+    }
+
+    @PostMapping("/vendors/{id}/categories")
+    @PreAuthorize(MANAGERS)
+    @ResponseStatus(HttpStatus.CREATED)
+    CategoryResponse addCategory(@PathVariable UUID id, @Valid @RequestBody CreateCategoryRequest r) {
+        CategoryView c = vendors.addCategory(TenantContext.require(), id, r.name());
+        return new CategoryResponse(c.id(), c.name(), List.of());
+    }
+
+    @PostMapping("/vendors/{id}/items")
+    @PreAuthorize(MANAGERS)
+    @ResponseStatus(HttpStatus.CREATED)
+    ItemResponse addItem(@PathVariable UUID id, @Valid @RequestBody CreateItemRequest r) {
+        return item(vendors.addItem(TenantContext.require(), id, r.categoryId(), r.name(), r.description(), Money.of(r.price(), Money.EGP)));
+    }
+
+    @PatchMapping("/menu-items/{itemId}")
+    @PreAuthorize(MANAGERS)
+    ItemResponse updateItem(@PathVariable UUID itemId, @Valid @RequestBody UpdateItemRequest r) {
+        return item(vendors.updateItem(TenantContext.require(), itemId, r.name(), r.price() == null ? null : Money.of(r.price(), Money.EGP), r.available()));
+    }
+
+    private static VendorResponse vendor(VendorView v) {
+        return new VendorResponse(v.id(), v.name(), v.type(), v.description(), MoneyDto.of(v.deliveryFee()), v.active(), v.phone());
+    }
+
+    private static ItemResponse item(MenuItemView i) {
+        return new ItemResponse(i.id(), i.categoryId(), i.name(), i.description(), MoneyDto.of(i.price()), i.available());
+    }
+
+    private static CategoryResponse category(MenuCategoryView c) {
+        return new CategoryResponse(c.category().id(), c.category().name(), c.items().stream().map(VendorController::item).toList());
+    }
+}

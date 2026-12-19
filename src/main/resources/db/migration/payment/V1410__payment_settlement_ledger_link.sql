@@ -1,0 +1,11 @@
+alter table payment_intents alter column status type varchar(48);
+alter table payment_intents add column ledger_transaction_id uuid;
+alter table payment_intents add column settled_at timestamptz;
+alter table payment_intents add column settled_by uuid;
+alter table payment_intents add column settled_collector_employee_id uuid;
+alter table payment_intents add column refund_ledger_transaction_id uuid;
+alter table payment_intents add column refund_reason varchar(500);
+alter table payment_intents add column refund_reference varchar(180);
+alter table payment_intents add column refunded_at timestamptz;
+alter table payment_intents add column refunded_by uuid;
+create index ix_payment_intents_payroll_pending on payment_intents(tenant_id,created_at) where provider='PAYROLL' and status='PENDING_PAYROLL_EXPORT';

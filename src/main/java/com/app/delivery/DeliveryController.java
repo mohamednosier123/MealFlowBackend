@@ -1,0 +1,134 @@
+package com.app.delivery;
+
+import com.app.company.CompanyApi;
+import com.app.ordering.OrderView;
+import com.app.ordering.OrderingApi;
+import com.app.shared.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1")
+class DeliveryController {
+    private final JdbcTemplate db;
+    private final OrderingApi orders;
+    private final CompanyApi company;
+    private final com.app.audit.AuditService audit;
+    DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit){
+        this.db=db;this.orders=orders;this.company=company;this.audit=audit;
+    }
+    record AssignRequest(@NotNull UUID driverUserId,OffsetDateTime estimatedAt){}
+    record LocationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
+        @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,@PositiveOrZero Double accuracyMeters){}
+    record StatusRequest(@NotBlank String status){}
+    record TrackingView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,BigDecimal latitude,
+        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt){}
+    record DriverDeliveryView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,OffsetDateTime updatedAt){}
+
+    @PostMapping("/orders/{orderId}/delivery/assign")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')")
+    @org.springframework.transaction.annotation.Transactional
+    TrackingView assign(@PathVariable UUID orderId,@Valid @RequestBody AssignRequest r,@AuthenticationPrincipal Jwt jwt){
+        UUID tenant=TenantContext.require();
+        OrderView order=orders.findOrder(tenant,orderId).orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(order.status()!=com.app.ordering.OrderStatus.READY)
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Order is not ready for delivery assignment");
+        Integer driverExists=db.queryForObject("select count(*) from identity.users u join identity.user_roles ur on ur.user_id=u.id where u.id=? and u.tenant_id=? and u.active=true and ur.role='DRIVER'",
+            Integer.class,r.driverUserId(),tenant);
+        if(driverExists==null||driverExists==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST,"Driver account not found in this company");
+        UUID id=db.query("select id from delivery_assignments where tenant_id=? and order_id=?",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,orderId).stream().findFirst().orElse(UUID.randomUUID());
+        db.update("""
+            insert into delivery_assignments(id,tenant_id,order_id,driver_user_id,status,estimated_at)
+            values(?,?,?,?, 'ASSIGNED',?)
+            on conflict(tenant_id,order_id) do update set driver_user_id=excluded.driver_user_id,status='ASSIGNED',
+            estimated_at=excluded.estimated_at,updated_at=now()
+            """,id,tenant,orderId,r.driverUserId(),r.estimatedAt());
+        audit.record(UUID.fromString(jwt.getSubject()),"DELIVERY_ASSIGNED","DELIVERY",id.toString(),"{}");
+        return tracking(orderId,jwt);
+    }
+
+    @PostMapping("/driver/deliveries/{deliveryId}/location")
+    @PreAuthorize("hasRole('DRIVER')")
+    @org.springframework.transaction.annotation.Transactional
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void updateLocation(@PathVariable UUID deliveryId,@Valid @RequestBody LocationRequest r,@AuthenticationPrincipal Jwt jwt){
+        UUID tenant=TenantContext.require(),driver=UUID.fromString(jwt.getSubject());
+        int updated=db.update("update delivery_assignments set latitude=?,longitude=?,accuracy_meters=?,last_location_at=now(),updated_at=now() where tenant_id=? and id=? and driver_user_id=? and status in ('ASSIGNED','PICKED_UP','EN_ROUTE','ARRIVED')",
+            r.latitude(),r.longitude(),r.accuracyMeters(),tenant,deliveryId,driver);
+        if(updated==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Active delivery not found");
+        db.update("insert into delivery_location_history(id,tenant_id,delivery_id,latitude,longitude,accuracy_meters) values(?,?,?,?,?,?)",
+            UUID.randomUUID(),tenant,deliveryId,r.latitude(),r.longitude(),r.accuracyMeters());
+    }
+
+    @PostMapping("/driver/deliveries/{deliveryId}/status")
+    @PreAuthorize("hasRole('DRIVER')")
+    @org.springframework.transaction.annotation.Transactional
+    TrackingView driverStatus(@PathVariable UUID deliveryId,@Valid @RequestBody StatusRequest r,@AuthenticationPrincipal Jwt jwt){
+        if(!List.of("PICKED_UP","EN_ROUTE","ARRIVED","DELIVERED","FAILED").contains(r.status()))
+            throw new IllegalArgumentException("Invalid delivery status");
+        UUID tenant=TenantContext.require(),driver=UUID.fromString(jwt.getSubject());
+        String current=db.query("select status from delivery_assignments where tenant_id=? and id=? and driver_user_id=?",
+            (rs,n)->rs.getString(1),tenant,deliveryId,driver).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery not assigned to this driver"));
+        boolean allowed=switch(current){
+            case "ASSIGNED" -> r.status().equals("PICKED_UP")||r.status().equals("FAILED");
+            case "PICKED_UP" -> r.status().equals("EN_ROUTE")||r.status().equals("FAILED");
+            case "EN_ROUTE" -> r.status().equals("ARRIVED")||r.status().equals("FAILED");
+            case "ARRIVED" -> r.status().equals("DELIVERED")||r.status().equals("FAILED");
+            default -> false;
+        };
+        if(!allowed) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Invalid delivery status transition");
+        int changed=db.update("update delivery_assignments set status=?,updated_at=now() where tenant_id=? and id=? and driver_user_id=? and status=?",
+            r.status(),tenant,deliveryId,driver,current);
+        if(changed==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Delivery status changed concurrently");
+        UUID orderId=db.queryForObject("select order_id from delivery_assignments where tenant_id=? and id=?",UUID.class,tenant,deliveryId);
+        if(r.status().equals("DELIVERED")){
+            UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+                (rs,n)->rs.getObject(1,UUID.class),tenant,driver).stream().findFirst()
+                .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Driver employee profile required"));
+            orders.transition(tenant,orderId,com.app.ordering.OrderAction.DELIVER,driverEmployee);
+        }
+        return tracking(orderId,jwt);
+    }
+
+    @GetMapping("/driver/deliveries")
+    @PreAuthorize("hasRole('DRIVER')")
+    List<DriverDeliveryView> myDeliveries(@AuthenticationPrincipal Jwt jwt){
+        return db.query("select id,order_id,status,estimated_at,updated_at from delivery_assignments where tenant_id=? and driver_user_id=? order by updated_at desc",
+            (rs,n)->new DriverDeliveryView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                rs.getObject(4,OffsetDateTime.class),rs.getObject(5,OffsetDateTime.class)),TenantContext.require(),UUID.fromString(jwt.getSubject()));
+    }
+
+    @GetMapping("/orders/{orderId}/tracking")
+    TrackingView tracking(@PathVariable UUID orderId,@AuthenticationPrincipal Jwt jwt){
+        UUID tenant=TenantContext.require();
+        OrderView order=orders.findOrder(tenant,orderId).orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+        List<String> roles=jwt.getClaimAsStringList("roles");
+        boolean staff=roles!=null&&roles.stream().anyMatch(r->List.of("COMPANY_ADMIN","VENDOR_MANAGER","SUPER_ADMIN").contains(r));
+        UUID user=UUID.fromString(jwt.getSubject());
+        if(roles!=null&&roles.contains("DRIVER")){
+            Integer assigned=db.queryForObject("select count(*) from delivery_assignments where tenant_id=? and order_id=? and driver_user_id=?",Integer.class,tenant,orderId,user);
+            if(assigned==null||assigned==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        }else if(!staff){
+            UUID employee=company.findEmployeeByUser(tenant,user)
+                .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND)).id();
+            if(!order.employeeId().equals(employee)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        return db.query("select id,order_id,status,estimated_at,latitude,longitude,accuracy_meters,last_location_at from delivery_assignments where tenant_id=? and order_id=?",
+            (rs,n)->new TrackingView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                rs.getObject(4,OffsetDateTime.class),rs.getBigDecimal(5),rs.getBigDecimal(6),
+                rs.getObject(7)==null?null:rs.getDouble(7),rs.getObject(8,OffsetDateTime.class)),tenant,orderId)
+            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery not assigned yet"));
+    }
+}

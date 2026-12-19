@@ -1,0 +1,209 @@
+package com.app.payment;
+
+import com.app.ledger.LedgerApi;
+import com.app.ledger.PaymentChannel;
+import com.app.ledger.LedgerAccount;
+import com.app.shared.Money;
+import com.app.shared.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/payments")
+class PaymentController {
+    private final JdbcTemplate db;
+    private final com.app.audit.AuditService audit;
+    private final LedgerApi ledger;
+    PaymentController(JdbcTemplate db,com.app.audit.AuditService audit,LedgerApi ledger){this.db=db;this.audit=audit;this.ledger=ledger;}
+
+    record CreatePayment(@NotBlank @Pattern(regexp="(?i)CARD|FAWRY|INSTAPAY|PAYROLL|CASH") String provider,
+        @NotNull @DecimalMin("0.01") BigDecimal amount,@NotBlank @Size(max=120) String idempotencyKey,@NotNull UUID orderId){}
+    record ConfirmSettlement(@NotBlank @Size(max=180) String settlementReference){}
+    record RefundRequest(@NotBlank @Size(max=500) String reason,@NotBlank @Size(max=180) String settlementReference){}
+    record PaymentView(UUID id,String provider,String providerReference,BigDecimal amount,String currency,String status,
+        String checkoutUrl,String failureReason,OffsetDateTime createdAt,OffsetDateTime settledAt){}
+    record PayrollExportRow(UUID paymentId,String employeeEmail,String employeeName,UUID orderId,BigDecimal amount,OffsetDateTime createdAt){}
+
+    @PostMapping @ResponseStatus(HttpStatus.CREATED)
+    @org.springframework.transaction.annotation.Transactional
+    PaymentView create(@Valid @RequestBody CreatePayment r){
+        UUID tenant=TenantContext.require(),actor=actor(),employee=employeeId(tenant);
+        var existing=db.query("select * from payment_intents where tenant_id=? and idempotency_key=? and employee_id=?",this::map,tenant,r.idempotencyKey(),employee);
+        if(!existing.isEmpty()) return existing.get(0);
+        var order=db.query("select employee_pays,payment_status from ordering.orders where tenant_id=? and employee_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getBigDecimal(1),rs.getString(2)},tenant,employee,r.orderId());
+        if(order.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found");
+        BigDecimal due=(BigDecimal)order.get(0)[0];
+        String orderPaymentStatus=(String)order.get(0)[1];
+        if("PAID".equals(orderPaymentStatus)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Order is already paid");
+        BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PAID')",
+            BigDecimal.class,tenant,r.orderId());
+        if(r.amount().compareTo(due.subtract(reserved))>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST,"Payment exceeds the remaining employee contribution");
+        String provider=r.provider().toUpperCase(java.util.Locale.ROOT);
+        String status=switch(provider){
+            case "CASH" -> "PENDING_CASH_CONFIRMATION";
+            case "PAYROLL" -> "PENDING_PAYROLL_EXPORT";
+            default -> "REQUIRES_PROVIDER_CONFIGURATION";
+        };
+        String reason=List.of("CASH","PAYROLL").contains(provider)?null:"Payment adapter is not configured";
+        UUID id=UUID.randomUUID();
+        int inserted=db.update("insert into payment_intents(id,tenant_id,employee_id,order_id,provider,idempotency_key,amount,status,failure_reason) values(?,?,?,?,?,?,?,?,?) on conflict(tenant_id,idempotency_key) do nothing",
+            id,tenant,employee,r.orderId(),provider,r.idempotencyKey(),r.amount(),status,reason);
+        if(inserted==0) {
+            var replay=db.query("select * from payment_intents where tenant_id=? and idempotency_key=? and employee_id=?",this::map,tenant,r.idempotencyKey(),employee);
+            if(replay.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key is already used");
+            return replay.get(0);
+        }
+        audit.record(actor,"PAYMENT_INTENT_CREATED","PAYMENT_INTENT",id.toString(),"{}");
+        return get(id);
+    }
+
+    record PaymentBalance(UUID orderId,BigDecimal employeeContribution,BigDecimal reservedOrPaid,BigDecimal remaining){}
+    record PendingPaymentView(UUID id,String provider,UUID orderId,String employeeName,String employeeEmail,BigDecimal amount,String status,OffsetDateTime createdAt){}
+    @GetMapping("/orders/{orderId}/balance")
+    PaymentBalance balance(@PathVariable UUID orderId){
+        UUID tenant=TenantContext.require(),employee=employeeId(tenant);
+        BigDecimal due=db.query("select employee_pays from ordering.orders where tenant_id=? and employee_id=? and id=?",
+            (rs,n)->rs.getBigDecimal(1),tenant,employee,orderId).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found"));
+        BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PAID')",
+            BigDecimal.class,tenant,orderId);
+        return new PaymentBalance(orderId,due,reserved,due.subtract(reserved).max(BigDecimal.ZERO));
+    }
+
+    @PostMapping("/orders/{orderId}/cancel-pending")
+    @org.springframework.transaction.annotation.Transactional
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void cancelPending(@PathVariable UUID orderId){
+        UUID tenant=TenantContext.require(),employee=employeeId(tenant);
+        db.query("select id from ordering.orders where tenant_id=? and employee_id=? and id=? for update",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,employee,orderId).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found"));
+        int changed=db.update("update payment_intents set status='CANCELLED',updated_at=now() where tenant_id=? and employee_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')",
+            tenant,employee,orderId);
+        if(changed>0) audit.record(actor(),"PENDING_PAYMENT_CANCELLED","ORDER",orderId.toString(),"{}");
+    }
+
+    @GetMapping("/{id}") PaymentView get(@PathVariable UUID id){
+        UUID tenant=TenantContext.require(),employee=employeeId(tenant);
+        return db.query("select * from payment_intents where tenant_id=? and id=? and employee_id=?",this::map,tenant,id,employee)
+            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @PostMapping("/{id}/confirm-settlement")
+    @PreAuthorize("hasAnyRole('FINANCE_ADMIN','COMPANY_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    PaymentView confirmSettlement(@PathVariable UUID id,@Valid @RequestBody ConfirmSettlement request){
+        UUID tenant=TenantContext.require(),actor=actor();
+        var rows=db.query("select employee_id,order_id,provider,amount,status from payment_intents where tenant_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5)},tenant,id);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        Object[] row=rows.get(0);
+        UUID employee=(UUID)row[0],orderId=(UUID)row[1];String provider=(String)row[2];BigDecimal amount=(BigDecimal)row[3];String status=(String)row[4];
+        if(!List.of("CASH","PAYROLL").contains(provider)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"This provider requires a configured gateway webhook");
+        db.query("select id from ordering.orders where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,orderId);
+        String expected=provider.equals("CASH")?"PENDING_CASH_CONFIRMATION":"PENDING_PAYROLL_EXPORT";
+        if(!expected.equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Payment is not awaiting settlement confirmation");
+        UUID collector=provider.equals("CASH")?employeeId(tenant):null;
+        PostedResult posted=postLedger(tenant,employee,orderId,amount,provider,collector,actor,id);
+        db.update("update payment_intents set status='PAID',provider_reference=?,ledger_transaction_id=?,settled_at=now(),settled_by=?,settled_collector_employee_id=?,updated_at=now() where tenant_id=? and id=?",
+            request.settlementReference(),posted.transactionId(),actor,collector,tenant,id);
+        BigDecimal settled=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status='PAID'",
+            BigDecimal.class,tenant,orderId);
+        BigDecimal due=db.queryForObject("select employee_pays from ordering.orders where tenant_id=? and id=?",BigDecimal.class,tenant,orderId);
+        String paymentStatus=settled.compareTo(due)>=0?"PAID":"PARTIALLY_PAID";
+        db.update("update ordering.orders set payment_status=?,version=version+1 where tenant_id=? and id=?",paymentStatus,tenant,orderId);
+        audit.record(actor,"PAYMENT_SETTLED","PAYMENT_INTENT",id.toString(),"{\"provider\":\""+provider+"\"}");
+        return db.query("select * from payment_intents where tenant_id=? and id=?",this::map,tenant,id).get(0);
+    }
+
+    @GetMapping("/pending")
+    @PreAuthorize("hasAnyRole('FINANCE_ADMIN','COMPANY_ADMIN')")
+    List<PendingPaymentView> pendingPayments(){
+        return db.query("""
+            select p.id,p.provider,p.order_id,e.full_name,e.email,p.amount,p.status,p.created_at
+            from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
+            where p.tenant_id=? and p.status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')
+            order by p.created_at
+            """,(rs,n)->new PendingPaymentView(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),
+                rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class)),TenantContext.require());
+    }
+
+    @GetMapping(value="/payroll/export.csv",produces="text/csv")
+    @PreAuthorize("hasAnyRole('FINANCE_ADMIN','COMPANY_ADMIN')")
+    ResponseEntity<byte[]> payrollExport(){
+        List<String[]> rows=db.query("""
+            select p.id,e.email,e.full_name,p.order_id,p.amount,p.created_at
+            from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
+            where p.tenant_id=? and p.provider='PAYROLL' and p.status='PENDING_PAYROLL_EXPORT'
+            order by p.created_at
+            """,(rs,n)->new String[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6)},TenantContext.require());
+        StringBuilder csv=new StringBuilder("payment_id,employee_email,employee_name,order_id,amount,currency,requested_at\n");
+        for(String[] row:rows){
+            for(int i=0;i<row.length;i++){if(i>0)csv.append(',');csv.append('"').append(row[i]==null?"":row[i].replace("\"","\"\"")).append('"');}
+            csv.append(",EGP\n");
+        }
+        return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=mealflow-payroll-deductions.csv")
+            .contentType(new MediaType("text","csv",StandardCharsets.UTF_8)).body(csv.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    @PostMapping("/{id}/refund") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    PaymentView refund(@PathVariable UUID id,@Valid @RequestBody RefundRequest request){
+        UUID tenant=TenantContext.require(),actor=actor();
+        var rows=db.query("select employee_id,order_id,provider,amount,status,settled_collector_employee_id from payment_intents where tenant_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,UUID.class)},tenant,id);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        Object[] row=rows.get(0);
+        UUID employee=(UUID)row[0],orderId=(UUID)row[1];String provider=(String)row[2];BigDecimal amount=(BigDecimal)row[3];String status=(String)row[4];UUID originalCollector=(UUID)row[5];
+        if(!"PAID".equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Only settled payments can be refunded");
+        db.query("select id from ordering.orders where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,orderId);
+        LedgerAccount source;
+        UUID holder=null;
+        if(provider.equals("CASH")) {
+            source=LedgerAccount.CASH_ON_HAND; holder=originalCollector;
+            if(holder==null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Original cash collector is missing");
+        }
+        else if(provider.equals("PAYROLL")) source=LedgerAccount.PAYMENT_CLEARING;
+        else throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,"This gateway requires its provider-specific refund adapter");
+        var payout=ledger.postRefundPayout(tenant,employee,orderId,Money.of(amount,Money.EGP),source,holder,actor,"payment-refund:"+id);
+        db.update("update payment_intents set status='REFUNDED',refund_ledger_transaction_id=?,refund_reason=?,refund_reference=?,refunded_at=now(),refunded_by=?,updated_at=now() where tenant_id=? and id=?",
+            payout.transactionId(),request.reason(),request.settlementReference(),actor,tenant,id);
+        BigDecimal remaining=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status='PAID'",
+            BigDecimal.class,tenant,orderId);
+        BigDecimal due=db.queryForObject("select employee_pays from ordering.orders where tenant_id=? and id=?",BigDecimal.class,tenant,orderId);
+        String paymentStatus=remaining.signum()==0?"UNPAID":remaining.compareTo(due)>=0?"PAID":"PARTIALLY_PAID";
+        db.update("update ordering.orders set payment_status=?,version=version+1 where tenant_id=? and id=?",paymentStatus,tenant,orderId);
+        audit.record(actor,"PAYMENT_REFUNDED","PAYMENT_INTENT",id.toString(),"{}");
+        return db.query("select * from payment_intents where tenant_id=? and id=?",this::map,tenant,id).get(0);
+    }
+
+    private record PostedResult(UUID transactionId){}
+    private PostedResult postLedger(UUID tenant,UUID employee,UUID order,BigDecimal amount,String provider,UUID collector,UUID actor,UUID paymentId){
+        var posted=ledger.postPayment(tenant,employee,order,Money.of(amount,Money.EGP),
+            provider.equals("CASH")?PaymentChannel.CASH:PaymentChannel.ONLINE,collector,actor,"payment:"+paymentId);
+        return new PostedResult(posted.transactionId());
+    }
+    private PaymentView map(java.sql.ResultSet rs,int n)throws java.sql.SQLException{
+        return new PaymentView(rs.getObject("id",UUID.class),rs.getString("provider"),rs.getString("provider_reference"),rs.getBigDecimal("amount"),
+            rs.getString("currency"),rs.getString("status"),rs.getString("checkout_url"),rs.getString("failure_reason"),
+            rs.getObject("created_at",OffsetDateTime.class),rs.getObject("settled_at",OffsetDateTime.class));
+    }
+    private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
+    private UUID employeeId(UUID tenant){
+        return db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",(rs,n)->rs.getObject(1,UUID.class),tenant,actor())
+            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Employee profile required"));
+    }
+}

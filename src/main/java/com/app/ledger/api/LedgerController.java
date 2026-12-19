@@ -1,0 +1,113 @@
+package com.app.ledger.api;
+
+import com.app.company.CompanyApi;
+import com.app.company.EmployeeView;
+import com.app.ledger.AllowancePolicy;
+import com.app.ledger.LedgerApi;
+import com.app.ledger.LedgerEntryView;
+import com.app.ledger.WalletView;
+import com.app.shared.Money;
+import com.app.shared.NotFoundException;
+import com.app.shared.TenantContext;
+import com.app.shared.web.MoneyDto;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.PositiveOrZero;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1")
+class LedgerController {
+
+    record WalletResponse(MoneyDto totalSpending, MoneyDto amountPaid, MoneyDto outstanding, MoneyDto companyContributions,
+                          MoneyDto monthlyAllowance, MoneyDto remainingMonthlyAllowance, MoneyDto remainingDailyAllowance) {}
+
+    record EntryResponse(UUID transactionId, String type, UUID orderId, MoneyDto amount, String memo, Instant createdAt) {}
+
+    record AllowanceRequest(@PositiveOrZero BigDecimal monthlyAmount, @PositiveOrZero BigDecimal dailyAmount, @PositiveOrZero BigDecimal perOrderCap) {}
+
+    private final LedgerApi ledger;
+    private final CompanyApi company;
+    private final ZoneId zone;
+
+    LedgerController(LedgerApi ledger, CompanyApi company, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.ledger = ledger;
+        this.company = company;
+        this.zone = ZoneId.of(zone);
+    }
+
+    @GetMapping("/me/wallet")
+    WalletResponse myWallet(@AuthenticationPrincipal Jwt jwt) {
+        return wallet(currentEmployee(jwt).id());
+    }
+
+    @GetMapping("/me/ledger")
+    List<EntryResponse> myLedger(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page,
+                                 @RequestParam(defaultValue = "20") int size) {
+        return ledger.history(TenantContext.require(), currentEmployee(jwt).id(), Math.max(page, 0), Math.min(Math.max(size, 1), 100))
+                .stream().map(LedgerController::entry).toList();
+    }
+
+    @GetMapping("/employees/{employeeId}/wallet")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
+    WalletResponse employeeWallet(@PathVariable UUID employeeId) {
+        return wallet(requireEmployeeInTenant(employeeId));
+    }
+
+    @PutMapping("/allowances/company")
+    @PreAuthorize("hasRole('COMPANY_ADMIN')")
+    void setCompanyAllowance(@Valid @RequestBody AllowanceRequest r) {
+        ledger.setAllowance(TenantContext.require(), policy(null, r));
+    }
+
+    @PutMapping("/allowances/employees/{employeeId}")
+    @PreAuthorize("hasRole('COMPANY_ADMIN')")
+    void setEmployeeAllowance(@PathVariable UUID employeeId, @Valid @RequestBody AllowanceRequest r) {
+        ledger.setAllowance(TenantContext.require(), policy(requireEmployeeInTenant(employeeId), r));
+    }
+
+    // ---- helpers ----
+
+    private EmployeeView currentEmployee(Jwt jwt) {
+        return company.findEmployeeByUser(TenantContext.require(), UUID.fromString(jwt.getSubject()))
+                .orElseThrow(() -> new NotFoundException("Employee profile not found"));
+    }
+
+    /** Tenant isolation: an id from the URL is only usable if it belongs to the caller's own company. */
+    private UUID requireEmployeeInTenant(UUID employeeId) {
+        return company.findEmployee(TenantContext.require(), employeeId)
+                .orElseThrow(() -> new NotFoundException("Employee not found")).id();
+    }
+
+    private WalletResponse wallet(UUID employeeId) {
+        WalletView w = ledger.wallet(TenantContext.require(), employeeId, ZonedDateTime.now(zone));
+        return new WalletResponse(MoneyDto.of(w.totalSpending()), MoneyDto.of(w.amountPaid()), MoneyDto.of(w.outstanding()),
+                MoneyDto.of(w.companyContributions()), MoneyDto.of(w.monthlyAllowance()),
+                MoneyDto.of(w.remainingMonthlyAllowance()), MoneyDto.of(w.remainingDailyAllowance()));
+    }
+
+    private static EntryResponse entry(LedgerEntryView e) {
+        return new EntryResponse(e.transactionId(), e.type().name(), e.orderId(), MoneyDto.of(e.amount()), e.memo(), e.createdAt());
+    }
+
+    private static AllowancePolicy policy(UUID employeeId, AllowanceRequest r) {
+        return new AllowancePolicy(employeeId, money(r.monthlyAmount()), money(r.dailyAmount()), money(r.perOrderCap()));
+    }
+
+    private static Money money(BigDecimal v) { return v == null ? null : Money.of(v, Money.EGP); }
+}
