@@ -25,6 +25,11 @@ jobs:
             # Put the first errors where they can be read without opening the full log.
             summary=$(grep -E "\[ERROR\]|Tests run:.*(Failures: [1-9]|Errors: [1-9])|COMPILATION" build.log | head -60 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=Build failed::${summary}"
+            n=0
+            for f in $(grep -l -E "FAILURE|ERROR" target/surefire-reports/*.txt 2>/dev/null | head -8); do
+              detail=$(grep -v "^\s*at \(org\.\(junit\|apache\|springframework\|assertj\)\|java\.\|jdk\.\)" "$f" | head -40 | cut -c1-260 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              echo "::error title=$(basename $f .txt)::${detail}"
+            done
           fi
           exit $code
       - uses: actions/upload-artifact@v4
