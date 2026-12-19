@@ -81,7 +81,7 @@ class TenantIsolationTests {
 
     private String login(String email, String password) throws Exception {
         HttpResponse<String> r = post("/api/v1/auth/login", "{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}");
-        assertThat(r.statusCode()).isEqualTo(200);
+        assertThat(r.statusCode()).as("login body: " + r.body()).isEqualTo(200);
         Matcher m = TOKEN.matcher(r.body());
         assertThat(m.find()).isTrue();
         return m.group(1);

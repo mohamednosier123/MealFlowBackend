@@ -161,6 +161,7 @@ interface SpringDataGroupShareRepository extends JpaRepository<GroupShareEntity,
 }
 
 @Repository
+@org.springframework.transaction.annotation.Transactional
 class JpaGroupOrderRepository implements GroupOrderRepository {
     private static final Sort NEWEST = Sort.by(Sort.Direction.DESC, "createdAt");
 

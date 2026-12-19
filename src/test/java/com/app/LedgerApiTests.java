@@ -116,7 +116,7 @@ class LedgerApiTests {
     private String login(String email) throws Exception {
         HttpResponse<String> r = send("/api/v1/auth/login", null, "POST", "{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}");
         Matcher m = TOKEN.matcher(r.body());
-        assertThat(m.find()).isTrue();
+        assertThat(m.find()).as("login status=" + r.statusCode() + " body=" + r.body()).isTrue();
         return m.group(1);
     }
 

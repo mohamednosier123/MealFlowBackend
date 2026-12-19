@@ -27,7 +27,7 @@ jobs:
             echo "::error title=Build failed::${summary}"
             n=0
             for f in $(grep -l -E "FAILURE|ERROR" target/surefire-reports/*.txt 2>/dev/null | head -8); do
-              detail=$(grep -v "^\s*at \(org\.\(junit\|apache\|springframework\|assertj\)\|java\.\|jdk\.\)" "$f" | head -40 | cut -c1-260 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              detail=$(grep -v "^\s*at \(org\.\(junit\|apache\|springframework\|assertj\)\|java\.\|jdk\.\)" "$f" | head -90 | cut -c1-420 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
               echo "::error title=$(basename $f .txt)::${detail}"
             done
           fi
