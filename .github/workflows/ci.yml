@@ -19,13 +19,15 @@ jobs:
         shell: bash
         run: |
           set +e
-          mvn -B verify 2>&1 | tee build.log
+          mvn -B verify -Dlogging.level.org.springframework.security=DEBUG -Dlogging.level.org.springframework.web=DEBUG 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
             # Put the first errors where they can be read without opening the full log.
             summary=$(grep -E "\[ERROR\]|Tests run:.*(Failures: [1-9]|Errors: [1-9])|COMPILATION" build.log | head -60 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=Build failed::${summary}"
             n=0
+            sec=$(grep -E "auth/login|Invalid credentials|Unauthorized|Secured POST|Securing POST|AccessDenied|Failed to authorize|Resolved \\[" build.log | head -40 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=login-debug::${sec}"
             for f in $(grep -l -E "FAILURE|ERROR" target/surefire-reports/*.txt 2>/dev/null | head -8); do
               detail=$(grep -v "^\s*at \(org\.\(junit\|apache\|springframework\|assertj\)\|java\.\|jdk\.\)" "$f" | head -90 | cut -c1-420 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
               echo "::error title=$(basename $f .txt)::${detail}"
