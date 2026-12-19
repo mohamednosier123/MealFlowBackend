@@ -45,7 +45,7 @@ class PricingApiTests {
         String adminA = login("admin@" + a + ".test");
         HttpResponse<String> created = post("/api/v1/subsidy-policies", adminA,
                 "{\"name\":\"20% all\",\"scope\":\"COMPANY\",\"kind\":\"PERCENTAGE\",\"value\":20}");
-        assertThat(created.statusCode()).isEqualTo(201);
+        assertThat(created.statusCode()).as("body: " + created.body()).isEqualTo(201);
 
         HttpResponse<String> quote = post("/api/v1/quotes", login("eve@" + a + ".test"), QUOTE);
         assertThat(quote.statusCode()).isEqualTo(200);
@@ -62,7 +62,7 @@ class PricingApiTests {
         companyApi.addEmployee(c.id(), new AddEmployeeCommand("Eve", "eve@" + a + ".test", PASSWORD, null));
         HttpResponse<String> r = post("/api/v1/subsidy-policies", login("eve@" + a + ".test"),
                 "{\"name\":\"x\",\"scope\":\"COMPANY\",\"kind\":\"PERCENTAGE\",\"value\":20}");
-        assertThat(r.statusCode()).isEqualTo(403);
+        assertThat(r.statusCode()).as("body: " + r.body()).isEqualTo(403);
     }
 
     private static String uniq() { return UUID.randomUUID().toString().substring(0, 8); }

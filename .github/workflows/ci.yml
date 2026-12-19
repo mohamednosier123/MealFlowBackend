@@ -30,7 +30,7 @@ jobs:
             echo "::error title=sql-error::${sqlerr}"
             sqlcause=$(grep -m3 -E "Caused by: org.postgresql|ERROR: |Position:" build.log | cut -c1-500 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=sql-cause::${sqlcause}"
-            sec=$(grep -E " ERROR [0-9]+ ---|Servlet.service|Caused by: [a-z.]*(Exception|Error)|LOGINDIAG|Invalid credentials|Unauthorized|Secured POST|Securing POST|AccessDenied|Failed to authorize|Resolved \\[" build.log | head -40 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            sec=$(grep -E "Resolved \\[|WARN .*(Resolved|Failed to read|JSON parse)|HttpMessageNotReadable|Servlet.service|Caused by: [a-z.]*(Exception|Error)|LOGINDIAG|Invalid credentials|Unauthorized|Secured POST|Securing POST|AccessDenied|Failed to authorize|Resolved \\[" build.log | head -40 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=login-debug::${sec}"
             for f in $(grep -l -E "FAILURE|ERROR" target/surefire-reports/*.txt 2>/dev/null | head -8); do
               detail=$(grep -v "^\s*at \(org\.\(junit\|apache\|springframework\|assertj\)\|java\.\|jdk\.\)" "$f" | head -90 | cut -c1-420 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
