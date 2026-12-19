@@ -1,4 +1,8 @@
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3 rejects a missing boolean/number; clients (and older tests) omit optional flags, so keep the lenient behaviour
+      fail-on-null-for-primitives: false
   mail:
     host: ${SMTP_HOST:localhost}
     port: ${SMTP_PORT:25}
