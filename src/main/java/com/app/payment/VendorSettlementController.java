@@ -72,11 +72,13 @@ class VendorSettlementController {
 
     private final JdbcTemplate db;
     private final com.app.audit.AuditService audit;
+    private final com.app.ledger.LedgerApi ledger;
     private final ZoneId zone;
 
-    VendorSettlementController(JdbcTemplate db, com.app.audit.AuditService audit, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+    VendorSettlementController(JdbcTemplate db, com.app.audit.AuditService audit, com.app.ledger.LedgerApi ledger, @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.db = db;
         this.audit = audit;
+        this.ledger = ledger;
         this.zone = ZoneId.of(zone);
     }
 
@@ -141,6 +143,7 @@ class VendorSettlementController {
         int n = db.update("update vendor_settlements set status='PAID', payout_reference=?, paid_by=?, paid_at=now() where tenant_id=? and id=? and status='APPROVED'",
                 r.payoutReference().trim(), actor, tenant, id);
         if (n == 0) throw conflict(id, "APPROVED");
+        postPayout(tenant, id, actor);
         audit.record(actor, "VENDOR_SETTLEMENT_PAID", "vendor_settlement", id.toString(), null);
         return get(id);
     }
@@ -172,6 +175,28 @@ class VendorSettlementController {
                 .append("NET payable,,,,,").append(s.net().toPlainString()).append('\n');
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=settlement-" + id + ".csv").body(csv.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Books the payout in the ledger: for every settled order, the vendor payable goes down by the order's amount minus the commission,
+     * paid out of PAYMENT_CLEARING (a bank or provider transfer). The last order absorbs rounding so the postings add up to the settlement's net.
+     * The commission stays in VENDOR_PAYABLE until finance books it as income. Keys make a retry safe; any failure rolls the whole payment back.
+     */
+    private void postPayout(UUID tenant, UUID settlementId, UUID actor) {
+        BigDecimal rate = db.queryForObject("select commission_rate from vendor_settlements where tenant_id=? and id=?", BigDecimal.class, tenant, settlementId);
+        BigDecimal net = db.queryForObject("select net_amount from vendor_settlements where tenant_id=? and id=?", BigDecimal.class, tenant, settlementId);
+        List<Source> parts = db.query("select source_type, source_id, amount from vendor_settlement_orders where settlement_id=? order by source_type, source_id",
+                (rs, n) -> new Source(rs.getString(1), (UUID) rs.getObject(2), rs.getBigDecimal(3)), settlementId);
+        BigDecimal paid = BigDecimal.ZERO;
+        for (int i = 0; i < parts.size(); i++) {
+            Source s = parts.get(i);
+            BigDecimal share = i == parts.size() - 1 ? net.subtract(paid) : s.amount().multiply(BigDecimal.ONE.subtract(rate)).setScale(2, RoundingMode.HALF_EVEN);
+            paid = paid.add(share);
+            if (share.signum() > 0) {
+                ledger.postVendorSettlement(tenant, s.id(), com.app.shared.Money.of(share, com.app.shared.Money.EGP), com.app.ledger.LedgerAccount.PAYMENT_CLEARING,
+                        null, actor, "vendor-settlement:" + settlementId + ":" + s.id());
+            }
+        }
     }
 
     private void move(UUID id, String expected, String sql, UUID actor) {
