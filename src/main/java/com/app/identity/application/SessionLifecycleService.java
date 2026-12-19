@@ -41,7 +41,7 @@ public class SessionLifecycleService {
         var access=issuer.issue(user); String raw=randomToken();
         Instant refreshExpiry=Instant.now().plus(REFRESH_TTL);
         db.update("insert into identity.refresh_tokens(id,user_id,tenant_id,token_hash,expires_at) values(?,?,?,?,?)",
-            UUID.randomUUID(),user.id(),user.tenantId(),hash(raw),refreshExpiry);
+            UUID.randomUUID(),user.id(),user.tenantId(),hash(raw),java.sql.Timestamp.from(refreshExpiry));
         return new SessionTokens(access.value(),access.expiresAt(),raw,refreshExpiry,user);
     }
 
@@ -72,7 +72,7 @@ public class SessionLifecycleService {
             String raw=randomToken(); UUID id=UUID.randomUUID();
             db.update("update identity.password_reset_tokens set used_at=now() where user_id=? and used_at is null",user.id());
             db.update("insert into identity.password_reset_tokens(id,user_id,token_hash,expires_at) values(?,?,?,?)",
-                id,user.id(),hash(raw),Instant.now().plus(RESET_TTL));
+                id,user.id(),hash(raw),java.sql.Timestamp.from(Instant.now().plus(RESET_TTL)));
             try{
                 String payload=mapper.writeValueAsString(Map.of("token",raw,"expiresInMinutes",30));
                 db.update("insert into identity.email_outbox(id,recipient,template,payload) values(?,?,?,cast(? as jsonb))",

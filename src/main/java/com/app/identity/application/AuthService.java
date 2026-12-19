@@ -23,10 +23,6 @@ public class AuthService {
 
     public LoginResult login(String email, String password) {
         var found = users.findByEmail(email.trim().toLowerCase(Locale.ROOT));
-        // TEMP-DIAG
-        org.slf4j.LoggerFactory.getLogger("login-diag").warn("LOGINDIAG email={} found={} active={} hashLen={} matches={}", email, found.isPresent(),
-                found.map(User::active).orElse(null), found.map(u -> u.passwordHash() == null ? -1 : u.passwordHash().length()).orElse(null),
-                found.map(u -> hasher.matches(password, u.passwordHash())).orElse(null));
         User user = found
                 .filter(User::active)
                 .filter(u -> hasher.matches(password, u.passwordHash()))
