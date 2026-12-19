@@ -26,7 +26,8 @@ class PaymentController {
     private final JdbcTemplate db;
     private final com.app.audit.AuditService audit;
     private final LedgerApi ledger;
-    PaymentController(JdbcTemplate db,com.app.audit.AuditService audit,LedgerApi ledger){this.db=db;this.audit=audit;this.ledger=ledger;}
+    private final PaymentGateways gateways;
+    PaymentController(JdbcTemplate db,com.app.audit.AuditService audit,LedgerApi ledger,PaymentGateways gateways){this.db=db;this.audit=audit;this.ledger=ledger;this.gateways=gateways;}
 
     record CreatePayment(@NotBlank @Pattern(regexp="(?i)CARD|FAWRY|INSTAPAY|PAYROLL|CASH") String provider,
         @NotNull @DecimalMin("0.01") BigDecimal amount,@NotBlank @Size(max=120) String idempotencyKey,@NotNull UUID orderId){}
@@ -48,16 +49,16 @@ class PaymentController {
         BigDecimal due=(BigDecimal)order.get(0)[0];
         String orderPaymentStatus=(String)order.get(0)[1];
         if("PAID".equals(orderPaymentStatus)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Order is already paid");
-        BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PAID')",
+        BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PENDING_PROVIDER','PAID')",
             BigDecimal.class,tenant,r.orderId());
         if(r.amount().compareTo(due.subtract(reserved))>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST,"Payment exceeds the remaining employee contribution");
         String provider=r.provider().toUpperCase(java.util.Locale.ROOT);
         String status=switch(provider){
             case "CASH" -> "PENDING_CASH_CONFIRMATION";
             case "PAYROLL" -> "PENDING_PAYROLL_EXPORT";
-            default -> "REQUIRES_PROVIDER_CONFIGURATION";
+            default -> gateways.find(provider).isPresent() ? "PENDING_PROVIDER" : "REQUIRES_PROVIDER_CONFIGURATION";
         };
-        String reason=List.of("CASH","PAYROLL").contains(provider)?null:"Payment adapter is not configured";
+        String reason=List.of("CASH","PAYROLL").contains(provider)||gateways.find(provider).isPresent()?null:"Payment adapter is not configured";
         UUID id=UUID.randomUUID();
         int inserted=db.update("insert into payment_intents(id,tenant_id,employee_id,order_id,provider,idempotency_key,amount,status,failure_reason) values(?,?,?,?,?,?,?,?,?) on conflict(tenant_id,idempotency_key) do nothing",
             id,tenant,employee,r.orderId(),provider,r.idempotencyKey(),r.amount(),status,reason);
@@ -65,6 +66,10 @@ class PaymentController {
             var replay=db.query("select * from payment_intents where tenant_id=? and idempotency_key=? and employee_id=?",this::map,tenant,r.idempotencyKey(),employee);
             if(replay.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key is already used");
             return replay.get(0);
+        }
+        if("PENDING_PROVIDER".equals(status)) {
+            var checkout=gateways.find(provider).orElseThrow().start(id,r.amount(),"EGP");
+            db.update("update payment_intents set provider_reference=?,checkout_url=?,updated_at=now() where tenant_id=? and id=?",checkout.providerReference(),checkout.checkoutUrl(),tenant,id);
         }
         audit.record(actor,"PAYMENT_INTENT_CREATED","PAYMENT_INTENT",id.toString(),"{}");
         return get(id);
@@ -163,8 +168,8 @@ class PaymentController {
     @org.springframework.transaction.annotation.Transactional
     PaymentView refund(@PathVariable UUID id,@Valid @RequestBody RefundRequest request){
         UUID tenant=TenantContext.require(),actor=actor();
-        var rows=db.query("select employee_id,order_id,provider,amount,status,settled_collector_employee_id from payment_intents where tenant_id=? and id=? for update",
-            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,UUID.class)},tenant,id);
+        var rows=db.query("select employee_id,order_id,provider,amount,status,settled_collector_employee_id,provider_reference from payment_intents where tenant_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,UUID.class),rs.getString(7)},tenant,id);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
         UUID employee=(UUID)row[0],orderId=(UUID)row[1];String provider=(String)row[2];BigDecimal amount=(BigDecimal)row[3];String status=(String)row[4];UUID originalCollector=(UUID)row[5];
@@ -177,7 +182,11 @@ class PaymentController {
             if(holder==null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Original cash collector is missing");
         }
         else if(provider.equals("PAYROLL")) source=LedgerAccount.PAYMENT_CLEARING;
-        else throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,"This gateway requires its provider-specific refund adapter");
+        else {
+            var gateway=gateways.find(provider).orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,"This gateway requires its provider-specific refund adapter"));
+            gateway.refund((String)row[6],amount);   // the provider must accept the refund before any money is booked back
+            source=LedgerAccount.PAYMENT_CLEARING;
+        }
         var payout=ledger.postRefundPayout(tenant,employee,orderId,Money.of(amount,Money.EGP),source,holder,actor,"payment-refund:"+id);
         db.update("update payment_intents set status='REFUNDED',refund_ledger_transaction_id=?,refund_reason=?,refund_reference=?,refunded_at=now(),refunded_by=?,updated_at=now() where tenant_id=? and id=?",
             payout.transactionId(),request.reason(),request.settlementReference(),actor,tenant,id);

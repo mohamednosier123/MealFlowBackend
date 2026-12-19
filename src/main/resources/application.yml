@@ -38,6 +38,10 @@ app:
     enabled: ${MAIL_ENABLED:false}
     from: ${MAIL_FROM:no-reply@mealflow.local}
     poll-ms: ${MAIL_OUTBOX_POLL_MS:15000}
+  payments:
+    sandbox:
+      enabled: ${PAYMENTS_SANDBOX:false}   # true: CARD, FAWRY and INSTAPAY use a pretend provider (no account needed)
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}   # HMAC key shared with the provider; webhooks answer 503 until it is set
   rate-limit:
     requests-per-minute: ${RATE_LIMIT_PER_MINUTE:600}   # per client per minute on /api/; 0 switches it off
   rls:
