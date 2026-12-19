@@ -79,6 +79,7 @@ class GroupOrderService implements GroupOrderApi {
 
     private final GroupOrderRepository orders;
     private final VendorApi vendors;
+    private final com.app.vendor.ModifierApi modifiers;
     private final PricingApi pricing;
     private final CostAllocationApi allocation;
     private final LedgerApi ledger;
@@ -88,10 +89,11 @@ class GroupOrderService implements GroupOrderApi {
     private final ApplicationEventPublisher events;
     private final ZoneId zone;
 
-    GroupOrderService(GroupOrderRepository orders, VendorApi vendors, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
+    GroupOrderService(GroupOrderRepository orders, VendorApi vendors, com.app.vendor.ModifierApi modifiers, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
                       CompanyApi company, GroupMessageRepository messages, OrderRepository individualOrders, ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.orders = orders;
         this.vendors = vendors;
+        this.modifiers = modifiers;
         this.pricing = pricing;
         this.allocation = allocation;
         this.ledger = ledger;
@@ -133,7 +135,7 @@ class GroupOrderService implements GroupOrderApi {
             categories.put(p.itemId(), p.categoryId());
         }
         List<Line> lines = single.lines().stream()
-                .map(l -> new Line(employeeId, l.itemId(), categories.get(l.itemId()), l.name(), l.unitPrice(), l.quantity())).toList();
+                .map(l -> new Line(employeeId, l.itemId(), categories.get(l.itemId()), l.options() == null ? l.name() : l.name() + " (" + l.options() + ")", l.unitPrice(), l.quantity())).toList();
         Instant now = Instant.now();
         GroupOrder shared = new GroupOrder(UUID.randomUUID(), tenantId, employeeId, single.vendorId(), single.vendorName(),
                 single.vendorName() + " - " + name(tenantId, employeeId), newCode(tenantId), GroupOrderStatus.valueOf(single.status().name()), single.deliveryFee(),
@@ -187,6 +189,11 @@ class GroupOrderService implements GroupOrderApi {
         if (!needCatalog.isEmpty()) {
             for (PricedItem p : vendors.priceItems(tenantId, order.vendorId(), needCatalog)) {
                 if (!p.available()) throw new ConflictException("ITEM_UNAVAILABLE: " + p.name());
+                // Shared-order lines are keyed by item only, so an item whose size/add-on must be chosen cannot be added here yet;
+                // refusing is better than silently ordering it without the required choice.
+                if (modifiers.groupsForItem(tenantId, p.itemId()).stream().anyMatch(com.app.vendor.ModifierApi.GroupView::required)) {
+                    throw new ConflictException("OPTIONS_REQUIRED: " + p.name() + " needs a size or option, order it on its own instead of in a shared order");
+                }
                 priced.put(p.itemId(), p);
             }
         }
