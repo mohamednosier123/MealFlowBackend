@@ -1,0 +1,42 @@
+From 905393ab80e82df8796a07a843d26fadf361ac44 Mon Sep 17 00:00:00 2001
+From: Claude <claude@example.com>
+Date: Sat, 19 Dec 2026 10:57:44 +0000
+Subject: [PATCH] Add backend CI workflow (mvn verify with Testcontainers)
+
+---
+ .github/workflows/ci.yml | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+ create mode 100644 .github/workflows/ci.yml
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..ee5d71b
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,23 @@
++name: backend-ci
++on:
++  push:
++    branches: [main]
++  pull_request:
++  workflow_dispatch:
++jobs:
++  verify:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: 21
++          cache: maven
++      # Docker is on the runner, so the Testcontainers tests run against a real PostgreSQL.
++      - run: mvn -B verify
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: backend-reports
++          path: target/surefire-reports
+-- 
+2.43.0
+
