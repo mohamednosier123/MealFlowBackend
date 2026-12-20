@@ -25,9 +25,10 @@ class DeliveryController {
     private final CompanyApi company;
     private final com.app.audit.AuditService audit;
     private final double speedKmh;
-    DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit,
+    private final RouteEtaClient routes;
+    DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit,RouteEtaClient routes,
                        @org.springframework.beans.factory.annotation.Value("${app.delivery.average-speed-kmh:25}") double speedKmh){
-        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.speedKmh=speedKmh;
+        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.routes=routes;this.speedKmh=speedKmh;
     }
 
     record DestinationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
@@ -53,7 +54,7 @@ class DeliveryController {
         @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,@PositiveOrZero Double accuracyMeters){}
     record StatusRequest(@NotBlank String status){}
     record TrackingView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,BigDecimal latitude,
-        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt,Integer etaMinutes,Integer distanceMeters){}
+        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt,Integer etaMinutes,Integer distanceMeters,String etaSource){}
     record DriverDeliveryView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,OffsetDateTime updatedAt){}
 
     @PostMapping("/orders/{orderId}/delivery/assign")
@@ -92,7 +93,22 @@ class DeliveryController {
             UUID.randomUUID(),tenant,deliveryId,r.latitude(),r.longitude(),r.accuracyMeters());
         // every position refreshes the estimated arrival, so the employee sees a live "about N minutes"
         db.query("select latitude,longitude from delivery_destinations where tenant_id=?",(rs,n)->new double[]{rs.getDouble(1),rs.getDouble(2)},tenant).stream().findFirst().ifPresent(d->{
-            var eta=EtaCalculator.estimate(r.latitude().doubleValue(),r.longitude().doubleValue(),d[0],d[1],speedKmh);
+            double lat=r.latitude().doubleValue(),lon=r.longitude().doubleValue();
+            // ask the routing provider at most once a minute, and only after the driver moved 200 m: the phone sends positions far more often
+            var last=db.query("select route_at is not null and route_at > now()-interval '60 seconds', route_lat, route_lon from delivery_assignments where tenant_id=? and id=?",
+                (rs,n)->new Object[]{rs.getBoolean(1),rs.getBigDecimal(2),rs.getBigDecimal(3)},tenant,deliveryId).stream().findFirst().orElse(null);
+            boolean recent=last!=null&&(Boolean)last[0];
+            boolean moved=last==null||last[1]==null||EtaCalculator.straightLineMeters(((BigDecimal)last[1]).doubleValue(),((BigDecimal)last[2]).doubleValue(),lat,lon)>200;
+            EtaCalculator.Eta eta=null;
+            if(!recent||moved) {
+                var viaRoad=routes.route(lat,lon,d[0],d[1]);
+                if(viaRoad.isPresent()) {
+                    eta=viaRoad.get();
+                    db.update("update delivery_assignments set route_eta_minutes=?,route_distance_m=?,route_at=now(),route_lat=?,route_lon=? where tenant_id=? and id=?",
+                        eta.minutes(),eta.distanceMeters(),r.latitude(),r.longitude(),tenant,deliveryId);
+                }
+            }
+            if(eta==null) eta=EtaCalculator.estimate(lat,lon,d[0],d[1],speedKmh);
             db.update("update delivery_assignments set estimated_at=now()+(?*interval '1 minute') where tenant_id=? and id=?",eta.minutes(),tenant,deliveryId);
         });
     }
@@ -152,15 +168,27 @@ class DeliveryController {
             if(!order.employeeId().equals(employee)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         double[] dest=db.query("select latitude,longitude from delivery_destinations where tenant_id=?",(rs,n)->new double[]{rs.getDouble(1),rs.getDouble(2)},tenant).stream().findFirst().orElse(null);
-        return db.query("select id,order_id,status,estimated_at,latitude,longitude,accuracy_meters,last_location_at from delivery_assignments where tenant_id=? and order_id=?",
+        return db.query("select id,order_id,status,estimated_at,latitude,longitude,accuracy_meters,last_location_at,route_eta_minutes,route_distance_m,extract(epoch from (now()-route_at))/60 from delivery_assignments where tenant_id=? and order_id=?",
             (rs,n)->{
                 BigDecimal lat=rs.getBigDecimal(5),lon=rs.getBigDecimal(6);
                 String status=rs.getString(3);
                 boolean active=!status.equals("DELIVERED")&&!status.equals("FAILED");
-                EtaCalculator.Eta eta=dest!=null&&lat!=null&&lon!=null&&active?EtaCalculator.estimate(lat.doubleValue(),lon.doubleValue(),dest[0],dest[1],speedKmh):null;
+                EtaCalculator.Eta eta=null;
+                String source=null;
+                if(dest!=null&&lat!=null&&lon!=null&&active) {
+                    Integer roadMinutes=(Integer)rs.getObject(9);
+                    double ageMinutes=rs.getObject(11)==null?-1:rs.getDouble(11);
+                    if(roadMinutes!=null&&ageMinutes>=0&&ageMinutes<5) {   // a recent answer from the routing provider, counted down by the time since
+                        eta=new EtaCalculator.Eta(rs.getInt(10),(int)Math.max(1,roadMinutes-Math.floor(ageMinutes)));
+                        source="ROUTE";
+                    } else {
+                        eta=EtaCalculator.estimate(lat.doubleValue(),lon.doubleValue(),dest[0],dest[1],speedKmh);
+                        source="ESTIMATE";
+                    }
+                }
                 return new TrackingView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),status,
                     rs.getObject(4,OffsetDateTime.class),lat,lon,
-                    rs.getObject(7)==null?null:rs.getDouble(7),rs.getObject(8,OffsetDateTime.class),eta==null?null:eta.minutes(),eta==null?null:eta.distanceMeters());
+                    rs.getObject(7)==null?null:rs.getDouble(7),rs.getObject(8,OffsetDateTime.class),eta==null?null:eta.minutes(),eta==null?null:eta.distanceMeters(),source);
             },tenant,orderId)
             .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery not assigned yet"));
     }

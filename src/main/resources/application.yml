@@ -38,6 +38,10 @@ app:
     enabled: ${MAIL_ENABLED:false}
     from: ${MAIL_FROM:no-reply@mealflow.local}
     poll-ms: ${MAIL_OUTBOX_POLL_MS:15000}
+  routing:
+    provider: ${ROUTING_PROVIDER:osrm}   # osrm (free, no key) | ors (OpenRouteService, free key) | none; a paid traffic provider can replace these later
+    osrm-url: ${ROUTING_OSRM_URL:https://router.project-osrm.org}   # the public demo server is for light use only; run your own for production
+    api-key: ${ROUTING_API_KEY:}
   delivery:
     average-speed-kmh: ${DELIVERY_AVERAGE_SPEED_KMH:25}   # used to estimate arrival; not a routing engine
   payments:
