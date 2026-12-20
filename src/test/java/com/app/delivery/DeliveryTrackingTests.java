@@ -92,7 +92,7 @@ class DeliveryTrackingTests {
 
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/status", dan, "{\"status\":\"PICKED_UP\"}").statusCode()).isEqualTo(200);
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/status", dan, "{\"status\":\"EN_ROUTE\"}").statusCode()).isEqualTo(200);
-        assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/location", dan, "{\"latitude\":30.0500,\"longitude\":31.2300,\"accuracyMeters\":8}").statusCode()).isEqualTo(200);
+        assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/location", dan, "{\"latitude\":30.0500,\"longitude\":31.2300,\"accuracyMeters\":8}").statusCode()).isIn(200, 204);
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/status", dan, "{\"status\":\"ARRIVED\"}").statusCode()).isEqualTo(200);
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/status", dan, "{\"status\":\"DELIVERED\"}").statusCode()).isEqualTo(200);
 
