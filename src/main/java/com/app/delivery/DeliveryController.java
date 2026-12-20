@@ -54,7 +54,15 @@ class DeliveryController {
         @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,@PositiveOrZero Double accuracyMeters){}
     record StatusRequest(@NotBlank String status){}
     record TrackingView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,BigDecimal latitude,
-        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt,Integer etaMinutes,Integer distanceMeters,String etaSource){}
+        BigDecimal longitude,Double accuracyMeters,OffsetDateTime lastLocationAt,Integer etaMinutes,Integer distanceMeters,String etaSource,
+        String driverName,List<EventView> events,List<PointView> path,DestinationView destination){
+        TrackingView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,BigDecimal latitude,BigDecimal longitude,Double accuracyMeters,
+            OffsetDateTime lastLocationAt,Integer etaMinutes,Integer distanceMeters,String etaSource){
+            this(id,orderId,status,estimatedAt,latitude,longitude,accuracyMeters,lastLocationAt,etaMinutes,distanceMeters,etaSource,null,List.of(),List.of(),null);
+        }
+    }
+    record EventView(String status,OffsetDateTime at){}
+    record PointView(BigDecimal latitude,BigDecimal longitude,OffsetDateTime at){}
     record DriverDeliveryView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,OffsetDateTime updatedAt){}
 
     @PostMapping("/orders/{orderId}/delivery/assign")
@@ -76,6 +84,7 @@ class DeliveryController {
             on conflict(tenant_id,order_id) do update set driver_user_id=excluded.driver_user_id,status='ASSIGNED',
             estimated_at=excluded.estimated_at,updated_at=now()
             """,id,tenant,orderId,r.driverUserId(),r.estimatedAt());
+        db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,id,"ASSIGNED",UUID.fromString(jwt.getSubject()));
         audit.record(UUID.fromString(jwt.getSubject()),"DELIVERY_ASSIGNED","DELIVERY",id.toString(),"{}");
         return tracking(orderId,jwt);
     }
@@ -134,6 +143,7 @@ class DeliveryController {
         int changed=db.update("update delivery_assignments set status=?,updated_at=now() where tenant_id=? and id=? and driver_user_id=? and status=?",
             r.status(),tenant,deliveryId,driver,current);
         if(changed==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Delivery status changed concurrently");
+        db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,deliveryId,r.status(),driver);
         UUID orderId=db.queryForObject("select order_id from delivery_assignments where tenant_id=? and id=?",UUID.class,tenant,deliveryId);
         if(r.status().equals("DELIVERED")){
             UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
@@ -168,7 +178,7 @@ class DeliveryController {
             if(!order.employeeId().equals(employee)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         double[] dest=db.query("select latitude,longitude from delivery_destinations where tenant_id=?",(rs,n)->new double[]{rs.getDouble(1),rs.getDouble(2)},tenant).stream().findFirst().orElse(null);
-        return db.query("select id,order_id,status,estimated_at,latitude,longitude,accuracy_meters,last_location_at,route_eta_minutes,route_distance_m,extract(epoch from (now()-route_at))/60 from delivery_assignments where tenant_id=? and order_id=?",
+        TrackingView base=db.query("select id,order_id,status,estimated_at,latitude,longitude,accuracy_meters,last_location_at,route_eta_minutes,route_distance_m,extract(epoch from (now()-route_at))/60 from delivery_assignments where tenant_id=? and order_id=?",
             (rs,n)->{
                 BigDecimal lat=rs.getBigDecimal(5),lon=rs.getBigDecimal(6);
                 String status=rs.getString(3);
@@ -191,5 +201,20 @@ class DeliveryController {
                     rs.getObject(7)==null?null:rs.getDouble(7),rs.getObject(8,OffsetDateTime.class),eta==null?null:eta.minutes(),eta==null?null:eta.distanceMeters(),source);
             },tenant,orderId)
             .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery not assigned yet"));
+        return enrich(base,tenant);
+    }
+
+    /** Adds who is driving, what happened and when, the route driven so far (last 300 points) and where it is going. */
+    private TrackingView enrich(TrackingView b,UUID tenant){
+        List<EventView> events=db.query("select status,at from delivery_events where tenant_id=? and delivery_id=? order by at",
+            (rs,n)->new EventView(rs.getString(1),rs.getObject(2,OffsetDateTime.class)),tenant,b.id());
+        List<PointView> path=db.query("select latitude,longitude,recorded_at from (select * from delivery_location_history where tenant_id=? and delivery_id=? order by recorded_at desc limit 300) t order by recorded_at",
+            (rs,n)->new PointView(rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getObject(3,OffsetDateTime.class)),tenant,b.id());
+        String driver=db.query("select e.full_name from delivery_assignments a join company.employees e on e.user_id=a.driver_user_id where a.tenant_id=? and a.id=?",
+            (rs,n)->rs.getString(1),tenant,b.id()).stream().findFirst().orElse(null);
+        DestinationView destination=db.query("select latitude,longitude,label from delivery_destinations where tenant_id=?",
+            (rs,n)->new DestinationView(rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getString(3)),tenant).stream().findFirst().orElse(null);
+        return new TrackingView(b.id(),b.orderId(),b.status(),b.estimatedAt(),b.latitude(),b.longitude(),b.accuracyMeters(),b.lastLocationAt(),
+            b.etaMinutes(),b.distanceMeters(),b.etaSource(),driver,events,path,destination);
     }
 }
