@@ -23,7 +23,7 @@ spring:
       ddl-auto: validate
   flyway:
     # one folder per module; Flyway versions are global, so keep them unique across folders
-    locations: classpath:db/migration/identity,classpath:db/migration/company,classpath:db/migration/vendor,classpath:db/migration/pricing,classpath:db/migration/ledger,classpath:db/migration/ordering,classpath:db/migration/notification,classpath:db/migration/ai,classpath:db/migration/inventory,classpath:db/migration/buffet,classpath:db/migration/payment,classpath:db/migration/audit,classpath:db/migration/reporting,classpath:db/migration/delivery,classpath:db/migration/platform
+    locations: classpath:db/migration/identity,classpath:db/migration/company,classpath:db/migration/vendor,classpath:db/migration/pricing,classpath:db/migration/ledger,classpath:db/migration/ordering,classpath:db/migration/notification,classpath:db/migration/ai,classpath:db/migration/inventory,classpath:db/migration/buffet,classpath:db/migration/payment,classpath:db/migration/audit,classpath:db/migration/reporting,classpath:db/migration/delivery,classpath:db/migration/platform,classpath:db/migration/office
   modulith:
     events:
       jdbc:

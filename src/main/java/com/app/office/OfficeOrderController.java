@@ -1,0 +1,273 @@
+package com.app.office;
+
+import com.app.shared.ConflictException;
+import com.app.shared.DomainException;
+import com.app.shared.NotFoundException;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+/** Orders for products that are in the catalogue: the employee places and follows them, the office boy (provider) works them through to delivery. */
+@RestController
+@RequestMapping("/api/v1/office")
+class OfficeOrderController {
+
+    record ItemRequest(@NotNull UUID productId, @Min(1) @Max(100) int quantity) {}
+    record PlaceOrderRequest(@NotEmpty @Size(max = 50) List<@Valid ItemRequest> items, @NotNull UUID locationId, @Size(max = 300) String locationNote,
+                             @NotNull String paymentMethod, @Size(max = 500) String note, @Size(max = 120) String idempotencyKey) {}
+    record ReasonRequest(@Size(max = 300) String reason) {}
+    record ItemView(UUID productId, String name, BigDecimal unitPrice, int quantity, BigDecimal lineTotal) {}
+    record EventView(String from, String to, OffsetDateTime at) {}
+    record OrderView(UUID id, UUID employeeId, String employeeName, String status, String paymentMethod, BigDecimal subtotal, BigDecimal total, String note, UUID locationId,
+                     String locationName, String locationNote, String rejectReason, OffsetDateTime createdAt, OffsetDateTime acceptedAt, OffsetDateTime readyAt, OffsetDateTime deliveredAt,
+                     List<ItemView> items, List<EventView> events) {}
+
+    private static final String SELECT = "select o.id,o.employee_id,e.full_name,o.status,o.payment_method,o.subtotal,o.total,o.note,o.location_id,l.name,o.location_note,o.reject_reason,"
+            + "o.created_at,o.accepted_at,o.ready_at,o.delivered_at from office.orders o join company.employees e on e.id=o.employee_id join office.locations l on l.id=o.location_id ";
+
+    private final OfficeSupport s;
+    private final JdbcTemplate db;
+
+    OfficeOrderController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
+
+    // ---- employee
+
+    @PostMapping("/orders")
+    @Transactional
+    org.springframework.http.ResponseEntity<OrderView> place(@Valid @RequestBody PlaceOrderRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var settings = s.requireEnabled(c.tenant());
+        String method = s.requirePaymentMethod(settings, r.paymentMethod());
+        s.requireLocation(c.tenant(), r.locationId());
+
+        // a retry with the same key gets the first order back instead of a second one
+        String key = r.idempotencyKey() == null || r.idempotencyKey().isBlank() ? null : r.idempotencyKey().trim();
+        if (key != null) {
+            List<UUID> existing = db.query("select id from office.orders where tenant_id=? and idempotency_key=? and employee_id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), key, c.employeeId());
+            if (!existing.isEmpty()) return org.springframework.http.ResponseEntity.ok(load(c.tenant(), existing.get(0)));
+        }
+
+        // one line per product, prices from the catalogue (never from the request), in a fixed order so two orders never wait on each other
+        Map<UUID, Integer> wanted = new LinkedHashMap<>();
+        for (ItemRequest i : r.items()) wanted.merge(i.productId(), i.quantity(), Integer::sum);
+        List<UUID> ids = wanted.keySet().stream().sorted(Comparator.comparing(UUID::toString)).toList();
+        record P(UUID id, String name, BigDecimal price, boolean available) {}
+        List<P> products = new ArrayList<>();
+        for (UUID id : ids) {
+            products.add(db.query("select id,name,price,available from office.products where tenant_id=? and id=?", (rs, n) -> new P((UUID) rs.getObject(1), rs.getString(2), rs.getBigDecimal(3), rs.getBoolean(4)), c.tenant(), id)
+                    .stream().findFirst().orElseThrow(() -> new NotFoundException("Product not found")));
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        for (P p : products) {
+            if (!p.available()) throw new ConflictException("PRODUCT_UNAVAILABLE: " + p.name());
+            total = total.add(p.price().multiply(BigDecimal.valueOf(wanted.get(p.id()))));
+        }
+        total = OfficeSupport.money(total);
+        if (method.equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, settings);
+
+        UUID orderId = UUID.randomUUID();
+        List<UUID> inserted = db.query("insert into office.orders(id,tenant_id,employee_id,location_id,location_note,status,payment_method,subtotal,total,note,idempotency_key) "
+                        + "values (?,?,?,?,?,'PENDING',?,?,?,?,?) on conflict (tenant_id,idempotency_key) do nothing returning id", (rs, n) -> (UUID) rs.getObject(1),
+                orderId, c.tenant(), c.employeeId(), r.locationId(), r.locationNote(), method, total, total, r.note(), key);
+        if (inserted.isEmpty()) {   // another request with the same key won the race
+            UUID first = db.queryForObject("select id from office.orders where tenant_id=? and idempotency_key=?", UUID.class, c.tenant(), key);
+            return org.springframework.http.ResponseEntity.ok(load(c.tenant(), first));
+        }
+        for (P p : products) {
+            int q = wanted.get(p.id());
+            db.update("insert into office.order_items(id,tenant_id,order_id,product_id,name,unit_price,quantity,line_total) values (?,?,?,?,?,?,?,?)",
+                    UUID.randomUUID(), c.tenant(), orderId, p.id(), p.name(), p.price(), q, OfficeSupport.money(p.price().multiply(BigDecimal.valueOf(q))));
+            s.deductStock(c.tenant(), p.id(), q, "ORDER", orderId, c.userId(), r.locationId());      // fails the whole order if there is not enough
+        }
+        db.update("insert into office.order_events(id,tenant_id,order_id,to_status,by_user) values (?,?,?,'PENDING',?)", UUID.randomUUID(), c.tenant(), orderId, c.userId());
+        s.audit(c, "OFFICE_ORDER_PLACED", "OFFICE_ORDER", orderId, "{\"total\":\"" + total.toPlainString() + "\",\"method\":\"" + method + "\"}");
+        String who = s.company.findEmployee(c.tenant(), c.employeeId()).map(e -> e.fullName()).orElse("");
+        s.notify(c.tenant(), s.providersFor(c.tenant(), r.locationId()), "New office order", "طلب مكتبي جديد", who + " · " + total.toPlainString() + " EGP", who + " · " + total.toPlainString() + " جنيه", "OFFICE_ORDER", orderId);
+        return org.springframework.http.ResponseEntity.status(HttpStatus.CREATED).body(load(c.tenant(), orderId));
+    }
+
+    @GetMapping("/orders")
+    List<OrderView> mine(@RequestParam(defaultValue = "50") int limit, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        return attach(c.tenant(), db.query(SELECT + "where o.tenant_id=? and o.employee_id=? order by o.created_at desc limit ?", this::header, c.tenant(), c.employeeId(), Math.min(Math.max(limit, 1), 200)));
+    }
+
+    @GetMapping("/orders/{id}")
+    OrderView one(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        OrderView o = load(c.tenant(), id);
+        if (!o.employeeId().equals(c.employeeId()) && !(c.admin() || (c.provider() && visible(c, id)))) throw new NotFoundException("Order not found");
+        return o;
+    }
+
+    @PostMapping("/orders/{id}/cancel")
+    @Transactional
+    OrderView cancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        return move(s.caller(jwt, auth), id, "CANCELLED", OfficeRules.Actor.EMPLOYEE, r == null ? null : r.reason());
+    }
+
+    @PostMapping("/orders/{id}/receive")
+    @Transactional
+    OrderView receive(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        return move(s.caller(jwt, auth), id, "DELIVERED", OfficeRules.Actor.EMPLOYEE, null);
+    }
+
+    // ---- provider
+
+    @GetMapping("/provider/orders")
+    List<OrderView> providerOrders(@RequestParam(required = false) String status, @RequestParam(defaultValue = "100") int limit, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        int max = Math.min(Math.max(limit, 1), 300);
+        String statusFilter = status == null || status.isBlank() ? null : status.toUpperCase();
+        List<OrderView> headers = c.admin()
+                ? db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) order by o.created_at desc limit ?", this::header, c.tenant(), statusFilter, statusFilter, max)
+                : db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) and " + OfficeSupport.providerSees("o") + " order by o.created_at desc limit ?", this::header,
+                        c.tenant(), statusFilter, statusFilter, c.employeeId(), c.employeeId(), max);
+        return attach(c.tenant(), headers);
+    }
+
+    @PostMapping("/provider/orders/{id}/accept")
+    @Transactional
+    OrderView accept(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "ACCEPTED", null); }
+
+    @PostMapping("/provider/orders/{id}/reject")
+    @Transactional
+    OrderView reject(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "REJECTED", r == null ? null : r.reason()); }
+
+    @PostMapping("/provider/orders/{id}/prepare")
+    @Transactional
+    OrderView prepare(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "PREPARING", null); }
+
+    @PostMapping("/provider/orders/{id}/ready")
+    @Transactional
+    OrderView ready(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "READY_FOR_DELIVERY", null); }
+
+    @PostMapping("/provider/orders/{id}/dispatch")
+    @Transactional
+    OrderView dispatch(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "OUT_FOR_DELIVERY", null); }
+
+    @PostMapping("/provider/orders/{id}/deliver")
+    @Transactional
+    OrderView deliver(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "DELIVERED", null); }
+
+    @PostMapping("/provider/orders/{id}/cancel")
+    @Transactional
+    OrderView staffCancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "CANCELLED", r == null ? null : r.reason()); }
+
+    private OrderView staffMove(Jwt jwt, Authentication auth, UUID id, String to, String note) {
+        var c = s.staff(jwt, auth);
+        return move(c, id, to, c.actorForStaff(), note);
+    }
+
+    // ---- the one place an order changes state
+
+    OrderView move(OfficeSupport.Caller c, UUID id, String to, OfficeRules.Actor actor, String note) {
+        var row = db.query("select employee_id,location_id,status,payment_method,total from office.orders where tenant_id=? and id=? for update",
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4), rs.getBigDecimal(5)}, c.tenant(), id).stream().findFirst()
+                .orElseThrow(() -> new NotFoundException("Order not found"));
+        UUID owner = (UUID) row[0], location = (UUID) row[1];
+        String from = (String) row[2], method = (String) row[3];
+        BigDecimal total = (BigDecimal) row[4];
+        if (actor == OfficeRules.Actor.EMPLOYEE) {
+            if (!owner.equals(c.employeeId())) throw new NotFoundException("Order not found");
+        } else if (!c.admin() && !visible(c, id)) {
+            throw new NotFoundException("Order not found");
+        }
+        if (!OfficeRules.orderMove(from, to, actor)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
+
+        db.update("update office.orders set status=?, provider_employee_id=case when ?='ACCEPTED' then ? else provider_employee_id end, reject_reason=case when ?='REJECTED' then ? else reject_reason end,"
+                        + "accepted_at=case when ?='ACCEPTED' then now() else accepted_at end, ready_at=case when ?='READY_FOR_DELIVERY' then now() else ready_at end,"
+                        + "delivered_at=case when ?='DELIVERED' then now() else delivered_at end, cancelled_at=case when ?='CANCELLED' then now() else cancelled_at end where tenant_id=? and id=?",
+                to, to, actor == OfficeRules.Actor.EMPLOYEE ? null : c.employeeId(), to, note, to, to, to, to, c.tenant(), id);
+        db.update("insert into office.order_events(id,tenant_id,order_id,from_status,to_status,by_user,note) values (?,?,?,?,?,?,?)", UUID.randomUUID(), c.tenant(), id, from, to, c.userId(), note);
+        s.audit(c, "OFFICE_ORDER_" + to, "OFFICE_ORDER", id, "{\"from\":\"" + from + "\"}");
+
+        if (to.equals("CANCELLED") || to.equals("REJECTED")) {
+            db.query("select product_id,quantity from office.order_items where order_id=? order by product_id", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getInt(2)}, id)
+                    .forEach(i -> s.restoreStock(c.tenant(), (UUID) i[0], (Integer) i[1], "CANCEL_RESTORE", "ORDER", id, c.userId()));     // nothing is owed for an order that did not happen
+        }
+        if (to.equals("DELIVERED") && total.signum() > 0) {
+            s.lockAccount(c.tenant(), owner);
+            UUID charge = s.postCharge(c.tenant(), owner, total, "ORDER", id, "order:" + id + ":charge", c.userId(), "Office order");
+            if (method.equals("IMMEDIATE")) s.recordPayment(c.tenant(), owner, total, "IMMEDIATE", c.userId(), "Paid on delivery", "order:" + id + ":immediate", charge);
+        }
+        notifyStatus(c, owner, location, id, from, to, actor);
+        return load(c.tenant(), id);
+    }
+
+    private void notifyStatus(OfficeSupport.Caller c, UUID owner, UUID location, UUID id, String from, String to, OfficeRules.Actor actor) {
+        String[] t = switch (to) {
+            case "ACCEPTED" -> new String[]{"Order accepted", "تم قبول طلبك"};
+            case "REJECTED" -> new String[]{"Order rejected", "تم رفض طلبك"};
+            case "PREPARING" -> new String[]{"Your order is being prepared", "جاري تجهيز طلبك"};
+            case "READY_FOR_DELIVERY" -> new String[]{"Your order is ready", "طلبك جاهز"};
+            case "OUT_FOR_DELIVERY" -> new String[]{"Your order is on the way", "طلبك في الطريق إليك"};
+            case "DELIVERED" -> new String[]{"Order delivered", "تم تسليم طلبك"};
+            default -> new String[]{"Order cancelled", "تم إلغاء الطلب"};
+        };
+        if (actor != OfficeRules.Actor.EMPLOYEE || !to.equals("CANCELLED")) s.notify(c.tenant(), List.of(owner), t[0], t[1], "", "", "OFFICE_ORDER", id);
+        if (actor == OfficeRules.Actor.EMPLOYEE) s.notify(c.tenant(), s.providersFor(c.tenant(), location), "Order " + (to.equals("DELIVERED") ? "received by the employee" : "cancelled by the employee"),
+                to.equals("DELIVERED") ? "الموظف أكد استلام الطلب" : "الموظف ألغى الطلب", "", "", "OFFICE_ORDER", id);
+    }
+
+    private boolean visible(OfficeSupport.Caller c, UUID orderId) {
+        if (!c.provider()) return false;
+        Integer n = db.queryForObject("select count(*) from office.orders o where o.tenant_id=? and o.id=? and " + OfficeSupport.providerSees("o"), Integer.class, c.tenant(), orderId, c.employeeId(), c.employeeId());
+        return n != null && n > 0;
+    }
+
+    // ---- reading
+
+    private OrderView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
+        return new OrderView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), OfficeSupport.money(rs.getBigDecimal(6)), OfficeSupport.money(rs.getBigDecimal(7)), rs.getString(8),
+                (UUID) rs.getObject(9), rs.getString(10), rs.getString(11), rs.getString(12), rs.getObject(13, OffsetDateTime.class), rs.getObject(14, OffsetDateTime.class),
+                rs.getObject(15, OffsetDateTime.class), rs.getObject(16, OffsetDateTime.class), List.of(), List.of());
+    }
+
+    OrderView load(UUID tenant, UUID id) {
+        List<OrderView> found = attach(tenant, db.query(SELECT + "where o.tenant_id=? and o.id=?", this::header, tenant, id));
+        if (found.isEmpty()) throw new NotFoundException("Order not found");
+        return found.get(0);
+    }
+
+    private List<OrderView> attach(UUID tenant, List<OrderView> headers) {
+        if (headers.isEmpty()) return headers;
+        String marks = headers.stream().map(h -> "?").collect(Collectors.joining(","));
+        Object[] ids = headers.stream().map(OrderView::id).toArray();
+        Map<UUID, List<ItemView>> items = new LinkedHashMap<>();
+        db.query("select order_id,product_id,name,unit_price,quantity,line_total from office.order_items where order_id in (" + marks + ") order by name",
+                rs -> { items.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new ItemView((UUID) rs.getObject(2), rs.getString(3), OfficeSupport.money(rs.getBigDecimal(4)), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)))); }, ids);
+        Map<UUID, List<EventView>> events = new LinkedHashMap<>();
+        db.query("select order_id,from_status,to_status,at from office.order_events where order_id in (" + marks + ") order by at",
+                rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
+        return headers.stream().map(h -> new OrderView(h.id(), h.employeeId(), h.employeeName(), h.status(), h.paymentMethod(), h.subtotal(), h.total(), h.note(), h.locationId(), h.locationName(),
+                h.locationNote(), h.rejectReason(), h.createdAt(), h.acceptedAt(), h.readyAt(), h.deliveredAt(), items.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
+    }
+}

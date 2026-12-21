@@ -1,0 +1,98 @@
+package com.app.office;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/** Office Services reports and the office boy's own performance. Everything is read from the same tables the app works on, within the caller's scope. */
+@RestController
+@RequestMapping("/api/v1/office")
+class OfficeReportController {
+
+    record DayRow(LocalDate day, int orders, BigDecimal sales) {}
+    record CategoryRow(String category, int quantity, BigDecimal sales) {}
+    record ProductRow(String product, int quantity, BigDecimal sales) {}
+    record MovementRow(String product, String reason, int delta, int balanceAfter, OffsetDateTime at) {}
+    record LowStockRow(UUID productId, String product, int stockQty, int minStock) {}
+    record BalanceRow(UUID employeeId, String fullName, BigDecimal balance) {}
+    record CollectionRow(LocalDate day, BigDecimal collected, int payments) {}
+    record ProviderRow(UUID employeeId, String fullName, int completed, int cancelled, int rejected, BigDecimal sales, Double avgPrepMinutes, Double avgDeliveryMinutes) {}
+    record RequestStats(int total, int delivered, int rejectedOrUnavailable, int cancelled, int open, Double fulfilmentRate) {}
+    record Report(LocalDate from, LocalDate to, List<DayRow> salesByDay, List<CategoryRow> salesByCategory, List<ProductRow> topProducts, List<MovementRow> inventoryMovements,
+                  List<LowStockRow> lowStock, List<BalanceRow> outstandingBalances, List<CollectionRow> collections, List<ProviderRow> providers, RequestStats requests) {}
+    record Performance(int completed, BigDecimal totalSales, BigDecimal outstandingCollections, Double avgPrepMinutes, Double avgDeliveryMinutes, int cancelled) {}
+
+    private final OfficeSupport s;
+    private final JdbcTemplate db;
+    private final ZoneId zone;
+
+    OfficeReportController(OfficeSupport s, JdbcTemplate db, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.s = s;
+        this.db = db;
+        this.zone = ZoneId.of(zone);
+    }
+
+    @GetMapping("/admin/reports")
+    Report report(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        if (!c.finance()) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "Administrators and finance only");
+        LocalDate end = to == null ? LocalDate.now(zone) : to, start = from == null ? end.minusDays(29) : from;
+        OffsetDateTime a = start.atStartOfDay(zone).toOffsetDateTime(), b = end.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        UUID t = c.tenant();
+
+        var days = db.query("select (delivered_at at time zone ?)::date d,count(*),coalesce(sum(total),0) from office.orders where tenant_id=? and status='DELIVERED' and delivered_at>=? and delivered_at<? group by 1 order by 1",
+                (rs, n) -> new DayRow(rs.getObject(1, LocalDate.class), rs.getInt(2), OfficeSupport.money(rs.getBigDecimal(3))), zone.getId(), t, a, b);
+        var categories = db.query("select c.name,sum(i.quantity),coalesce(sum(i.line_total),0) from office.order_items i join office.orders o on o.id=i.order_id join office.products p on p.id=i.product_id join office.categories c on c.id=p.category_id "
+                + "where o.tenant_id=? and o.status='DELIVERED' and o.delivered_at>=? and o.delivered_at<? group by c.name order by 3 desc", (rs, n) -> new CategoryRow(rs.getString(1), rs.getInt(2), OfficeSupport.money(rs.getBigDecimal(3))), t, a, b);
+        var top = db.query("select i.name,sum(i.quantity),coalesce(sum(i.line_total),0) from office.order_items i join office.orders o on o.id=i.order_id where o.tenant_id=? and o.status<>'CANCELLED' and o.status<>'REJECTED' and o.created_at>=? and o.created_at<? "
+                + "group by i.name order by 2 desc, 3 desc limit 10", (rs, n) -> new ProductRow(rs.getString(1), rs.getInt(2), OfficeSupport.money(rs.getBigDecimal(3))), t, a, b);
+        var movements = db.query("select p.name,x.reason,x.delta,x.balance_after,x.at from office.inventory_transactions x join office.products p on p.id=x.product_id where x.tenant_id=? and x.at>=? and x.at<? order by x.at desc limit 200",
+                (rs, n) -> new MovementRow(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getInt(4), rs.getObject(5, OffsetDateTime.class)), t, a, b);
+        var low = db.query("select id,name,stock_qty,min_stock from office.products where tenant_id=? and track_stock and not made_to_order and stock_qty <= min_stock order by stock_qty",
+                (rs, n) -> new LowStockRow((UUID) rs.getObject(1), rs.getString(2), rs.getInt(3), rs.getInt(4)), t);
+        var balances = db.query("select e.id,e.full_name,sum(l.amount) from office.ledger_entries l join company.employees e on e.id=l.employee_id where l.tenant_id=? group by e.id,e.full_name having sum(l.amount) > 0 order by 3 desc",
+                (rs, n) -> new BalanceRow((UUID) rs.getObject(1), rs.getString(2), OfficeSupport.money(rs.getBigDecimal(3))), t);
+        var collections = db.query("select (created_at at time zone ?)::date,coalesce(sum(amount),0),count(*) from office.payments where tenant_id=? and method<>'IMMEDIATE' and created_at>=? and created_at<? group by 1 order by 1",
+                (rs, n) -> new CollectionRow(rs.getObject(1, LocalDate.class), OfficeSupport.money(rs.getBigDecimal(2)), rs.getInt(3)), zone.getId(), t, a, b);
+        var providers = db.query("select p.employee_id,e.full_name,count(*) filter (where o.status='DELIVERED'),count(*) filter (where o.status='CANCELLED'),count(*) filter (where o.status='REJECTED'),"
+                        + "coalesce(sum(o.total) filter (where o.status='DELIVERED'),0),avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),"
+                        + "avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) from office.orders o "
+                        + "join office.providers p on p.employee_id=o.provider_employee_id join company.employees e on e.id=p.employee_id where o.tenant_id=? and o.created_at>=? and o.created_at<? group by p.employee_id,e.full_name order by 6 desc",
+                (rs, n) -> new ProviderRow((UUID) rs.getObject(1), rs.getString(2), rs.getInt(3), rs.getInt(4), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)), (Double) rs.getObject(7), (Double) rs.getObject(8)), t, a, b);
+        var rq = db.query("select count(*),count(*) filter (where status='DELIVERED'),count(*) filter (where status in ('REJECTED','UNAVAILABLE')),count(*) filter (where status='CANCELLED'),"
+                        + "count(*) filter (where status not in ('DELIVERED','REJECTED','UNAVAILABLE','CANCELLED')) from office.requests where tenant_id=? and created_at>=? and created_at<?",
+                (rs, n) -> {
+                    int total = rs.getInt(1), delivered = rs.getInt(2);
+                    int decided = delivered + rs.getInt(3);
+                    return new RequestStats(total, delivered, rs.getInt(3), rs.getInt(4), rs.getInt(5), decided == 0 ? null : (double) delivered / decided);
+                }, t, a, b).get(0);
+        return new Report(start, end, days, categories, top, movements, low, balances, collections, providers, rq);
+    }
+
+    /** The signed-in office boy's own numbers. */
+    @GetMapping("/provider/performance")
+    Performance performance(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        LocalDate end = to == null ? LocalDate.now(zone) : to, start = from == null ? end.minusDays(29) : from;
+        OffsetDateTime a = start.atStartOfDay(zone).toOffsetDateTime(), b = end.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        String who = c.admin() ? "true" : "o.provider_employee_id = ?";
+        Object[] args = c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()};
+        var row = db.query("select count(*) filter (where o.status='DELIVERED'),coalesce(sum(o.total) filter (where o.status='DELIVERED'),0),count(*) filter (where o.status='CANCELLED'),"
+                + "avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) "
+                + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who, (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2), rs.getInt(3), rs.getObject(4), rs.getObject(5)}, args).get(0);
+        BigDecimal owed = db.queryForObject("select coalesce(sum(b),0) from (select sum(l.amount) b from office.ledger_entries l where l.tenant_id=? group by l.employee_id having sum(l.amount) > 0) x", BigDecimal.class, c.tenant());
+        return new Performance((Integer) row[0], OfficeSupport.money((BigDecimal) row[1]), OfficeSupport.money(owed), (Double) row[3], (Double) row[4], (Integer) row[2]);
+    }
+}

@@ -1,0 +1,351 @@
+package com.app.office;
+
+import com.app.shared.ConflictException;
+import com.app.shared.DomainException;
+import com.app.shared.NotFoundException;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Products that are not in the catalogue. The office boy proposes a price, the employee approves that exact quotation, only then is
+ * anything bought, and only the approved amount can ever reach the employee's tab. A different final price means a new quotation.
+ */
+@RestController
+@RequestMapping("/api/v1/office")
+class OfficeRequestController {
+
+    record CreateRequest(@NotBlank @Size(max = 160) String name, @Size(max = 800) String description, @Min(1) @Max(1000) int quantity, @Size(max = 500) String photoUrl,
+                         @Size(max = 500) String note, @NotNull UUID locationId, @Size(max = 300) String locationNote, @NotNull String paymentMethod, @Size(max = 120) String idempotencyKey) {}
+    record QuotationRequest(@NotNull @Positive BigDecimal total, @Size(max = 300) String note, @Size(max = 300) String alternative) {}
+    record ApproveRequest(@NotNull UUID quotationId) {}
+    record ReasonRequest(@Size(max = 300) String reason) {}
+    record ReadyRequest(@PositiveOrZero BigDecimal finalTotal) {}
+    record QuotationView(UUID id, int version, BigDecimal total, String note, String status, OffsetDateTime proposedAt, OffsetDateTime decidedAt) {}
+    record EventView(String from, String to, OffsetDateTime at) {}
+    record RequestView(UUID id, UUID employeeId, String employeeName, String name, String description, int quantity, String photoUrl, String note, UUID locationId, String locationName,
+                       String locationNote, String paymentMethod, String status, String rejectReason, String alternative, BigDecimal approvedTotal, OffsetDateTime createdAt,
+                       OffsetDateTime deliveredAt, List<QuotationView> quotations, List<EventView> events) {}
+
+    private static final String SELECT = "select r.id,r.employee_id,e.full_name,r.name,r.description,r.quantity,r.photo_url,r.note,r.location_id,l.name,r.location_note,r.payment_method,r.status,"
+            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at "
+            + "from office.requests r join company.employees e on e.id=r.employee_id join office.locations l on l.id=r.location_id ";
+
+    private final OfficeSupport s;
+    private final JdbcTemplate db;
+
+    OfficeRequestController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
+
+    // ---- employee
+
+    @PostMapping("/requests")
+    @Transactional
+    ResponseEntity<RequestView> create(@Valid @RequestBody CreateRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var settings = s.requireEnabled(c.tenant());
+        String method = s.requirePaymentMethod(settings, r.paymentMethod());
+        s.requireLocation(c.tenant(), r.locationId());
+        if (r.photoUrl() != null && !r.photoUrl().isBlank() && !r.photoUrl().startsWith("https://") && !r.photoUrl().startsWith("http://")) throw new DomainException("PHOTO_URL_INVALID: use an http or https link");
+        String key = r.idempotencyKey() == null || r.idempotencyKey().isBlank() ? null : r.idempotencyKey().trim();
+        UUID id = UUID.randomUUID();
+        List<UUID> inserted = db.query("insert into office.requests(id,tenant_id,employee_id,name,description,quantity,photo_url,note,location_id,location_note,payment_method,status,idempotency_key) "
+                        + "values (?,?,?,?,?,?,?,?,?,?,?,'REQUESTED',?) on conflict (tenant_id,idempotency_key) do nothing returning id", (rs, n) -> (UUID) rs.getObject(1),
+                id, c.tenant(), c.employeeId(), r.name().trim(), r.description(), r.quantity(), r.photoUrl(), r.note(), r.locationId(), r.locationNote(), method, key);
+        if (inserted.isEmpty()) {
+            UUID first = db.queryForObject("select id from office.requests where tenant_id=? and idempotency_key=?", UUID.class, c.tenant(), key);
+            return ResponseEntity.ok(load(c.tenant(), first));
+        }
+        event(c, id, null, "REQUESTED", null);
+        s.audit(c, "OFFICE_REQUEST_CREATED", "OFFICE_REQUEST", id, "{}");
+        String who = s.company.findEmployee(c.tenant(), c.employeeId()).map(e -> e.fullName()).orElse("");
+        s.notify(c.tenant(), s.providersFor(c.tenant(), r.locationId()), "New product request", "طلب منتج جديد", who + ": " + r.name().trim(), who + ": " + r.name().trim(), "OFFICE_REQUEST", id);
+        return ResponseEntity.status(HttpStatus.CREATED).body(load(c.tenant(), id));
+    }
+
+    @GetMapping("/requests")
+    List<RequestView> mine(@RequestParam(defaultValue = "50") int limit, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        return attach(c.tenant(), db.query(SELECT + "where r.tenant_id=? and r.employee_id=? order by r.created_at desc limit ?", this::header, c.tenant(), c.employeeId(), Math.min(Math.max(limit, 1), 200)));
+    }
+
+    @GetMapping("/requests/{id}")
+    RequestView one(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        RequestView v = load(c.tenant(), id);
+        if (!v.employeeId().equals(c.employeeId()) && !(c.admin() || (c.provider() && visible(c, id)))) throw new NotFoundException("Request not found");
+        return v;
+    }
+
+    /** The employee agrees to ONE specific quotation. This is the only way a request can reach APPROVED. */
+    @PostMapping("/requests/{id}/approve-price")
+    @Transactional
+    RequestView approvePrice(@PathVariable UUID id, @Valid @RequestBody ApproveRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var r = lock(c.tenant(), id);
+        if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
+        if (!OfficeRules.requestMove(r.status(), "APPROVED", OfficeRules.Actor.EMPLOYEE)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> APPROVED");
+        var q = db.query("select id,total,status,version from office.quotations where request_id=? order by version desc limit 1", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2), rs.getString(3)}, id)
+                .stream().findFirst().orElseThrow(() -> new ConflictException("NO_QUOTATION"));
+        if (!q[0].equals(body.quotationId()) || !"PROPOSED".equals(q[2])) throw new ConflictException("QUOTATION_OUTDATED: the price changed, review the new quotation");
+        BigDecimal total = (BigDecimal) q[1];
+        if (r.method().equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, s.settings(c.tenant()));
+        db.update("update office.quotations set status='APPROVED',decided_at=now() where id=?", body.quotationId());
+        setStatus(c, id, r.status(), "APPROVED", null);
+        s.audit(c, "OFFICE_PRICE_APPROVED", "OFFICE_REQUEST", id, "{\"total\":\"" + total.toPlainString() + "\"}");
+        s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Price approved", "الموظف وافق على السعر", total.toPlainString() + " EGP", total.toPlainString() + " جنيه", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    @PostMapping("/requests/{id}/decline-price")
+    @Transactional
+    RequestView declinePrice(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var r = lock(c.tenant(), id);
+        if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
+        if (!OfficeRules.requestMove(r.status(), "UNDER_REVIEW", OfficeRules.Actor.EMPLOYEE)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> UNDER_REVIEW");
+        db.update("update office.quotations set status='DECLINED',decided_at=now() where request_id=? and status='PROPOSED'", id);
+        setStatus(c, id, r.status(), "UNDER_REVIEW", body == null ? null : body.reason());
+        s.audit(c, "OFFICE_PRICE_DECLINED", "OFFICE_REQUEST", id, "{}");
+        s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Price declined", "الموظف رفض السعر المقترح", body == null || body.reason() == null ? "" : body.reason(), body == null || body.reason() == null ? "" : body.reason(), "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    @PostMapping("/requests/{id}/cancel")
+    @Transactional
+    RequestView cancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var r = lock(c.tenant(), id);
+        if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
+        move(c, r, "CANCELLED", OfficeRules.Actor.EMPLOYEE, body == null ? null : body.reason());
+        s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Request cancelled", "الموظف ألغى الطلب", "", "", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    @PostMapping("/requests/{id}/receive")
+    @Transactional
+    RequestView receive(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var r = lock(c.tenant(), id);
+        if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
+        deliver(c, r, OfficeRules.Actor.EMPLOYEE);
+        return load(c.tenant(), id);
+    }
+
+    // ---- provider
+
+    @GetMapping("/provider/requests")
+    List<RequestView> providerRequests(@RequestParam(required = false) String status, @RequestParam(defaultValue = "100") int limit, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        int max = Math.min(Math.max(limit, 1), 300);
+        String f = status == null || status.isBlank() ? null : status.toUpperCase();
+        List<RequestView> headers = c.admin()
+                ? db.query(SELECT + "where r.tenant_id=? and (?::text is null or r.status=?) order by r.created_at desc limit ?", this::header, c.tenant(), f, f, max)
+                : db.query(SELECT + "where r.tenant_id=? and (?::text is null or r.status=?) and " + OfficeSupport.providerSees("r") + " order by r.created_at desc limit ?", this::header,
+                        c.tenant(), f, f, c.employeeId(), c.employeeId(), max);
+        return attach(c.tenant(), headers);
+    }
+
+    @PostMapping("/provider/requests/{id}/review")
+    @Transactional
+    RequestView review(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        move(c, r, "UNDER_REVIEW", c.actorForStaff(), null);
+        s.notify(c.tenant(), List.of(r.employee()), "Your request is being reviewed", "جاري مراجعة طلبك", "", "", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    @PostMapping("/provider/requests/{id}/reject")
+    @Transactional
+    RequestView reject(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        return finish(jwt, auth, id, "REJECTED", body == null ? null : body.reason(), null, "Request rejected", "تم رفض طلبك");
+    }
+
+    @PostMapping("/provider/requests/{id}/unavailable")
+    @Transactional
+    RequestView unavailable(@PathVariable UUID id, @RequestBody(required = false) QuotationRequestLite body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        return finish(jwt, auth, id, "UNAVAILABLE", body == null ? null : body.reason(), body == null ? null : body.alternative(), "Product unavailable", "المنتج غير متاح");
+    }
+
+    record QuotationRequestLite(@Size(max = 300) String reason, @Size(max = 300) String alternative) {}
+
+    private RequestView finish(Jwt jwt, Authentication auth, UUID id, String to, String reason, String alternative, String titleEn, String titleAr) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        move(c, r, to, c.actorForStaff(), reason);
+        db.update("update office.requests set reject_reason=?, alternative=? where tenant_id=? and id=?", reason, alternative, c.tenant(), id);
+        db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED'", id);
+        s.notify(c.tenant(), List.of(r.employee()), titleEn, titleAr, reason == null ? "" : reason, reason == null ? "" : reason, "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    /** Proposes a price. A new quotation replaces the previous open one, so the employee can only ever approve the latest. */
+    @PostMapping("/provider/requests/{id}/quotation")
+    @Transactional
+    RequestView quote(@PathVariable UUID id, @Valid @RequestBody QuotationRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        if (r.status().equals("REQUESTED")) move(c, r, "UNDER_REVIEW", c.actorForStaff(), null);
+        String current = r.status().equals("REQUESTED") ? "UNDER_REVIEW" : r.status();
+        propose(c, id, current, body.total(), body.note());
+        if (body.alternative() != null) db.update("update office.requests set alternative=? where tenant_id=? and id=?", body.alternative(), c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "Price proposed - your approval is needed", "تم اقتراح سعر - محتاج موافقتك", OfficeSupport.money(body.total()).toPlainString() + " EGP", OfficeSupport.money(body.total()).toPlainString() + " جنيه", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    @PostMapping("/provider/requests/{id}/purchase")
+    @Transactional
+    RequestView purchase(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        move(c, r, "PURCHASING", c.actorForStaff(), null);
+        s.notify(c.tenant(), List.of(r.employee()), "We are buying your product", "جاري شراء المنتج", "", "", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    /** Done buying. If the real price is not the approved one, nothing is finished: the employee gets a new quotation to approve first. */
+    @PostMapping("/provider/requests/{id}/ready")
+    @Transactional
+    RequestView ready(@PathVariable UUID id, @RequestBody(required = false) ReadyRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        BigDecimal approved = db.queryForObject("select total from office.quotations where request_id=? and status='APPROVED'", BigDecimal.class, id);
+        if (body != null && body.finalTotal() != null && body.finalTotal().compareTo(approved) != 0) {
+            if (body.finalTotal().signum() <= 0) throw new DomainException("PRICE_INVALID");
+            propose(c, id, r.status(), body.finalTotal(), "The final price differs from the approved one");
+            db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='APPROVED'", id);
+            s.notify(c.tenant(), List.of(r.employee()), "The final price changed - please approve it", "السعر النهائي اتغير - محتاج موافقتك", OfficeSupport.money(body.finalTotal()).toPlainString() + " EGP", OfficeSupport.money(body.finalTotal()).toPlainString() + " جنيه", "OFFICE_REQUEST", id);
+            return load(c.tenant(), id);
+        }
+        move(c, r, "READY", c.actorForStaff(), null);
+        s.notify(c.tenant(), List.of(r.employee()), "Your product is ready", "منتجك جاهز", "", "", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    @PostMapping("/provider/requests/{id}/deliver")
+    @Transactional
+    RequestView deliverByStaff(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        deliver(c, r, c.actorForStaff());
+        s.notify(c.tenant(), List.of(r.employee()), "Your product was delivered", "تم تسليم منتجك", "", "", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    // ---- internals
+
+    record Locked(UUID id, UUID employee, UUID location, String status, String method) {}
+
+    private Locked lock(UUID tenant, UUID id) {
+        return db.query("select id,employee_id,location_id,status,payment_method from office.requests where tenant_id=? and id=? for update",
+                (rs, n) -> new Locked(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), rs.getString(4), rs.getString(5)), tenant, id).stream().findFirst()
+                .orElseThrow(() -> new NotFoundException("Request not found"));
+    }
+
+    private Locked staffLock(OfficeSupport.Caller c, UUID id) {
+        if (!c.admin() && !visible(c, id)) throw new NotFoundException("Request not found");
+        return lock(c.tenant(), id);
+    }
+
+    private boolean visible(OfficeSupport.Caller c, UUID requestId) {
+        if (!c.provider()) return false;
+        Integer n = db.queryForObject("select count(*) from office.requests r where r.tenant_id=? and r.id=? and " + OfficeSupport.providerSees("r"), Integer.class, c.tenant(), requestId, c.employeeId(), c.employeeId());
+        return n != null && n > 0;
+    }
+
+    private void move(OfficeSupport.Caller c, Locked r, String to, OfficeRules.Actor actor, String note) {
+        if (!OfficeRules.requestMove(r.status(), to, actor)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> " + to);
+        if (actor != OfficeRules.Actor.EMPLOYEE) db.update("update office.requests set provider_employee_id=? where tenant_id=? and id=?", c.employeeId(), c.tenant(), r.id());
+        setStatus(c, r.id(), r.status(), to, note);
+    }
+
+    private void setStatus(OfficeSupport.Caller c, UUID id, String from, String to, String note) {
+        db.update("update office.requests set status=?, updated_at=now(), delivered_at=case when ?='DELIVERED' then now() else delivered_at end where tenant_id=? and id=?", to, to, c.tenant(), id);
+        event(c, id, from, to, note);
+        s.audit(c, "OFFICE_REQUEST_" + to, "OFFICE_REQUEST", id, "{\"from\":\"" + from + "\"}");
+    }
+
+    private void event(OfficeSupport.Caller c, UUID id, String from, String to, String note) {
+        db.update("insert into office.request_events(id,tenant_id,request_id,from_status,to_status,by_user,note) values (?,?,?,?,?,?,?)", UUID.randomUUID(), c.tenant(), id, from, to, c.userId(), note);
+    }
+
+    private void propose(OfficeSupport.Caller c, UUID id, String fromStatus, BigDecimal total, String note) {
+        if (!OfficeRules.requestMove(fromStatus, "PRICE_PROPOSED", OfficeRules.Actor.PROVIDER)) throw new ConflictException("INVALID_TRANSITION: " + fromStatus + " -> PRICE_PROPOSED");
+        db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED'", id);
+        int version = db.queryForObject("select coalesce(max(version),0)+1 from office.quotations where request_id=?", Integer.class, id);
+        db.update("insert into office.quotations(id,tenant_id,request_id,version,total,note,status,proposed_by) values (?,?,?,?,?,?,'PROPOSED',?)", UUID.randomUUID(), c.tenant(), id, version, OfficeSupport.money(total), note, c.userId());
+        db.update("update office.requests set provider_employee_id=?, updated_at=now() where tenant_id=? and id=?", c.employeeId(), c.tenant(), id);
+        setStatus(c, id, fromStatus, "PRICE_PROPOSED", null);
+        s.audit(c, "OFFICE_PRICE_PROPOSED", "OFFICE_REQUEST", id, "{\"total\":\"" + OfficeSupport.money(total).toPlainString() + "\",\"version\":" + version + "}");
+    }
+
+    /**
+     * Hand-over. Only the quotation the employee approved can be charged: no approved price, no charge. The charge and the immediate payment
+     * carry fixed keys, so retrying the request can never post them twice.
+     */
+    private void deliver(OfficeSupport.Caller c, Locked r, OfficeRules.Actor actor) {
+        BigDecimal total = db.query("select total from office.quotations where request_id=? and status='APPROVED'", (rs, n) -> rs.getBigDecimal(1), r.id()).stream().findFirst()
+                .orElseThrow(() -> new ConflictException("NO_APPROVED_PRICE: the employee has not approved a price"));
+        move(c, r, "DELIVERED", actor, null);
+        s.lockAccount(c.tenant(), r.employee());
+        UUID charge = s.postCharge(c.tenant(), r.employee(), total, "REQUEST", r.id(), "request:" + r.id() + ":charge", c.userId(), "Product request");
+        if (r.method().equals("IMMEDIATE")) s.recordPayment(c.tenant(), r.employee(), total, "IMMEDIATE", c.userId(), "Paid on delivery", "request:" + r.id() + ":immediate", charge);
+    }
+
+    // ---- reading
+
+    private RequestView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
+        return new RequestView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getInt(6), rs.getString(7), rs.getString(8), (UUID) rs.getObject(9),
+                rs.getString(10), rs.getString(11), rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getBigDecimal(16), rs.getObject(17, OffsetDateTime.class),
+                rs.getObject(18, OffsetDateTime.class), List.of(), List.of());
+    }
+
+    RequestView load(UUID tenant, UUID id) {
+        List<RequestView> found = attach(tenant, db.query(SELECT + "where r.tenant_id=? and r.id=?", this::header, tenant, id));
+        if (found.isEmpty()) throw new NotFoundException("Request not found");
+        return found.get(0);
+    }
+
+    private List<RequestView> attach(UUID tenant, List<RequestView> headers) {
+        if (headers.isEmpty()) return headers;
+        String marks = headers.stream().map(h -> "?").collect(Collectors.joining(","));
+        Object[] ids = headers.stream().map(RequestView::id).toArray();
+        Map<UUID, List<QuotationView>> quotes = new LinkedHashMap<>();
+        db.query("select request_id,id,version,total,note,status,proposed_at,decided_at from office.quotations where request_id in (" + marks + ") order by version",
+                rs -> { quotes.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new QuotationView((UUID) rs.getObject(2), rs.getInt(3), OfficeSupport.money(rs.getBigDecimal(4)), rs.getString(5), rs.getString(6),
+                        rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class))); }, ids);
+        Map<UUID, List<EventView>> events = new LinkedHashMap<>();
+        db.query("select request_id,from_status,to_status,at from office.request_events where request_id in (" + marks + ") order by at",
+                rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
+        return headers.stream().map(h -> new RequestView(h.id(), h.employeeId(), h.employeeName(), h.name(), h.description(), h.quantity(), h.photoUrl(), h.note(), h.locationId(), h.locationName(),
+                h.locationNote(), h.paymentMethod(), h.status(), h.rejectReason(), h.alternative(), h.approvedTotal() == null ? null : OfficeSupport.money(h.approvedTotal()), h.createdAt(), h.deliveredAt(),
+                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
+    }
+}

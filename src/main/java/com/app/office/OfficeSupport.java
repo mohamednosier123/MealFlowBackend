@@ -1,0 +1,236 @@
+package com.app.office;
+
+import com.app.audit.AuditService;
+import com.app.company.CompanyApi;
+import com.app.shared.ConflictException;
+import com.app.shared.DomainException;
+import com.app.shared.NotFoundException;
+import com.app.shared.TenantContext;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.DayOfWeek;
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+
+/** What every Office Services endpoint needs: who is calling, the company's settings, stock, the tab ledger, notifications and audit. */
+@Component
+class OfficeSupport {
+
+    record Caller(UUID tenant, UUID userId, UUID employeeId, Set<String> roles) {
+        boolean admin() { return roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN"); }
+        boolean finance() { return admin() || roles.contains("FINANCE_ADMIN"); }
+        boolean provider() { return roles.contains("OFFICE_PROVIDER"); }
+        OfficeRules.Actor actorForStaff() { return admin() ? OfficeRules.Actor.ADMIN : OfficeRules.Actor.PROVIDER; }
+    }
+
+    record Settings(boolean enabled, boolean payLater, boolean payImmediately, String period, DayOfWeek weekStart, BigDecimal defaultCreditLimit) {}
+
+    final JdbcTemplate db;
+    final CompanyApi company;
+    final AuditService audit;
+    private final ApplicationEventPublisher events;
+
+    OfficeSupport(JdbcTemplate db, CompanyApi company, AuditService audit, ApplicationEventPublisher events) {
+        this.db = db;
+        this.company = company;
+        this.audit = audit;
+        this.events = events;
+    }
+
+    // ---- who is calling
+
+    Caller caller(Jwt jwt, Authentication auth) {
+        UUID tenant = TenantContext.require(), user = UUID.fromString(jwt.getSubject());
+        UUID employee = company.findEmployeeByUser(tenant, user).map(e -> e.id())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "No employee profile for this account"));
+        Set<String> roles = auth.getAuthorities().stream().map(a -> a.getAuthority().replaceFirst("^ROLE_", "")).collect(Collectors.toSet());
+        return new Caller(tenant, user, employee, roles);
+    }
+
+    Caller staff(Jwt jwt, Authentication auth) {
+        Caller c = caller(jwt, auth);
+        if (!c.admin() && !c.provider()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        return c;
+    }
+
+    Caller admin(Jwt jwt, Authentication auth) {
+        Caller c = caller(jwt, auth);
+        if (!c.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Company administrators only");
+        return c;
+    }
+
+    // ---- settings
+
+    Settings settings(UUID tenant) {
+        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit from office.settings where tenant_id=?",
+                (rs, n) -> new Settings(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4), DayOfWeek.valueOf(rs.getString(5)), rs.getBigDecimal(6)), tenant)
+                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null));
+    }
+
+    Settings requireEnabled(UUID tenant) {
+        Settings s = settings(tenant);
+        if (!s.enabled()) throw new ConflictException("OFFICE_SERVICES_DISABLED: Office Services are not enabled for this company");
+        return s;
+    }
+
+    String requirePaymentMethod(Settings s, String method) {
+        String m = method == null ? "" : method.toUpperCase(Locale.ROOT);
+        if (m.equals("TAB") && s.payLater()) return m;
+        if (m.equals("IMMEDIATE") && s.payImmediately()) return m;
+        throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);
+    }
+
+    void requireLocation(UUID tenant, UUID locationId) {
+        Integer n = db.queryForObject("select count(*) from office.locations where tenant_id=? and id=? and active", Integer.class, tenant, locationId);
+        if (n == null || n == 0) throw new DomainException("LOCATION_INVALID: choose a delivery location");
+    }
+
+    // ---- who may see what (provider scope: no scope rows = the whole company, otherwise the chosen locations and everything below them)
+
+    /** SQL condition for rows of table alias [a] having location_id; takes the provider's employee id twice. */
+    static final String PROVIDER_SEES = "(not exists (select 1 from office.provider_scopes s where s.tenant_id=%1$s.tenant_id and s.employee_id=?) "
+            + "or exists (select 1 from office.provider_scopes s where s.tenant_id=%1$s.tenant_id and s.employee_id=? and s.location_id in "
+            + "(with recursive up as (select id,parent_id from office.locations where id=%1$s.location_id union all select l.id,l.parent_id from office.locations l join up on l.id=up.parent_id) select id from up)))";
+
+    static String providerSees(String alias) { return String.format(PROVIDER_SEES, alias); }
+
+    List<UUID> providersFor(UUID tenant, UUID locationId) {
+        return db.query("select p.employee_id from office.providers p where p.tenant_id=? and p.active and (not exists (select 1 from office.provider_scopes s where s.employee_id=p.employee_id) "
+                        + "or exists (select 1 from office.provider_scopes s where s.employee_id=p.employee_id and s.location_id in "
+                        + "(with recursive up as (select id,parent_id from office.locations where id=? union all select l.id,l.parent_id from office.locations l join up on l.id=up.parent_id) select id from up)))",
+                (rs, n) -> (UUID) rs.getObject(1), tenant, locationId);
+    }
+
+    // ---- notifications
+
+    void notify(UUID tenant, Collection<UUID> recipients, String titleEn, String titleAr, String bodyEn, String bodyAr, String targetType, UUID target) {
+        if (recipients == null || recipients.isEmpty()) return;
+        events.publishEvent(new OfficeNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", bodyEn, "b_ar", bodyAr), targetType, String.valueOf(target)));
+    }
+
+    // ---- stock
+
+    /** Takes stock out for a sale. The update itself is the guard, so two buyers can never both get the last unit. */
+    void deductStock(UUID tenant, UUID productId, int qty, String refType, UUID refId, UUID by, UUID locationForAlert) {
+        var row = db.query("select name,track_stock,made_to_order,min_stock from office.products where tenant_id=? and id=?",
+                (rs, n) -> new Object[]{rs.getString(1), rs.getBoolean(2), rs.getBoolean(3), rs.getInt(4)}, tenant, productId).stream().findFirst()
+                .orElseThrow(() -> new NotFoundException("Product not found"));
+        if (!(Boolean) row[1] || (Boolean) row[2]) return;                        // not tracked, or made to order
+        Integer left = db.query("update office.products set stock_qty = stock_qty - ?, updated_at = now() where tenant_id=? and id=? and stock_qty >= ? returning stock_qty",
+                (rs, n) -> rs.getInt(1), qty, tenant, productId, qty).stream().findFirst().orElse(null);
+        if (left == null) throw new ConflictException("OUT_OF_STOCK: " + row[0]);
+        db.update("insert into office.inventory_transactions(id,tenant_id,product_id,delta,balance_after,reason,ref_type,ref_id,by_user) values (?,?,?,?,?,'SALE',?,?,?)",
+                UUID.randomUUID(), tenant, productId, -qty, left, refType, refId, by);
+        int min = (Integer) row[3];
+        if (left <= min && left + qty > min) {
+            notify(tenant, providersFor(tenant, locationForAlert), "Low stock", "المخزون قرب يخلص", row[0] + " - " + left + " left", row[0] + " - المتاح " + left, "OFFICE_PRODUCT", productId);
+        }
+    }
+
+    void restoreStock(UUID tenant, UUID productId, int qty, String reason, String refType, UUID refId, UUID by) {
+        Integer left = db.query("update office.products set stock_qty = stock_qty + ?, updated_at = now() where tenant_id=? and id=? and track_stock and not made_to_order returning stock_qty",
+                (rs, n) -> rs.getInt(1), qty, tenant, productId).stream().findFirst().orElse(null);
+        if (left == null) return;
+        db.update("insert into office.inventory_transactions(id,tenant_id,product_id,delta,balance_after,reason,ref_type,ref_id,by_user) values (?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID(), tenant, productId, qty, left, reason, refType, refId, by);
+    }
+
+    // ---- the tab ledger
+
+    /** One lock per employee account, so charges, payments and refunds of one person are applied one at a time. */
+    void lockAccount(UUID tenant, UUID employee) {
+        db.update("insert into office.employee_accounts(tenant_id,employee_id) values (?,?) on conflict do nothing", tenant, employee);
+        db.queryForObject("select employee_id from office.employee_accounts where tenant_id=? and employee_id=? for update", UUID.class, tenant, employee);
+    }
+
+    BigDecimal balance(UUID tenant, UUID employee) {
+        return db.queryForObject("select coalesce(sum(amount),0) from office.ledger_entries where tenant_id=? and employee_id=?", BigDecimal.class, tenant, employee);
+    }
+
+    BigDecimal creditLimit(UUID tenant, UUID employee, Settings s) {
+        return db.query("select credit_limit from office.employee_accounts where tenant_id=? and employee_id=?", (rs, n) -> rs.getBigDecimal(1), tenant, employee)
+                .stream().filter(java.util.Objects::nonNull).findFirst().orElse(s.defaultCreditLimit());
+    }
+
+    /** What the employee owes now plus what they have already committed to buy on the tab but has not received yet. */
+    BigDecimal exposure(UUID tenant, UUID employee) {
+        BigDecimal orders = db.queryForObject("select coalesce(sum(total),0) from office.orders where tenant_id=? and employee_id=? and payment_method='TAB' and status in ('PENDING','ACCEPTED','PREPARING','READY_FOR_DELIVERY','OUT_FOR_DELIVERY')",
+                BigDecimal.class, tenant, employee);
+        BigDecimal requests = db.queryForObject("select coalesce(sum(q.total),0) from office.requests r join office.quotations q on q.request_id=r.id and q.status='APPROVED' "
+                + "where r.tenant_id=? and r.employee_id=? and r.payment_method='TAB' and r.status in ('APPROVED','PURCHASING','READY')", BigDecimal.class, tenant, employee);
+        return balance(tenant, employee).add(orders).add(requests);
+    }
+
+    void enforceCreditLimit(UUID tenant, UUID employee, BigDecimal newAmount, Settings s) {
+        BigDecimal limit = creditLimit(tenant, employee, s);
+        if (limit == null) return;
+        if (exposure(tenant, employee).add(newAmount).compareTo(limit) > 0) throw new ConflictException("CREDIT_LIMIT_EXCEEDED: the tab limit is " + limit.setScale(2, RoundingMode.HALF_EVEN).toPlainString());
+    }
+
+    /** Books what the employee owes. Safe to call again for the same key: the second call changes nothing and returns the first entry. */
+    UUID postCharge(UUID tenant, UUID employee, BigDecimal amount, String refType, UUID refId, String key, UUID by, String memo) {
+        UUID id = UUID.randomUUID();
+        List<UUID> inserted = db.query("insert into office.ledger_entries(id,tenant_id,employee_id,kind,amount,ref_type,ref_id,idempotency_key,memo,created_by) values (?,?,?,'CHARGE',?,?,?,?,?,?) "
+                + "on conflict (tenant_id,idempotency_key) do nothing returning id", (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, amount, refType, refId, key, memo, by);
+        if (!inserted.isEmpty()) return id;
+        return db.queryForObject("select id from office.ledger_entries where tenant_id=? and idempotency_key=?", UUID.class, tenant, key);
+    }
+
+    record Outstanding(UUID chargeId, BigDecimal remaining) {}
+
+    /** Charges still owed, oldest first: the charge minus what payments were spread onto it minus refunds against it. */
+    List<OfficeRules.Outstanding> outstandingCharges(UUID tenant, UUID employee) {
+        return db.query("select e.id, e.amount - coalesce((select sum(a.amount) from office.payment_allocations a where a.charge_entry_id=e.id),0) "
+                        + "+ coalesce((select sum(r.amount) from office.ledger_entries r where r.reverses_entry_id=e.id and r.kind='REFUND'),0) as remaining "
+                        + "from office.ledger_entries e where e.tenant_id=? and e.employee_id=? and e.kind='CHARGE' order by e.created_at, e.id",
+                (rs, n) -> new OfficeRules.Outstanding((UUID) rs.getObject(1), rs.getBigDecimal(2)), tenant, employee)
+                .stream().filter(o -> o.remaining().signum() > 0).toList();
+    }
+
+    record PaymentResult(UUID paymentId, BigDecimal amount, boolean replay) {}
+
+    /**
+     * Records money received and spreads it over what is owed (oldest first, or onto one given charge). Safe to repeat with the same key.
+     * Paying more than is owed is refused: the tab never goes into credit by accident.
+     */
+    PaymentResult recordPayment(UUID tenant, UUID employee, BigDecimal amount, String method, UUID by, String reference, String key, UUID onlyCharge) {
+        if (amount == null || amount.signum() <= 0) throw new DomainException("PAYMENT_INVALID: the amount must be more than zero");
+        lockAccount(tenant, employee);
+        List<UUID> existing = db.query("select id from office.payments where tenant_id=? and idempotency_key=?", (rs, n) -> (UUID) rs.getObject(1), tenant, key);
+        if (!existing.isEmpty()) return new PaymentResult(existing.get(0), amount, true);
+        List<OfficeRules.Outstanding> owed = outstandingCharges(tenant, employee);
+        if (onlyCharge != null) owed = owed.stream().filter(o -> o.chargeId().equals(onlyCharge)).toList();
+        List<OfficeRules.Allocation> parts;
+        try {
+            parts = OfficeRules.allocate(amount, owed);
+        } catch (IllegalArgumentException e) {
+            throw new ConflictException("PAYMENT_EXCEEDS_OUTSTANDING: the employee owes less than this payment");
+        }
+        UUID id = UUID.randomUUID();
+        db.update("insert into office.payments(id,tenant_id,employee_id,amount,method,collected_by,reference,idempotency_key) values (?,?,?,?,?,?,?,?)", id, tenant, employee, amount, method, by, reference, key);
+        db.update("insert into office.ledger_entries(id,tenant_id,employee_id,kind,amount,ref_type,ref_id,idempotency_key,memo,created_by) values (?,?,?,'PAYMENT',?,'PAYMENT',?,?,?,?)",
+                UUID.randomUUID(), tenant, employee, amount.negate(), id, "payment:" + id, reference, by);
+        for (OfficeRules.Allocation a : parts) {
+            db.update("insert into office.payment_allocations(id,tenant_id,payment_id,charge_entry_id,amount) values (?,?,?,?,?)", UUID.randomUUID(), tenant, id, a.chargeId(), a.amount());
+        }
+        return new PaymentResult(id, amount, false);
+    }
+
+    void audit(Caller c, String action, String entity, UUID id, String detail) {
+        audit.record(c.userId(), action, entity, String.valueOf(id), detail == null ? "{}" : detail);
+    }
+
+    static BigDecimal money(BigDecimal v) { return v.setScale(2, RoundingMode.HALF_EVEN); }
+}

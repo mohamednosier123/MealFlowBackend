@@ -29,6 +29,7 @@ public final class NotificationTemplates {
             case CALL_OUTCOME -> ar ? new String[] {"{actor} كلم المطعم", "{detail}"} : new String[] {"{actor} spoke with the vendor", "{detail}"};
             case VENDOR_ORDER_UPDATED -> ar ? new String[] {"تم تعديل طلب", "{actor} غيّر «{title}»: {detail}"}
                     : new String[] {"An order was updated", "{actor} changed \"{title}\": {detail}"};
+            case OFFICE_UPDATE -> ar ? new String[] {"{t_ar}", "{b_ar}"} : new String[] {"{t_en}", "{b_en}"};
             case LOW_STOCK -> ar ? new String[] {"المخزون قرب يخلص", "{title} · المتاح {detail}"}
                     : new String[] {"Low stock alert", "{title} · available {detail}"};
         };
