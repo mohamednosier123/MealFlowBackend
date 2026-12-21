@@ -70,7 +70,7 @@ class OfficeReportController {
                         + "coalesce(sum(o.total) filter (where o.status='DELIVERED'),0),avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),"
                         + "avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) from office.orders o "
                         + "join office.providers p on p.employee_id=o.provider_employee_id join company.employees e on e.id=p.employee_id where o.tenant_id=? and o.created_at>=? and o.created_at<? group by p.employee_id,e.full_name order by 6 desc",
-                (rs, n) -> new ProviderRow((UUID) rs.getObject(1), rs.getString(2), rs.getInt(3), rs.getInt(4), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)), (Double) rs.getObject(7), (Double) rs.getObject(8)), t, a, b);
+                (rs, n) -> new ProviderRow((UUID) rs.getObject(1), rs.getString(2), rs.getInt(3), rs.getInt(4), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)), dbl(rs, 7), dbl(rs, 8)), t, a, b);
         var rq = db.query("select count(*),count(*) filter (where status='DELIVERED'),count(*) filter (where status in ('REJECTED','UNAVAILABLE')),count(*) filter (where status='CANCELLED'),"
                         + "count(*) filter (where status not in ('DELIVERED','REJECTED','UNAVAILABLE','CANCELLED')) from office.requests where tenant_id=? and created_at>=? and created_at<?",
                 (rs, n) -> {
@@ -79,6 +79,12 @@ class OfficeReportController {
                     return new RequestStats(total, delivered, rs.getInt(3), rs.getInt(4), rs.getInt(5), decided == 0 ? null : (double) delivered / decided);
                 }, t, a, b).get(0);
         return new Report(start, end, days, categories, top, movements, low, balances, collections, providers, rq);
+    }
+
+    /** Averages come back from PostgreSQL as numeric; null when there is nothing to average. */
+    private static Double dbl(java.sql.ResultSet rs, int col) throws java.sql.SQLException {
+        BigDecimal v = rs.getBigDecimal(col);
+        return v == null ? null : Math.round(v.doubleValue() * 10) / 10.0;
     }
 
     /** The signed-in office boy's own numbers. */
@@ -91,7 +97,7 @@ class OfficeReportController {
         Object[] args = c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()};
         var row = db.query("select count(*) filter (where o.status='DELIVERED'),coalesce(sum(o.total) filter (where o.status='DELIVERED'),0),count(*) filter (where o.status='CANCELLED'),"
                 + "avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) "
-                + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who, (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2), rs.getInt(3), rs.getObject(4), rs.getObject(5)}, args).get(0);
+                + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who, (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2), rs.getInt(3), dbl(rs, 4), dbl(rs, 5)}, args).get(0);
         BigDecimal owed = db.queryForObject("select coalesce(sum(b),0) from (select sum(l.amount) b from office.ledger_entries l where l.tenant_id=? group by l.employee_id having sum(l.amount) > 0) x", BigDecimal.class, c.tenant());
         return new Performance((Integer) row[0], OfficeSupport.money((BigDecimal) row[1]), OfficeSupport.money(owed), (Double) row[3], (Double) row[4], (Integer) row[2]);
     }

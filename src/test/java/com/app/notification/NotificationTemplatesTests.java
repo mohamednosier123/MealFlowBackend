@@ -11,7 +11,8 @@ import org.junit.jupiter.api.Test;
 
 class NotificationTemplatesTests {
 
-    private static final Map<String, String> PARAMS = Map.of("actor", "Mohamed", "title", "Breakfast", "vendor", "Beshendy", "detail", "+1 Falafel", "status", "READY");
+    private static final Map<String, String> PARAMS = Map.of("actor", "Mohamed", "title", "Breakfast", "vendor", "Beshendy", "detail", "+1 Falafel", "status", "READY",
+            "t_en", "Order accepted", "t_ar", "تم قبول طلبك", "b_en", "28 EGP", "b_ar", "28 جنيه");
 
     @Test
     void everyNotificationHasATitleAndNoUnfilledPlaceholdersInBothLanguages() {

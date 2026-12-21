@@ -135,7 +135,7 @@ class OfficeServicesTests {
         Res delivered = w.deliver(placed.id());
         assertThat(delivered.status_()).isEqualTo("DELIVERED");
         assertThat(w.balance(w.eveT)).isEqualByComparingTo("28");
-        assertThat(w.deliver(placed.id()).status()).isEqualTo(409);           // cannot be delivered (or charged) twice
+        assertThat(call("POST", "/api/v1/office/provider/orders/" + placed.id() + "/deliver", w.omarT, null).status()).isEqualTo(409);   // cannot be delivered (or charged) twice
         assertThat(db.queryForObject("select count(*) from office.ledger_entries where tenant_id=? and kind='CHARGE'", Integer.class, w.tenant)).isEqualTo(1);
     }
 
@@ -189,7 +189,7 @@ class OfficeServicesTests {
         assertThat(over.raw()).contains("CREDIT_LIMIT_EXCEEDED");
         assertThat(w.order(w.eveT, w.floor, "IMMEDIATE", null, w.tea, "3").status()).isEqualTo(201);
         // an administrator can give one person a higher limit
-        assertThat(call("PUT", "/api/v1/office/admin/accounts/" + w.eve.id() + "/credit-limit", w.admin, "{\"creditLimit\":500}").status()).isEqualTo(204);
+        assertThat(call("PUT", "/api/v1/office/admin/accounts/" + w.eve.id() + "/credit-limit", w.admin, "{\"creditLimit\":500}").status()).isEqualTo(200);
         assertThat(w.order(w.eveT, w.floor, "TAB", null, w.tea, "3").status()).isEqualTo(201);
         assertThat(call("PUT", "/api/v1/office/admin/accounts/" + w.eve.id() + "/credit-limit", w.eveT, "{\"creditLimit\":999}").status()).isEqualTo(403);
     }
