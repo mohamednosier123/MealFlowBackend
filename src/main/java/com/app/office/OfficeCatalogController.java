@@ -243,15 +243,15 @@ class OfficeCatalogController {
 
     // ---- providers (office boys) and credit limits
 
+    /** Every employee who has the OFFICE_PROVIDER role, whether or not the company has switched them on yet, with the locations they cover (none = all). */
     @GetMapping("/admin/providers")
     List<ProviderView> providers(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.admin(jwt, auth);
-        return db.query("select p.employee_id,e.full_name,p.active from office.providers p join company.employees e on e.id=p.employee_id where p.tenant_id=? order by e.full_name",
-                (rs, n) -> {
-                    UUID emp = (UUID) rs.getObject(1);
-                    List<UUID> scopes = db.query("select location_id from office.provider_scopes where tenant_id=? and employee_id=?", (r2, i) -> (UUID) r2.getObject(1), c.tenant(), emp);
-                    return new ProviderView(emp, rs.getString(2), rs.getBoolean(3), scopes);
-                }, c.tenant());
+        return s.company.employeesWithRole(c.tenant(), com.app.identity.Role.OFFICE_PROVIDER).stream().map(e -> {
+            boolean active = db.query("select active from office.providers where tenant_id=? and employee_id=?", (rs, n) -> rs.getBoolean(1), c.tenant(), e.id()).stream().findFirst().orElse(false);
+            List<UUID> scopes = db.query("select location_id from office.provider_scopes where tenant_id=? and employee_id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), e.id());
+            return new ProviderView(e.id(), e.fullName(), active, scopes);
+        }).sorted(java.util.Comparator.comparing(ProviderView::fullName)).toList();
     }
 
     @PutMapping("/admin/providers/{employeeId}")
