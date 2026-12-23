@@ -11,3 +11,7 @@
 - Vendor settlements now book the payout in the ledger when marked PAID (per order: amount minus commission, out of PAYMENT_CLEARING; the commission stays in VENDOR_PAYABLE until finance books it). `VendorSettlementTests` covers preview, create, approve, pay, double-settle refusal, void refusal and CSV.
 - Delivery: company delivery location (`V1540`, `PUT/GET /api/v1/company/delivery-destination`), live ETA from every driver position (`EtaCalculator`: straight line x 1.3 at `DELIVERY_AVERAGE_SPEED_KMH`, default 25; not a routing engine). Tracking returns `etaMinutes` and `distanceMeters`; Android shows "about N min" and has a screen to set the location.
 - Still open: real provider adapters (card, Fawry, InstaPay need merchant accounts), booking the commission as income, Android feature modules, turn-by-turn maps and traffic-aware ETA.
+
+## Increment 06: Office Services & Internal Marketplace
+Backend (`com.app.office`, `V1610`) and Android (employee flow, office dashboard, admin setup) implemented; see `docs/OFFICE_SERVICES.md`. Verified on GitHub Actions: backend `mvn verify` (OfficeServicesTests 14 scenarios on a real PostgreSQL,
+OfficeRulesTests) and the Android debug build both green. Not covered by automated tests: the Android Office screens (no UI tests), file uploads (not implemented), RLS for the office tables with an ordinary role.
