@@ -48,6 +48,8 @@ app:
     sandbox:
       enabled: ${PAYMENTS_SANDBOX:false}   # true: CARD, FAWRY and INSTAPAY use a pretend provider (no account needed)
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}   # HMAC key shared with the provider; webhooks answer 503 until it is set
+  request-log:
+    enabled: ${REQUEST_LOG_ENABLED:true}   # one log line per API call (method, path, status, time); no bodies or query values
   rate-limit:
     requests-per-minute: ${RATE_LIMIT_PER_MINUTE:600}   # per client per minute on /api/; 0 switches it off
   rls:

@@ -23,6 +23,7 @@ class DevMenuSeeder {
     DevMenuSeeder(VendorApi vendors) { this.vendors = vendors; }
 
     @EventListener
+    @org.springframework.core.annotation.Order(10)
     void on(DemoTenantSeeded event) {
         UUID t = event.tenantId();
         boolean hasBeshendy = vendors.listVendors(t).stream().anyMatch(v -> v.name().toLowerCase().contains("beshendy"));

@@ -52,6 +52,12 @@ class DevDataSeeder implements ApplicationRunner {
 
         ensureEmployee(tenant, "Demo Employee", "employee@demo.local", Set.of());
         ensureEmployee(tenant, "Demo Vendor Manager", "vendor@demo.local", Set.of(Role.VENDOR_MANAGER));
+        // one account for every role, so each part of the app can be tried with the right person (all use the demo password)
+        ensureEmployee(tenant, "Demo Employee 2", "employee2@demo.local", Set.of());
+        ensureEmployee(tenant, "Demo Driver", "driver@demo.local", Set.of(Role.DRIVER));
+        ensureEmployee(tenant, "Demo Buffet Operator", "buffet@demo.local", Set.of(Role.BUFFET_OPERATOR));
+        ensureEmployee(tenant, "Demo Finance", "finance@demo.local", Set.of(Role.FINANCE_ADMIN));
+        ensureEmployee(tenant, "Demo Office Boy", "office@demo.local", Set.of(Role.OFFICE_PROVIDER));
 
         // Other modules add their own demo data when it is missing (each listener checks first).
         events.publishEvent(new DemoTenantSeeded(tenant));
