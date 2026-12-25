@@ -23,7 +23,14 @@ class DevBuffetSeeder {
     @EventListener
     @Order(50)
     void on(DemoTenantSeeded event) {
-        UUID t = event.tenantId();
+        try {
+            seed(event.tenantId());
+        } catch (RuntimeException e) {
+            // demo data is a convenience: never stop the application from starting because of it
+        }
+    }
+
+    private void seed(UUID t) {
         if (db.queryForObject("select count(*) from buffet_sessions where tenant_id=?", Integer.class, t) > 0) return;
         var vendor = db.query("select id from vendor.vendors where tenant_id=? and lower(name) like '%beshendy%'", (rs, n) -> (UUID) rs.getObject(1), t).stream().findFirst();
         if (vendor.isEmpty()) return;

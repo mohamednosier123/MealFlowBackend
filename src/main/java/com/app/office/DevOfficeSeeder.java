@@ -27,7 +27,14 @@ class DevOfficeSeeder {
     @EventListener
     @Order(50)
     void on(DemoTenantSeeded event) {
-        UUID t = event.tenantId();
+        try {
+            seed(event.tenantId());
+        } catch (RuntimeException e) {
+            // demo data is a convenience: never stop the application from starting because of it
+        }
+    }
+
+    private void seed(UUID t) {
         if (db.queryForObject("select count(*) from office.settings where tenant_id=?", Integer.class, t) > 0) return;     // already seeded
         db.update("insert into office.settings(tenant_id,enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,default_credit_limit) values (?,true,true,true,'WEEKLY',300)", t);
 
