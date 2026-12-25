@@ -1,9 +1,17 @@
-# MealFlow backend (Spring Boot modular monolith) - Phase 1
+# MealFlow backend (Spring Boot modular monolith)
 
 Java 21, Spring Boot 4.1.2, Spring Modulith 2.1.1, PostgreSQL 16, Flyway, JWT (HS256, Spring Security resource server).
 
-Implemented: **identity** (login, users, roles) and **company** (tenants, departments, employees).
-All other modules exist as boundary-checked shells (see `docs/MODULES.md`).
+Implemented modules: **identity** (login, refresh tokens, password reset, rate limiting), **company** (tenants, departments,
+employees, subsidy policies, allowance), **vendor** (vendors, menus, modifiers), **pricing** and **cost allocation** (subsidy and
+sharing rules), **ordering** (quote, place with idempotency, status transitions, group/shared orders, order calls), **payment**
+(gateway SPI, sandbox provider, signed webhooks, vendor settlements), **ledger**, **notification** (in-app, preferences, push
+outbox), **ai** (assistant with safe tools, drafts), **inventory** (stock, recipes), **buffet** (sessions, items, reservations),
+**delivery** (driver assignment, live position, ETA, tracking events), **office** (internal marketplace, requests, credit
+accounts), **nutrition**, **reporting**, **audit**.
+
+The module table in `docs/MODULES.md` and the per-increment notes in `docs/DEVELOPMENT_STATUS.md` are the source of truth for
+what each module owns; a module is only listed above when it has a controller and a service behind it.
 
 ## Run locally
 Database only, app from your IDE or Maven:
@@ -52,11 +60,11 @@ curl -s localhost:8080/api/v1/employees/me -H "Authorization: Bearer <token>"
 `mvn test` runs the architecture tests, domain unit tests and the end to end tenant isolation tests
 (the last need Docker for Testcontainers).
 
-## Known gaps in Phase 1
-- No refresh tokens or password reset; one JWT with an 8 hour lifetime.
+## Known gaps
+- Refresh tokens and password reset exist in the identity module; the Android app does not use refresh yet, so a session ends when the access token expires.
 - Tenant isolation is by explicit `tenant_id` parameters in every repository method. Row-level security
   and a Hibernate tenant filter are planned as a second layer.
-- Company configs, audit log, idempotency keys and the ledger arrive with the money modules (Phase 3).
+- Company configs, the audit log, idempotency keys and the ledger are implemented with the money modules.
 - Production bootstrap of the first SUPER_ADMIN is not implemented (dev seeder only).
 
 ## Notifications and assistant configuration
