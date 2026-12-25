@@ -92,20 +92,21 @@ class VendorService implements VendorApi {
     }
 
     @Override
-    public MenuItemView addItem(UUID tenantId, UUID vendorId, UUID categoryId, String name, String nameAr, String nameEn, String description, Money price) {
+    public MenuItemView addItem(UUID tenantId, UUID vendorId, UUID categoryId, String name, String nameAr, String nameEn, String description, Money price, String imageUrl) {
         vendor(tenantId, vendorId);
         MenuCategory category = repo.findCategory(tenantId, categoryId).orElseThrow(() -> new NotFoundException("Category not found"));
         if (!category.vendorId().equals(vendorId)) throw new NotFoundException("Category not found");
         int next = (int) repo.findItems(tenantId, vendorId).stream().filter(i -> i.categoryId().equals(categoryId)).count();
-        return view(repo.save(tenantId, new MenuItem(UUID.randomUUID(), vendorId, categoryId, name.trim(), clean(nameAr), clean(nameEn), description, price, true, next)));
+        return view(repo.save(tenantId, new MenuItem(UUID.randomUUID(), vendorId, categoryId, name.trim(), clean(nameAr), clean(nameEn), description, price, true, next, clean(imageUrl))));
     }
 
     @Override
-    public MenuItemView updateItem(UUID tenantId, UUID itemId, String name, String nameAr, String nameEn, Money price, Boolean available) {
+    public MenuItemView updateItem(UUID tenantId, UUID itemId, String name, String nameAr, String nameEn, Money price, Boolean available, String imageUrl) {
         MenuItem i = repo.findItem(tenantId, itemId).orElseThrow(() -> new NotFoundException("Item not found"));
         return view(repo.save(tenantId, new MenuItem(i.id(), i.vendorId(), i.categoryId(), name == null ? i.name() : name.trim(),
                 nameAr == null ? i.nameAr() : clean(nameAr), nameEn == null ? i.nameEn() : clean(nameEn),
-                i.description(), price == null ? i.price() : price, available == null ? i.available() : available, i.sortOrder())));
+                i.description(), price == null ? i.price() : price, available == null ? i.available() : available, i.sortOrder(),
+                imageUrl == null ? i.imageUrl() : clean(imageUrl))));
     }
 
     @Override
@@ -123,5 +124,5 @@ class VendorService implements VendorApi {
 
     private static VendorView view(Vendor v) { return new VendorView(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.deliveryFee(), v.active(), v.phone()); }
 
-    private static MenuItemView view(MenuItem i) { return new MenuItemView(i.id(), i.categoryId(), i.name(), i.nameAr(), i.nameEn(), i.description(), i.price(), i.available()); }
+    private static MenuItemView view(MenuItem i) { return new MenuItemView(i.id(), i.categoryId(), i.name(), i.nameAr(), i.nameEn(), i.description(), i.price(), i.available(), i.imageUrl()); }
 }

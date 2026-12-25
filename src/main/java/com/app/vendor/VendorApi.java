@@ -20,9 +20,26 @@ public interface VendorApi {
     Optional<VendorView> findVendor(UUID tenantId, UUID vendorId);
     MenuView getMenu(UUID tenantId, UUID vendorId);
     CategoryView addCategory(UUID tenantId, UUID vendorId, String name, String nameAr, String nameEn);
-    MenuItemView addItem(UUID tenantId, UUID vendorId, UUID categoryId, String name, String nameAr, String nameEn, String description, Money price);
+    MenuItemView addItem(UUID tenantId, UUID vendorId, UUID categoryId, String name, String nameAr, String nameEn, String description, Money price, String imageUrl);
     /** Null arguments are left unchanged. */
-    MenuItemView updateItem(UUID tenantId, UUID itemId, String name, String nameAr, String nameEn, Money price, Boolean available);
+    MenuItemView updateItem(UUID tenantId, UUID itemId, String name, String nameAr, String nameEn, Money price, Boolean available, String imageUrl);
     /** Fails with NOT_FOUND if any id is not an item of this vendor in this tenant. */
     List<PricedItem> priceItems(UUID tenantId, UUID vendorId, Collection<UUID> itemIds);
+
+    /** Writes the combined name only; callers that know both languages pass them explicitly. */
+    default VendorView createVendor(UUID tenantId, String name, VendorType type, String description, Money deliveryFee) {
+        return createVendor(tenantId, name, null, null, type, description, deliveryFee);
+    }
+
+    default CategoryView addCategory(UUID tenantId, UUID vendorId, String name) {
+        return addCategory(tenantId, vendorId, name, null, null);
+    }
+
+    default MenuItemView addItem(UUID tenantId, UUID vendorId, UUID categoryId, String name, String description, Money price) {
+        return addItem(tenantId, vendorId, categoryId, name, null, null, description, price, null);
+    }
+
+    default MenuItemView updateItem(UUID tenantId, UUID itemId, String name, Money price, Boolean available) {
+        return updateItem(tenantId, itemId, name, null, null, price, available, null);
+    }
 }

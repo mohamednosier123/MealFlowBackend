@@ -35,15 +35,16 @@ class VendorController {
     private static final String MANAGERS = "hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')";
 
     record VendorResponse(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, MoneyDto deliveryFee, boolean active, String phone) {}
-    record ItemResponse(UUID id, UUID categoryId, String name, String nameAr, String nameEn, String description, MoneyDto price, boolean available) {}
+    record ItemResponse(UUID id, UUID categoryId, String name, String nameAr, String nameEn, String description, MoneyDto price, boolean available, String imageUrl) {}
     record CategoryResponse(UUID id, String name, String nameAr, String nameEn, List<ItemResponse> items) {}
     record MenuResponse(VendorResponse vendor, List<CategoryResponse> categories) {}
 
     record CreateVendorRequest(@NotBlank String name, String nameAr, String nameEn, @NotNull VendorType type, String description, @PositiveOrZero BigDecimal deliveryFee, String phone) {}
     record PhoneRequest(String phone) {}
     record CreateCategoryRequest(@NotBlank String name, String nameAr, String nameEn) {}
-    record CreateItemRequest(@NotNull UUID categoryId, @NotBlank String name, String nameAr, String nameEn, String description, @NotNull @PositiveOrZero BigDecimal price) {}
-    record UpdateItemRequest(String name, String nameAr, String nameEn, @PositiveOrZero BigDecimal price, Boolean available) {}
+    record CreateItemRequest(@NotNull UUID categoryId, @NotBlank String name, String nameAr, String nameEn, String description, @NotNull @PositiveOrZero BigDecimal price, String imageUrl) {}
+    /** imageUrl is a public link to the picture; blank clears it. */
+    record UpdateItemRequest(String name, String nameAr, String nameEn, @PositiveOrZero BigDecimal price, Boolean available, String imageUrl) {}
     record ActiveRequest(boolean active) {}
 
     private final VendorApi vendors;
@@ -95,13 +96,13 @@ class VendorController {
     @PreAuthorize(MANAGERS)
     @ResponseStatus(HttpStatus.CREATED)
     ItemResponse addItem(@PathVariable UUID id, @Valid @RequestBody CreateItemRequest r) {
-        return item(vendors.addItem(TenantContext.require(), id, r.categoryId(), r.name(), r.nameAr(), r.nameEn(), r.description(), Money.of(r.price(), Money.EGP)));
+        return item(vendors.addItem(TenantContext.require(), id, r.categoryId(), r.name(), r.nameAr(), r.nameEn(), r.description(), Money.of(r.price(), Money.EGP), r.imageUrl()));
     }
 
     @PatchMapping("/menu-items/{itemId}")
     @PreAuthorize(MANAGERS)
     ItemResponse updateItem(@PathVariable UUID itemId, @Valid @RequestBody UpdateItemRequest r) {
-        return item(vendors.updateItem(TenantContext.require(), itemId, r.name(), r.nameAr(), r.nameEn(), r.price() == null ? null : Money.of(r.price(), Money.EGP), r.available()));
+        return item(vendors.updateItem(TenantContext.require(), itemId, r.name(), r.nameAr(), r.nameEn(), r.price() == null ? null : Money.of(r.price(), Money.EGP), r.available(), r.imageUrl()));
     }
 
     private static VendorResponse vendor(VendorView v) {
@@ -109,7 +110,7 @@ class VendorController {
     }
 
     private static ItemResponse item(MenuItemView i) {
-        return new ItemResponse(i.id(), i.categoryId(), i.name(), i.nameAr(), i.nameEn(), i.description(), MoneyDto.of(i.price()), i.available());
+        return new ItemResponse(i.id(), i.categoryId(), i.name(), i.nameAr(), i.nameEn(), i.description(), MoneyDto.of(i.price()), i.available(), i.imageUrl());
     }
 
     private static CategoryResponse category(MenuCategoryView c) {

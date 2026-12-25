@@ -79,6 +79,7 @@ class ItemEntity {
     @Column(name = "name_ar") String nameAr;
     @Column(name = "name_en") String nameEn;
     String description;
+    @Column(name = "image_url") String imageUrl;
     @Column(nullable = false) BigDecimal price;
     @Column(nullable = false) boolean available;
     @Column(name = "sort_order", nullable = false) int sortOrder;
@@ -89,10 +90,10 @@ class ItemEntity {
         ItemEntity e = new ItemEntity();
         e.id = i.id(); e.tenantId = tenantId; e.vendorId = i.vendorId(); e.categoryId = i.categoryId(); e.name = i.name();
         e.nameAr = i.nameAr(); e.nameEn = i.nameEn();
-        e.description = i.description(); e.price = i.price().amount(); e.available = i.available(); e.sortOrder = i.sortOrder();
+        e.description = i.description(); e.imageUrl = i.imageUrl(); e.price = i.price().amount(); e.available = i.available(); e.sortOrder = i.sortOrder();
         return e;
     }
-    MenuItem toDomain() { return new MenuItem(id, vendorId, categoryId, name, nameAr, nameEn, description, Money.of(price, Money.EGP), available, sortOrder); }
+    MenuItem toDomain() { return new MenuItem(id, vendorId, categoryId, name, nameAr, nameEn, description, Money.of(price, Money.EGP), available, sortOrder, imageUrl); }
 }
 
 interface SpringDataVendorRepository extends JpaRepository<VendorEntity, UUID> {
