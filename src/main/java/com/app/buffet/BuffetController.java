@@ -42,7 +42,7 @@ class BuffetController {
         return db.query("select id,vendor_id,name,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? order by starts_at desc",
             (rs,n)->session(rs),TenantContext.require());
     }
-    @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')")
+    @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','BUFFET_OPERATOR','SUPER_ADMIN')")
     SessionView create(@Valid @RequestBody CreateSession r) {
         if(!r.endsAt().isAfter(r.startsAt())) throw new IllegalArgumentException("Buffet end must be after start");
         UUID tenant=TenantContext.require();
@@ -59,7 +59,7 @@ class BuffetController {
             (rs,n)->session(rs),TenantContext.require(),id).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
     }
-    @PatchMapping("/{id}/status") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')")
+    @PatchMapping("/{id}/status") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','BUFFET_OPERATOR','SUPER_ADMIN')")
     @Transactional
     SessionView status(@PathVariable UUID id,@Valid @RequestBody StatusRequest r) {
         if(!List.of("OPEN","CLOSED","CANCELLED").contains(r.status())) throw new IllegalArgumentException("Invalid buffet status");
@@ -71,7 +71,7 @@ class BuffetController {
         audit.record(actor(),"BUFFET_STATUS_CHANGED","BUFFET_SESSION",id.toString(),"{\"status\":\""+r.status()+"\"}");
         return get(id);
     }
-    @PostMapping("/{id}/items") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')") @Transactional
+    @PostMapping("/{id}/items") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','BUFFET_OPERATOR','SUPER_ADMIN')") @Transactional
     ItemView addItem(@PathVariable UUID id,@Valid @RequestBody CreateItem r) {
         UUID tenant=TenantContext.require();
         db.query("select id from buffet_sessions where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,id)
