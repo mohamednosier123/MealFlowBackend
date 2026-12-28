@@ -17,8 +17,7 @@ export JWT_SECRET='replace-with-32+-random-characters'
 docker compose up --build       # API on :8080, health and Prometheus metrics on :8081 inside the container network
 ```
 Profiles: `dev` (seed data, dev secret), `staging` and `prod` (JSON logs, no error details; all secrets from the environment).
-The `dev` profile seeds `root@mealflow.local` (SUPER_ADMIN), `admin@demo.local` (COMPANY_ADMIN) and
-`employee@demo.local` (EMPLOYEE), all with password `ChangeMe-123!`. In any other profile set `JWT_SECRET`
+The `dev` profile seeds an account for every role (`root@`, `admin@`, `employee@`, `employee2@`, `vendor@`, `driver@`, `buffet@`, `finance@`, `office@` at `demo.local`, plus `root@mealflow.local`), all with password `ChangeMe-123!`, and demo data for every feature. See `docs/TESTING_GUIDE.md`. In any other profile set `JWT_SECRET`
 (32+ characters); there is deliberately no default.
 
 ```bash
