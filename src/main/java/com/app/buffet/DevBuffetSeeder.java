@@ -31,6 +31,7 @@ class DevBuffetSeeder {
     }
 
     private void seed(UUID t) {
+        assignOperator(t);
         if (db.queryForObject("select count(*) from buffet_sessions where tenant_id=?", Integer.class, t) > 0) return;
         var vendor = db.query("select id from vendor.vendors where tenant_id=? and lower(name) like '%beshendy%'", (rs, n) -> (UUID) rs.getObject(1), t).stream().findFirst();
         if (vendor.isEmpty()) return;
@@ -41,6 +42,21 @@ class DevBuffetSeeder {
         item(t, session, "Foul medames", "25.00", 40);
         item(t, session, "Falafel", "20.00", 60);
         item(t, session, "Eggs and cheese", "35.00", 30);
+    }
+
+    /**
+     * The demo buffet belongs to the demo operator, so the role can be tried without an administrator assigning it first.
+     * One buffet per operator, and only when nothing has been assigned yet.
+     */
+    private void assignOperator(UUID t) {
+        var vendor = db.query("select id from vendor.vendors where tenant_id=? and lower(name) like '%beshendy%'", (rs, n) -> (UUID) rs.getObject(1), t).stream().findFirst();
+        if (vendor.isEmpty()) return;
+        db.update("""
+            insert into buffet_operators(tenant_id,employee_id,vendor_id)
+            select e.tenant_id,e.id,? from company.employees e
+            where e.tenant_id=? and e.email='buffet@demo.local'
+              and not exists (select 1 from buffet_operators o where o.tenant_id=e.tenant_id and o.employee_id=e.id)
+            """, vendor.get(), t);
     }
 
     private void item(UUID t, UUID session, String name, String price, int quantity) {

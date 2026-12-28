@@ -39,13 +39,17 @@ class BuffetController {
     record StatusRequest(@NotBlank String status) {}
 
     @GetMapping List<SessionView> list() {
-        return db.query("select id,vendor_id,name,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? order by starts_at desc",
-            (rs,n)->session(rs),TenantContext.require());
+        UUID tenant = TenantContext.require();
+        UUID mine = isOperator() ? myBuffetVendor(tenant) : null;
+        if (isOperator() && mine == null) return List.of();
+        return db.query("select id,vendor_id,name,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and (?::uuid is null or vendor_id=?) order by starts_at desc",
+            (rs,n)->session(rs),tenant,mine,mine);
     }
-    @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')")
+    @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')")
     SessionView create(@Valid @RequestBody CreateSession r) {
         if(!r.endsAt().isAfter(r.startsAt())) throw new IllegalArgumentException("Buffet end must be after start");
         UUID tenant=TenantContext.require();
+        if(isOperator()&&!r.vendorId().equals(myBuffetVendor(tenant))) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"You can only run a buffet for your own vendor");
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0)
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
         UUID id=UUID.randomUUID();
@@ -59,11 +63,12 @@ class BuffetController {
             (rs,n)->session(rs),TenantContext.require(),id).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
     }
-    @PatchMapping("/{id}/status") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')")
+    @PatchMapping("/{id}/status") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')")
     @Transactional
     SessionView status(@PathVariable UUID id,@Valid @RequestBody StatusRequest r) {
         if(!List.of("OPEN","CLOSED","CANCELLED").contains(r.status())) throw new IllegalArgumentException("Invalid buffet status");
         UUID tenant=TenantContext.require();
+        requireOwnBuffet(tenant,id);
         db.query("select id from buffet_sessions where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,id)
             .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
         if(r.status().equals("CANCELLED")) cancelReservations(id,tenant);
@@ -71,9 +76,10 @@ class BuffetController {
         audit.record(actor(),"BUFFET_STATUS_CHANGED","BUFFET_SESSION",id.toString(),"{\"status\":\""+r.status()+"\"}");
         return get(id);
     }
-    @PostMapping("/{id}/items") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')") @Transactional
+    @PostMapping("/{id}/items") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')") @Transactional
     ItemView addItem(@PathVariable UUID id,@Valid @RequestBody CreateItem r) {
         UUID tenant=TenantContext.require();
+        requireOwnBuffet(tenant,id);
         db.query("select id from buffet_sessions where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,id)
             .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
         SessionView session=get(id); UUID item=UUID.randomUUID();
@@ -219,4 +225,44 @@ class BuffetController {
             rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getInt("capacity"),rs.getString("status"));
     }
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
+
+    // ---- buffet operators: one person, one buffet
+
+    record OperatorRequest(@NotNull UUID vendorId) {}
+
+    /** The vendor whose buffet this person runs, or null when no buffet has been assigned to them. */
+    private UUID myBuffetVendor(UUID tenant) {
+        return db.query("select o.vendor_id from buffet_operators o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id where o.tenant_id=? and e.user_id=?",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,actor()).stream().findFirst().orElse(null);
+    }
+
+    private boolean isOperator() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> "ROLE_BUFFET_OPERATOR".equals(a.getAuthority()));
+    }
+
+    /** An operator may only touch their own vendor's buffet; anyone else holding management rights is not restricted here. */
+    private void requireOwnBuffet(UUID tenant, UUID sessionId) {
+        if (!isOperator()) return;
+        UUID vendor = myBuffetVendor(tenant);
+        Integer own = vendor == null ? 0 : db.queryForObject("select count(*) from buffet_sessions where tenant_id=? and id=? and vendor_id=?",
+            Integer.class, tenant, sessionId, vendor);
+        if (own == null || own == 0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "This buffet is not yours");
+    }
+
+    /** Which buffet an operator runs. The administrator decides; the operator never assigns themselves. */
+    @PutMapping("/operators/{employeeId}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasRole('COMPANY_ADMIN')")
+    void assignOperator(@PathVariable UUID employeeId,@Valid @RequestBody OperatorRequest r) {
+        UUID tenant = TenantContext.require();
+        Integer employee = db.queryForObject("select count(*) from company.employees e where e.tenant_id=? and e.id=?", Integer.class, tenant, employeeId);
+        if (employee == null || employee == 0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "Employee not found");
+        Integer hasRole = db.queryForObject("select count(*) from company.employees e join identity.user_roles ur on ur.user_id=e.user_id where e.tenant_id=? and e.id=? and ur.role='BUFFET_OPERATOR'",
+            Integer.class, tenant, employeeId);
+        if (hasRole == null || hasRole == 0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT, "Give this employee the BUFFET_OPERATOR role first");
+        if (db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?", Integer.class, tenant, r.vendorId()) == 0)
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "Vendor not found");
+        db.update("insert into buffet_operators(tenant_id,employee_id,vendor_id) values(?,?,?) on conflict (tenant_id,employee_id) do update set vendor_id=excluded.vendor_id",
+            tenant, employeeId, r.vendorId());
+        audit.record(actor(), "BUFFET_OPERATOR_ASSIGNED", "EMPLOYEE", employeeId.toString(), "{\"vendorId\":\"" + r.vendorId() + "\"}");
+    }
 }
