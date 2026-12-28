@@ -26,6 +26,8 @@ class VendorEntity {
     @Id UUID id;
     @Column(name = "tenant_id", nullable = false) UUID tenantId;
     @Column(nullable = false) String name;
+    @Column(name = "name_ar") String nameAr;
+    @Column(name = "name_en") String nameEn;
     @Enumerated(EnumType.STRING) @Column(nullable = false) VendorType type;
     String description;
     @Column(name = "delivery_fee", nullable = false) BigDecimal deliveryFee;
@@ -36,11 +38,12 @@ class VendorEntity {
 
     static VendorEntity from(UUID tenantId, Vendor v) {
         VendorEntity e = new VendorEntity();
-        e.id = v.id(); e.tenantId = tenantId; e.name = v.name(); e.type = v.type(); e.description = v.description();
+        e.id = v.id(); e.tenantId = tenantId; e.name = v.name(); e.nameAr = v.nameAr(); e.nameEn = v.nameEn();
+        e.type = v.type(); e.description = v.description();
         e.deliveryFee = v.deliveryFee().amount(); e.active = v.active(); e.phone = v.phone();
         return e;
     }
-    Vendor toDomain() { return new Vendor(id, name, type, description, Money.of(deliveryFee, Money.EGP), active, phone); }
+    Vendor toDomain() { return new Vendor(id, name, nameAr, nameEn, type, description, Money.of(deliveryFee, Money.EGP), active, phone); }
 }
 
 @Entity
@@ -50,16 +53,19 @@ class CategoryEntity {
     @Column(name = "tenant_id", nullable = false) UUID tenantId;
     @Column(name = "vendor_id", nullable = false) UUID vendorId;
     @Column(nullable = false) String name;
+    @Column(name = "name_ar") String nameAr;
+    @Column(name = "name_en") String nameEn;
     @Column(name = "sort_order", nullable = false) int sortOrder;
 
     protected CategoryEntity() {}
 
     static CategoryEntity from(UUID tenantId, MenuCategory c) {
         CategoryEntity e = new CategoryEntity();
-        e.id = c.id(); e.tenantId = tenantId; e.vendorId = c.vendorId(); e.name = c.name(); e.sortOrder = c.sortOrder();
+        e.id = c.id(); e.tenantId = tenantId; e.vendorId = c.vendorId(); e.name = c.name();
+        e.nameAr = c.nameAr(); e.nameEn = c.nameEn(); e.sortOrder = c.sortOrder();
         return e;
     }
-    MenuCategory toDomain() { return new MenuCategory(id, vendorId, name, sortOrder); }
+    MenuCategory toDomain() { return new MenuCategory(id, vendorId, name, nameAr, nameEn, sortOrder); }
 }
 
 @Entity
@@ -70,7 +76,10 @@ class ItemEntity {
     @Column(name = "vendor_id", nullable = false) UUID vendorId;
     @Column(name = "category_id", nullable = false) UUID categoryId;
     @Column(nullable = false) String name;
+    @Column(name = "name_ar") String nameAr;
+    @Column(name = "name_en") String nameEn;
     String description;
+    @Column(name = "image_url") String imageUrl;
     @Column(nullable = false) BigDecimal price;
     @Column(nullable = false) boolean available;
     @Column(name = "sort_order", nullable = false) int sortOrder;
@@ -80,10 +89,11 @@ class ItemEntity {
     static ItemEntity from(UUID tenantId, MenuItem i) {
         ItemEntity e = new ItemEntity();
         e.id = i.id(); e.tenantId = tenantId; e.vendorId = i.vendorId(); e.categoryId = i.categoryId(); e.name = i.name();
-        e.description = i.description(); e.price = i.price().amount(); e.available = i.available(); e.sortOrder = i.sortOrder();
+        e.nameAr = i.nameAr(); e.nameEn = i.nameEn();
+        e.description = i.description(); e.imageUrl = i.imageUrl(); e.price = i.price().amount(); e.available = i.available(); e.sortOrder = i.sortOrder();
         return e;
     }
-    MenuItem toDomain() { return new MenuItem(id, vendorId, categoryId, name, description, Money.of(price, Money.EGP), available, sortOrder); }
+    MenuItem toDomain() { return new MenuItem(id, vendorId, categoryId, name, nameAr, nameEn, description, Money.of(price, Money.EGP), available, sortOrder, imageUrl); }
 }
 
 interface SpringDataVendorRepository extends JpaRepository<VendorEntity, UUID> {

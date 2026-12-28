@@ -31,6 +31,25 @@ class NutritionController {
     record DailyNutritionView(java.time.LocalDate date,int caloriesKcal,BigDecimal proteinG,BigDecimal carbohydratesG,
         BigDecimal fatG,BigDecimal fiberG,Integer calorieTarget){}
 
+    record MenuItemDietView(UUID menuItemId, List<String> dietaryTags, List<String> allergens, Integer caloriesKcal, boolean verified) {}
+
+    /**
+     * Nutrition for a whole vendor menu in one call. The menu screen needs it to flag an item that carries an allergen the
+     * person excluded, and calling the single-item endpoint once per row would mean a dozen round trips per screen.
+     */
+    @GetMapping("/vendors/{id}/menu/nutrition")
+    List<MenuItemDietView> menuNutrition(@PathVariable UUID id) {
+        UUID tenant = TenantContext.require();
+        return db.query("""
+            select i.id, coalesce(n.dietary_tags,'{}'), coalesce(n.allergens,'{}'), n.calories_kcal, coalesce(n.verified,false)
+            from vendor.menu_items i
+            left join vendor.menu_item_nutrition n on n.tenant_id=i.tenant_id and n.menu_item_id=i.id
+            where i.tenant_id=? and i.vendor_id=?
+            order by i.sort_order, i.name
+            """, (rs,n) -> new MenuItemDietView(rs.getObject(1,UUID.class), strings(rs.getArray(2)), strings(rs.getArray(3)),
+                (Integer) rs.getObject(4), rs.getBoolean(5)), tenant, id);
+    }
+
     @GetMapping("/menu-items/{id}/nutrition")
     NutritionView nutrition(@PathVariable UUID id){
         UUID tenant=TenantContext.require();

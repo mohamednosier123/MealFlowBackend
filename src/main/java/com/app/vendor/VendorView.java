@@ -3,8 +3,13 @@ package com.app.vendor;
 import com.app.shared.Money;
 import java.util.UUID;
 
-public record VendorView(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active, String phone) {
+/** nameAr and nameEn are what a client shows; name is the combined string kept for compatibility. Either may be null. */
+public record VendorView(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, Money deliveryFee, boolean active, String phone) {
     public VendorView(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active) {
-        this(id, name, type, description, deliveryFee, active, null);
+        this(id, name, null, null, type, description, deliveryFee, active, null);
+    }
+
+    public VendorView(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active, String phone) {
+        this(id, name, null, null, type, description, deliveryFee, active, phone);
     }
 }

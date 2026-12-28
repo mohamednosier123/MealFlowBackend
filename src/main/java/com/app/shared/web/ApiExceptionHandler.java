@@ -4,10 +4,14 @@ import com.app.shared.ConflictException;
 import com.app.shared.DomainException;
 import com.app.shared.NotFoundException;
 import com.app.shared.UnauthorizedException;
+import jakarta.validation.ConstraintViolationException;
+import java.util.List;
+import java.util.Map;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -36,6 +40,34 @@ class ApiExceptionHandler {
 
     @ExceptionHandler(DomainException.class)
     ProblemDetail domain(DomainException e) { return problem(HttpStatus.BAD_REQUEST, e); }
+
+    /** A rejected body used to answer with a bare 400 and no clue which field was wrong. Every field error is now named. */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    ProblemDetail invalidBody(MethodArgumentNotValidException e) {
+        var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "One or more fields are invalid");
+        List<Map<String, String>> errors = e.getBindingResult().getFieldErrors().stream()
+                .map(f -> Map.of("field", f.getField(), "message", String.valueOf(f.getDefaultMessage())))
+                .toList();
+        pd.setProperty("errors", errors);
+        return pd;
+    }
+
+    /** Validation on query parameters and path variables, where there is no body to bind. */
+    @ExceptionHandler(ConstraintViolationException.class)
+    ProblemDetail invalidParameter(ConstraintViolationException e) {
+        var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "One or more parameters are invalid");
+        List<Map<String, String>> errors = e.getConstraintViolations().stream()
+                .map(v -> Map.of("field", v.getPropertyPath().toString(), "message", String.valueOf(v.getMessage())))
+                .toList();
+        pd.setProperty("errors", errors);
+        return pd;
+    }
+
+    /** Domain guards that throw a plain IllegalArgumentException were surfacing as 500; they are client errors. */
+    @ExceptionHandler(IllegalArgumentException.class)
+    ProblemDetail illegalArgument(IllegalArgumentException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, String.valueOf(e.getMessage()));
+    }
 
     private static ProblemDetail problem(HttpStatus status, Exception e) {
         return ProblemDetail.forStatusAndDetail(status, e.getMessage());

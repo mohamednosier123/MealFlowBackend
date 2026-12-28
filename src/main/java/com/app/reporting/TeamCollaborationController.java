@@ -28,6 +28,9 @@ class TeamCollaborationController {
         UUID tenant=TenantContext.require(); UUID actor=actor(); UUID id=UUID.randomUUID();
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
         if(!r.closesAt().isAfter(OffsetDateTime.now())) throw new IllegalArgumentException("Poll closing time must be in the future");
+        // One open poll per person: a poll notifies the whole company, so nobody gets to flood it.
+        Integer open=db.queryForObject("select count(*) from team_polls where tenant_id=? and created_by=? and closes_at>now() and status='OPEN'",Integer.class,tenant,actor);
+        if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"POLL_ALREADY_OPEN: close or wait for your open poll first");
         List<String> opts=r.options().stream().distinct().limit(20).toList();
         if(opts.size()<2) throw new IllegalArgumentException("At least two distinct options are required");
         String json=writeOptions(opts);

@@ -5,15 +5,15 @@
 | shared | done | none | TenantContext, exceptions (OPEN module) | none | stays shared |
 | identity | **implemented** | `identity` | `IdentityApi` | shared | keep with core until auth is split out |
 | company | **implemented** | `company` | `CompanyApi`, `EmployeeRegistered` | identity | stays in core |
-| vendor | shell | `vendor` | planned | company | later, own catalog service |
-| pricing | shell | `pricing` | planned | company | with cost allocation |
-| costallocation | shell | `costalloc` | planned | pricing | with pricing |
-| ordering | shell | `ordering` | planned | vendor, pricing, costallocation, company | stays in core |
-| payment | shell | `payment` | planned | costallocation | last: ledger consistency; needs outbox |
-| buffet | shell | `buffet` | planned | company, pricing | optional |
-| ai | shell | none (calls facades) | planned | ordering, vendor, pricing | early: only talks via facades |
-| notification | shell | `notification` | planned | ordering, payment, company | first: event driven |
-| reporting | shell | `reporting` | planned | ordering, payment, company, vendor | second: read replica / projections |
+| vendor | **implemented** | `vendor` | planned | company | later, own catalog service |
+| pricing | **implemented** | `pricing` | planned | company | with cost allocation |
+| costallocation | **implemented** | `costalloc` | planned | pricing | with pricing |
+| ordering | **implemented** | `ordering` | planned | vendor, pricing, costallocation, company | stays in core |
+| payment | **implemented** | `payment` | planned | costallocation | last: ledger consistency; needs outbox |
+| buffet | **implemented** | `buffet` | planned | company, pricing | optional |
+| ai | **implemented** | none (calls facades) | planned | ordering, vendor, pricing | early: only talks via facades |
+| notification | **implemented** | `notification` | planned | ordering, payment, company | first: event driven |
+| reporting | **implemented** | `reporting` | planned | ordering, payment, company, vendor | second: read replica / projections |
 
 Rules (enforced by `ArchitectureTests`): other modules use only the types in a module's root package; no cycles;
 dependencies must be declared in `package-info.java`; domain packages contain no Spring or JPA types.

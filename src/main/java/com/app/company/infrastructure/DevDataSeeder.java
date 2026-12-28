@@ -30,11 +30,13 @@ class DevDataSeeder implements ApplicationRunner {
     private static final String PASSWORD = "ChangeMe-123!";
     private static final String ADMIN_EMAIL = "admin@demo.local";
 
+    private final org.springframework.jdbc.core.JdbcTemplate db;
     private final IdentityApi identity;
     private final CompanyApi company;
     private final ApplicationEventPublisher events;
 
-    DevDataSeeder(IdentityApi identity, CompanyApi company, ApplicationEventPublisher events) {
+    DevDataSeeder(IdentityApi identity, CompanyApi company, ApplicationEventPublisher events, org.springframework.jdbc.core.JdbcTemplate db) {
+        this.db = db;
         this.identity = identity;
         this.company = company;
         this.events = events;
@@ -59,9 +61,25 @@ class DevDataSeeder implements ApplicationRunner {
         ensureEmployee(tenant, "Demo Finance", "finance@demo.local", Set.of(Role.FINANCE_ADMIN));
         ensureEmployee(tenant, "Demo Office Boy", "office@demo.local", Set.of(Role.OFFICE_PROVIDER));
 
+        seedDepartments(tenant);
+
         // Other modules add their own demo data when it is missing (each listener checks first).
         events.publishEvent(new DemoTenantSeeded(tenant));
         log.info("Dev data ready: root@mealflow.local, admin@demo.local, vendor@demo.local, employee@demo.local (password {})", PASSWORD);
+    }
+
+    /**
+     * Two departments on the demo company, so the consumption report has something to group by and the department
+     * filter is not empty. Only when the company has none: an administrator's own departments are never touched.
+     */
+    private void seedDepartments(UUID tenant) {
+        Integer existing = db.queryForObject("select count(*) from company.departments where tenant_id=?", Integer.class, tenant);
+        if (existing != null && existing > 0) return;
+        UUID operations = UUID.randomUUID(), finance = UUID.randomUUID();
+        db.update("insert into company.departments(id,tenant_id,name) values(?,?,?)", operations, tenant, "Operations");
+        db.update("insert into company.departments(id,tenant_id,name) values(?,?,?)", finance, tenant, "Finance");
+        db.update("update company.employees set department_id=? where tenant_id=? and email in ('employee@demo.local','employee2@demo.local','driver@demo.local','office@demo.local','buffet@demo.local')", operations, tenant);
+        db.update("update company.employees set department_id=? where tenant_id=? and email in ('admin@demo.local','finance@demo.local','vendor@demo.local')", finance, tenant);
     }
 
     private void ensureEmployee(UUID tenant, String name, String email, Set<Role> roles) {

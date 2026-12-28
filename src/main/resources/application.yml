@@ -32,7 +32,7 @@ spring:
 app:
   push:
     fcm:
-      enabled: false                 # true + service-account-file turns on real push messages
+      enabled: ${FCM_ENABLED:false}  # true + service-account-file turns on real push messages
       service-account-file: ${FCM_SERVICE_ACCOUNT_FILE:}
   mail:
     enabled: ${MAIL_ENABLED:false}
@@ -62,6 +62,9 @@ app:
 management:
   server:
     port: 8081          # metrics and health live on a separate port that is not published to the internet
+  health:
+    mail:
+      enabled: false    # SMTP is optional (app.mail.enabled gates it), so an unreachable relay must not mark the service DOWN
   endpoints:
     web:
       exposure:
