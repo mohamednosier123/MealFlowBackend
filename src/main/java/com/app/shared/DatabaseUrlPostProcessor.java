@@ -33,8 +33,14 @@ public class DatabaseUrlPostProcessor implements EnvironmentPostProcessor, Order
             String database = uri.getPath() == null ? "" : uri.getPath().replaceFirst("^/", "");
             if (host == null || database.isEmpty()) return;
 
+            // Keep the query string: managed hosts such as Neon require ?sslmode=require, and dropping it turns a working
+            // connection string into one that cannot connect at all.
+            String query = uri.getRawQuery();
+            String jdbcUrl = "jdbc:postgresql://" + host + ":" + port + "/" + database
+                    + (query == null || query.isBlank() ? "" : "?" + query);
+
             Map<String, Object> properties = new LinkedHashMap<>();
-            properties.put("spring.datasource.url", "jdbc:postgresql://" + host + ":" + port + "/" + database);
+            properties.put("spring.datasource.url", jdbcUrl);
 
             String userInfo = uri.getUserInfo();
             if (userInfo != null && userInfo.contains(":")) {
