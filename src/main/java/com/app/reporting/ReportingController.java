@@ -98,6 +98,51 @@ class ReportingController {
                 .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")).body(out.toByteArray());
         }
     }
+    /** One row per active employee: what the company spent on them, what they paid themselves, and when they last ate. */
+    private static final String[] CONSUMPTION_HEADERS={"employee","department","orders","total","company_subsidy","employee_pays","last_order"};
+    @GetMapping(value="/consumption.xlsx",produces="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    ResponseEntity<byte[]> consumptionXlsx(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
+                                           @RequestParam(required=false) java.util.UUID departmentId) throws IOException {
+        if(from!=null&&to!=null&&to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
+        List<String[]> rows=db.query("""
+            select e.full_name,coalesce(d.name,'-') department,count(o.id)::text orders,
+            coalesce(sum(o.items_total+o.delivery_fee),0)::text total,coalesce(sum(o.company_subsidy),0)::text subsidy,
+            coalesce(sum(o.employee_pays),0)::text pays,coalesce(max(o.created_at)::text,'-') last_order
+            from company.employees e left join company.departments d on d.id=e.department_id and d.tenant_id=e.tenant_id
+            left join ordering.orders o on o.employee_id=e.id and o.tenant_id=e.tenant_id and o.status not in ('CANCELLED','REJECTED')
+              and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
+            where e.tenant_id=? and e.active and (?::uuid is null or e.department_id=?)
+            group by e.full_name,d.name order by coalesce(sum(o.items_total+o.delivery_fee),0) desc,e.full_name
+            """,(rs,n)->new String[]{rs.getString("full_name"),rs.getString("department"),rs.getString("orders"),rs.getString("total"),
+            rs.getString("subsidy"),rs.getString("pays"),rs.getString("last_order")},
+            from,from,to,to,TenantContext.require(),departmentId,departmentId);
+        try(var workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=new ByteArrayOutputStream()){
+            var sheet=workbook.createSheet("Consumption");
+            var header=sheet.createRow(0);
+            var bold=workbook.createFont(); bold.setBold(true);
+            var headerStyle=workbook.createCellStyle(); headerStyle.setFont(bold);
+            for(int i=0;i<CONSUMPTION_HEADERS.length;i++){var c=header.createCell(i);c.setCellValue(CONSUMPTION_HEADERS[i]);c.setCellStyle(headerStyle);}
+            int rowNum=1; double total=0,subsidy=0,pays=0;
+            for(String[] data:rows){
+                var row=sheet.createRow(rowNum++);
+                for(int i=0;i<data.length;i++) row.createCell(i).setCellValue(data[i]==null?"":data[i]);
+                try{total+=Double.parseDouble(data[3]);subsidy+=Double.parseDouble(data[4]);pays+=Double.parseDouble(data[5]);}catch(NumberFormatException ignored){}
+            }
+            var sumRow=sheet.createRow(rowNum);
+            for(int i=0;i<CONSUMPTION_HEADERS.length;i++) sumRow.createCell(i).setCellStyle(headerStyle);
+            sumRow.getCell(0).setCellValue("total");
+            sumRow.createCell(3).setCellValue(Math.round(total*100)/100.0);
+            sumRow.createCell(4).setCellValue(Math.round(subsidy*100)/100.0);
+            sumRow.createCell(5).setCellValue(Math.round(pays*100)/100.0);
+            sheet.createFreezePane(0,1);
+            sheet.setAutoFilter(new org.apache.poi.ss.util.CellRangeAddress(0,Math.max(0,rowNum-1),0,CONSUMPTION_HEADERS.length-1));
+            for(int i=0;i<CONSUMPTION_HEADERS.length;i++) sheet.autoSizeColumn(i);
+            workbook.write(out);
+            return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=mealflow-consumption.xlsx")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")).body(out.toByteArray());
+        }
+    }
     @GetMapping(value="/orders.pdf",produces="application/pdf")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
     ResponseEntity<byte[]> exportPdf(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
