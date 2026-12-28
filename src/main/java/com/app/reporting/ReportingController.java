@@ -19,7 +19,7 @@ class ReportingController {
     ReportingController(JdbcTemplate db){this.db=db;}
     record Summary(long orders,String amount,String companySubsidy,String employeePays){}
     record DimensionSummary(String name,long orders,String amount,String companySubsidy,String employeePays){}
-    @GetMapping("/orders/summary") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @GetMapping("/orders/summary") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     Summary summary(){
         return db.queryForObject("""
             select count(*) orders,coalesce(sum(items_total+delivery_fee),0)::text amount,
@@ -27,7 +27,7 @@ class ReportingController {
             from ordering.orders where tenant_id=?
             """,(rs,n)->new Summary(rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),TenantContext.require());
     }
-    @GetMapping("/orders/analytics") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @GetMapping("/orders/analytics") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     Summary analytics(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                       @RequestParam(required=false) java.util.UUID departmentId,@RequestParam(required=false) java.util.UUID vendorId){
         return db.queryForObject("""
@@ -39,7 +39,7 @@ class ReportingController {
             """,(rs,n)->new Summary(rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),
             TenantContext.require(),from,from,to,to,departmentId,departmentId,vendorId,vendorId);
     }
-    @GetMapping("/orders/by-department") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @GetMapping("/orders/by-department") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     List<DimensionSummary> byDepartment(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to){
         return db.query("""
             select coalesce(d.name,'Unassigned') name,count(*) orders,coalesce(sum(o.items_total+o.delivery_fee),0)::text amount,
@@ -51,7 +51,7 @@ class ReportingController {
             """,(rs,n)->new DimensionSummary(rs.getString("name"),rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),
             TenantContext.require(),from,from,to,to);
     }
-    @GetMapping("/orders/by-vendor") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @GetMapping("/orders/by-vendor") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     List<DimensionSummary> byVendor(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to){
         return db.query("""
             select o.vendor_name name,count(*) orders,coalesce(sum(o.items_total+o.delivery_fee),0)::text amount,
@@ -79,7 +79,7 @@ class ReportingController {
         return "\""+v.replace("\"","\"\"")+"\"";
     }
     @GetMapping(value="/orders.xlsx",produces="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> exportXlsx(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                       @RequestParam(required=false) java.util.UUID departmentId,@RequestParam(required=false) java.util.UUID vendorId) throws IOException {
         if(from!=null&&to!=null&&to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
@@ -101,7 +101,7 @@ class ReportingController {
     /** One row per active employee: what the company spent on them, what they paid themselves, and when they last ate. */
     private static final String[] CONSUMPTION_HEADERS={"employee","department","orders","total","company_subsidy","employee_pays","last_order"};
     @GetMapping(value="/consumption.xlsx",produces="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> consumptionXlsx(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                            @RequestParam(required=false) java.util.UUID departmentId) throws IOException {
         if(from!=null&&to!=null&&to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
@@ -144,7 +144,7 @@ class ReportingController {
         }
     }
     @GetMapping(value="/orders.pdf",produces="application/pdf")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> exportPdf(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                      @RequestParam(required=false) java.util.UUID departmentId,@RequestParam(required=false) java.util.UUID vendorId) throws IOException {
         if(from!=null&&to!=null&&to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
@@ -183,7 +183,7 @@ class ReportingController {
         return result.length()>max?result.substring(0,max):result;
     }
 
-    @GetMapping(value="/orders.csv",produces="text/csv") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @GetMapping(value="/orders.csv",produces="text/csv") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> exportOrders(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                         @RequestParam(required=false) java.util.UUID departmentId,@RequestParam(required=false) java.util.UUID vendorId){
         if(from!=null&&to!=null&&to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
