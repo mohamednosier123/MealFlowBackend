@@ -65,10 +65,12 @@ class OrderController {
 
     private final OrderingApi ordering;
     private final CompanyApi company;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
-    OrderController(OrderingApi ordering, CompanyApi company) {
+    OrderController(OrderingApi ordering, CompanyApi company, org.springframework.jdbc.core.JdbcTemplate db) {
         this.ordering = ordering;
         this.company = company;
+        this.db = db;
     }
 
     @PostMapping
@@ -95,18 +97,38 @@ class OrderController {
         return ordering.myOrders(TenantContext.require(), employee(jwt).id(), Math.max(page, 0), clamp(size)).stream().map(OrderController::response).toList();
     }
 
+    /**
+     * Staff order list. A company admin sees the whole company; a vendor manager sees only the orders of the restaurants
+     * they run, which is looked up from vendor.vendor_managers rather than trusted from the client.
+     */
     @GetMapping
     @PreAuthorize(STAFF)
     List<OrderResponse> all(@RequestParam(required = false) OrderStatus status, @RequestParam(defaultValue = "0") int page,
-                            @RequestParam(defaultValue = "30") int size) {
-        return ordering.orders(TenantContext.require(), status, Math.max(page, 0), clamp(size)).stream().map(OrderController::response).toList();
+                            @RequestParam(defaultValue = "30") int size, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        UUID tenant = TenantContext.require();
+        boolean companyAdmin = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN"));
+        if (companyAdmin) {
+            return ordering.orders(tenant, status, Math.max(page, 0), clamp(size)).stream().map(OrderController::response).toList();
+        }
+        java.util.List<UUID> mine = managedVendorIds(tenant, employee(jwt).id());
+        return ordering.orders(tenant, status, mine, Math.max(page, 0), clamp(size)).stream().map(OrderController::response).toList();
+    }
+
+    /** The vendors this employee is a manager of. Empty means they manage none, so they see no orders. */
+    private java.util.List<UUID> managedVendorIds(UUID tenant, UUID employeeId) {
+        return db.query("select vendor_id from vendor.vendor_managers where tenant_id=? and employee_id=?",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, employeeId);
     }
 
     @GetMapping("/{id}")
     OrderResponse get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         OrderView o = ordering.findOrder(TenantContext.require(), id).orElseThrow(() -> new NotFoundException("Order not found"));
-        boolean staff = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN") || a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
-        if (!staff && !o.employeeId().equals(employee(jwt).id())) throw new NotFoundException("Order not found");
+        boolean companyAdmin = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN"));
+        boolean vendorManager = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
+        boolean allowed = companyAdmin
+                || (vendorManager && managedVendorIds(TenantContext.require(), employee(jwt).id()).contains(o.vendorId()))
+                || o.employeeId().equals(employee(jwt).id());
+        if (!allowed) throw new NotFoundException("Order not found");
         return response(o);
     }
 

@@ -11,4 +11,5 @@ public interface OrderRepository {
     Optional<Order> findByIdempotencyKey(UUID tenantId, UUID employeeId, String key);
     List<Order> findByEmployee(UUID tenantId, UUID employeeId, int page, int size);
     List<Order> findAll(UUID tenantId, OrderStatus status, int page, int size);
+    List<Order> findAllForVendors(UUID tenantId, OrderStatus status, java.util.Collection<UUID> vendorIds, int page, int size);
 }

@@ -17,6 +17,8 @@ public interface OrderingApi {
 
     /** For vendor managers and administrators. Status may be null (all). */
     List<OrderView> orders(UUID tenantId, OrderStatus status, int page, int size);
+    /** The orders of specific vendors only, for a vendor manager scoped to their own restaurant. */
+    List<OrderView> orders(UUID tenantId, OrderStatus status, java.util.Collection<UUID> vendorIds, int page, int size);
 
     /** The employee cancels their own order (only while it is still SUBMITTED). */
     OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId);

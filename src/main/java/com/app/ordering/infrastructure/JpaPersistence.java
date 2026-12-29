@@ -108,6 +108,8 @@ interface SpringDataOrderRepository extends JpaRepository<OrderEntity, UUID> {
     List<OrderEntity> findByTenantIdAndEmployeeId(UUID tenantId, UUID employeeId, org.springframework.data.domain.Pageable pageable);
     List<OrderEntity> findByTenantId(UUID tenantId, org.springframework.data.domain.Pageable pageable);
     List<OrderEntity> findByTenantIdAndStatus(UUID tenantId, OrderStatus status, org.springframework.data.domain.Pageable pageable);
+    List<OrderEntity> findByTenantIdAndVendorIdIn(UUID tenantId, Collection<UUID> vendorIds, org.springframework.data.domain.Pageable pageable);
+    List<OrderEntity> findByTenantIdAndStatusAndVendorIdIn(UUID tenantId, OrderStatus status, Collection<UUID> vendorIds, org.springframework.data.domain.Pageable pageable);
 }
 
 interface SpringDataOrderItemRepository extends JpaRepository<OrderItemEntity, UUID> {
@@ -161,6 +163,16 @@ class JpaOrderRepository implements OrderRepository {
     public List<Order> findAll(UUID tenantId, OrderStatus status, int page, int size) {
         PageRequest p = PageRequest.of(page, size, NEWEST);
         return assemble(status == null ? orders.findByTenantId(tenantId, p) : orders.findByTenantIdAndStatus(tenantId, status, p));
+    }
+
+    /** Only the orders of the given vendors: what a vendor manager is allowed to see. */
+    @Override
+    public List<Order> findAllForVendors(UUID tenantId, OrderStatus status, java.util.Collection<UUID> vendorIds, int page, int size) {
+        if (vendorIds.isEmpty()) return List.of();
+        PageRequest p = PageRequest.of(page, size, NEWEST);
+        return assemble(status == null
+                ? orders.findByTenantIdAndVendorIdIn(tenantId, vendorIds, p)
+                : orders.findByTenantIdAndStatusAndVendorIdIn(tenantId, status, vendorIds, p));
     }
 
     private List<Order> assemble(List<OrderEntity> entities) {

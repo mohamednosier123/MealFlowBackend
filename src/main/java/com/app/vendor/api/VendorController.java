@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -46,10 +47,13 @@ class VendorController {
     /** imageUrl is a public link to the picture; blank clears it. */
     record UpdateItemRequest(String name, String nameAr, String nameEn, @PositiveOrZero BigDecimal price, Boolean available, String imageUrl) {}
     record ActiveRequest(boolean active) {}
+    record ManagerRequest(@jakarta.validation.constraints.NotNull UUID employeeId) {}
+    record ManagerView(UUID employeeId, String fullName) {}
 
     private final VendorApi vendors;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
-    VendorController(VendorApi vendors) { this.vendors = vendors; }
+    VendorController(VendorApi vendors, org.springframework.jdbc.core.JdbcTemplate db) { this.vendors = vendors; this.db = db; }
 
     @GetMapping("/vendors")
     List<VendorResponse> list() {
@@ -82,6 +86,29 @@ class VendorController {
     @PreAuthorize(MANAGERS)
     void setActive(@PathVariable UUID id, @RequestBody ActiveRequest r) {
         vendors.setVendorActive(TenantContext.require(), id, r.active());
+    }
+
+    /** Links a vendor manager to a restaurant, which is what scopes their order list on the server. */
+    @PostMapping("/vendors/{id}/managers")
+    @PreAuthorize(MANAGERS)
+    @ResponseStatus(HttpStatus.CREATED)
+    void addManager(@PathVariable UUID id, @RequestBody ManagerRequest r) {
+        db.update("insert into vendor.vendor_managers(tenant_id, employee_id, vendor_id) values(?,?,?) on conflict do nothing",
+                TenantContext.require(), r.employeeId(), id);
+    }
+
+    @GetMapping("/vendors/{id}/managers")
+    List<ManagerView> managers(@PathVariable UUID id) {
+        return db.query("select m.employee_id, e.full_name from vendor.vendor_managers m join company.employees e on e.id=m.employee_id and e.tenant_id=m.tenant_id where m.tenant_id=? and m.vendor_id=?",
+                (rs, n) -> new ManagerView(rs.getObject(1, UUID.class), rs.getString(2)), TenantContext.require(), id);
+    }
+
+    @DeleteMapping("/vendors/{id}/managers/{employeeId}")
+    @PreAuthorize(MANAGERS)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void removeManager(@PathVariable UUID id, @PathVariable UUID employeeId) {
+        db.update("delete from vendor.vendor_managers where tenant_id=? and vendor_id=? and employee_id=?",
+                TenantContext.require(), id, employeeId);
     }
 
     @PostMapping("/vendors/{id}/categories")

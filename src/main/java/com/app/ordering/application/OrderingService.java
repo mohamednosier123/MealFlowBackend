@@ -184,6 +184,12 @@ class OrderingService implements OrderingApi {
     }
 
     @Override
+    public List<OrderView> orders(UUID tenantId, OrderStatus status, java.util.Collection<UUID> vendorIds, int page, int size) {
+        return orders.findAllForVendors(tenantId, status, vendorIds, page, size).stream().filter(o -> o.status() != OrderStatus.SHARED)
+                .map(o -> view(tenantId, o)).toList();
+    }
+
+    @Override
     public OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId) {
         Order order = load(tenantId, orderId);
         if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");

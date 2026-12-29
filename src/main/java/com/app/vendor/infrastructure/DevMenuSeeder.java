@@ -20,8 +20,9 @@ import org.springframework.stereotype.Component;
 class DevMenuSeeder {
 
     private final VendorApi vendors;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
-    DevMenuSeeder(VendorApi vendors) { this.vendors = vendors; }
+    DevMenuSeeder(VendorApi vendors, org.springframework.jdbc.core.JdbcTemplate db) { this.vendors = vendors; this.db = db; }
 
     @EventListener
     @org.springframework.core.annotation.Order(10)
@@ -29,6 +30,15 @@ class DevMenuSeeder {
         UUID t = event.tenantId();
         boolean hasBeshendy = vendors.listVendors(t).stream().anyMatch(v -> v.name().toLowerCase().contains("beshendy"));
         boolean hasCoffee = vendors.listVendors(t).stream().anyMatch(v -> v.name().toLowerCase().contains("coffee corner"));
+        // The demo vendor manager runs the first restaurant; without this link a vendor manager sees no orders at all.
+        db.query("select e.id, (select v.id from vendor.vendors v where v.tenant_id=e.tenant_id order by v.name limit 1) from company.employees e where e.tenant_id=? and e.email='vendor@demo.local'",
+                rs -> {
+                    java.util.UUID employee = rs.getObject(1, java.util.UUID.class), vendor = rs.getObject(2, java.util.UUID.class);
+                    if (employee != null && vendor != null) {
+                        db.update("insert into vendor.vendor_managers(tenant_id, employee_id, vendor_id) values(?,?,?) on conflict do nothing", t, employee, vendor);
+                    }
+                    return null;
+                }, t);
 
         if (!hasBeshendy) {
             VendorView v = vendors.createVendor(t, "بشندي Beshendy", "بشندي", "Beshendy", VendorType.RESTAURANT, "فطار مصري وساندوتشات", "فطار مصري وساندوتشات", "Egyptian breakfast and sandwiches", Money.egp("20"));
