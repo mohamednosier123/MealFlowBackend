@@ -9,6 +9,7 @@ import com.app.shared.TenantContext;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +36,8 @@ class OfficeSupport {
         OfficeRules.Actor actorForStaff() { return admin() ? OfficeRules.Actor.ADMIN : OfficeRules.Actor.PROVIDER; }
     }
 
-    record Settings(boolean enabled, boolean payLater, boolean payImmediately, String period, DayOfWeek weekStart, BigDecimal defaultCreditLimit, int expectedPrepMinutes) {}
+    record Settings(boolean enabled, boolean payLater, boolean payImmediately, String period, DayOfWeek weekStart, BigDecimal defaultCreditLimit, int expectedPrepMinutes,
+                    boolean allowCashToProvider, boolean allowCreditWeek, boolean allowCreditMonth) {}
 
     final JdbcTemplate db;
     final CompanyApi company;
@@ -74,9 +76,10 @@ class OfficeSupport {
     // ---- settings
 
     Settings settings(UUID tenant) {
-        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes from office.settings where tenant_id=?",
-                (rs, n) -> new Settings(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4), DayOfWeek.valueOf(rs.getString(5)), rs.getBigDecimal(6), rs.getInt(7)), tenant)
-                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null, 60));
+        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes,allow_cash_to_provider,allow_credit_week,allow_credit_month from office.settings where tenant_id=?",
+                (rs, n) -> new Settings(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4), DayOfWeek.valueOf(rs.getString(5)), rs.getBigDecimal(6), rs.getInt(7),
+                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), tenant)
+                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null, 60, true, true, false));
     }
 
     Settings requireEnabled(UUID tenant) {
@@ -89,6 +92,8 @@ class OfficeSupport {
         String m = method == null ? "" : method.toUpperCase(Locale.ROOT);
         if (m.equals("TAB") && s.payLater()) return m;
         if (m.equals("IMMEDIATE") && s.payImmediately()) return m;
+        if (m.equals("CASH") && s.allowCashToProvider()) return m;
+        if (m.equals("CREDIT") && (s.allowCreditWeek() || s.allowCreditMonth())) return m;
         throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);
     }
 
@@ -145,6 +150,30 @@ class OfficeSupport {
         if (left == null) return;
         db.update("insert into office.inventory_transactions(id,tenant_id,product_id,delta,balance_after,reason,ref_type,ref_id,by_user) values (?,?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(), tenant, productId, qty, left, reason, refType, refId, by);
+    }
+
+    // ---- credit with the office boy
+
+    /** End of the current week (the day before the company's week starts), or the end of the current month. */
+    LocalDate dueDate(Settings s, String term) {
+        LocalDate today = LocalDate.now();
+        if ("MONTH".equalsIgnoreCase(term)) return today.with(java.time.temporal.TemporalAdjusters.lastDayOfMonth());
+        java.time.DayOfWeek start = s.weekStart();
+        LocalDate next = today.with(java.time.temporal.TemporalAdjusters.nextOrSame(start));
+        return next.minusDays(1);                 // the last day before the week starts again
+    }
+
+    /** What the employee owes the office boy for this order: paid already when it was cash, due on a date when it was credit. */
+    UUID providerCredit(UUID tenant, UUID employee, UUID provider, UUID orderId, BigDecimal amount, String method, LocalDate due, UUID by) {
+        UUID id = UUID.randomUUID();
+        boolean cash = "CASH".equals(method);
+        List<UUID> inserted = db.query("insert into office.provider_credit(id,tenant_id,employee_id,provider_employee_id,order_id,amount,due_date,status,paid_at,recorded_by) "
+                        + "values (?,?,?,?,?,?,?,?,?,?) on conflict (tenant_id,order_id) do nothing returning id",
+                (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, orderId, amount, due, cash ? "PAID" : "DUE",
+                cash ? java.time.OffsetDateTime.now() : null, cash ? by : null);
+        if (inserted.isEmpty()) return db.queryForObject("select id from office.provider_credit where tenant_id=? and order_id=?", UUID.class, tenant, orderId);
+        db.update("update office.orders set provider_credit_id=?,due_date=? where tenant_id=? and id=?", id, due, tenant, orderId);
+        return id;
     }
 
     // ---- the tab ledger

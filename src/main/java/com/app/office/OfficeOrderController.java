@@ -42,18 +42,18 @@ class OfficeOrderController {
 
     record ItemRequest(@NotNull UUID productId, @Min(1) @Max(100) int quantity) {}
     record PlaceOrderRequest(@NotEmpty @Size(max = 50) List<@Valid ItemRequest> items, @NotNull UUID locationId, @Size(max = 300) String locationNote,
-                             @NotNull String paymentMethod, @Size(max = 500) String note, @Size(max = 120) String idempotencyKey) {}
+                             @NotNull String paymentMethod, @Size(max = 8) String creditTerm, @Size(max = 500) String note, @Size(max = 120) String idempotencyKey) {}
     record ReasonRequest(@Size(max = 300) String reason) {}
     record ItemView(UUID productId, String name, BigDecimal unitPrice, int quantity, BigDecimal lineTotal, boolean free) {}
     record EventView(String from, String to, OffsetDateTime at) {}
     record HandoverRequest(@Size(max = 500) String photoUrl, @PositiveOrZero BigDecimal collectedAmount) {}
     record OrderView(UUID id, UUID employeeId, String employeeName, String status, String paymentMethod, BigDecimal subtotal, BigDecimal total, String note, UUID locationId,
                      String locationName, String locationNote, String rejectReason, OffsetDateTime createdAt, OffsetDateTime acceptedAt, OffsetDateTime readyAt, OffsetDateTime deliveredAt,
-                     String deliveryPhotoUrl, BigDecimal collectedAmount, OffsetDateTime collectedAt,
+                     String deliveryPhotoUrl, BigDecimal collectedAmount, OffsetDateTime collectedAt, java.time.LocalDate dueDate,
                      List<ItemView> items, List<EventView> events) {}
 
     private static final String SELECT = "select o.id,o.employee_id,e.full_name,o.status,o.payment_method,o.subtotal,o.total,o.note,o.location_id,l.name,o.location_note,o.reject_reason,"
-            + "o.created_at,o.accepted_at,o.ready_at,o.delivered_at,o.delivery_photo_url,o.collected_amount,o.collected_at from office.orders o join company.employees e on e.id=o.employee_id join office.locations l on l.id=o.location_id ";
+            + "o.created_at,o.accepted_at,o.ready_at,o.delivered_at,o.delivery_photo_url,o.collected_amount,o.collected_at,o.due_date from office.orders o join company.employees e on e.id=o.employee_id join office.locations l on l.id=o.location_id ";
 
     private final OfficeSupport s;
     private final JdbcTemplate db;
@@ -95,11 +95,18 @@ class OfficeOrderController {
         }
         total = OfficeSupport.money(total);
         if (method.equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, settings);
+        java.time.LocalDate due = null;
+        if (method.equals("CREDIT")) {
+            String term = r.creditTerm() == null || r.creditTerm().isBlank() ? (settings.allowCreditWeek() ? "WEEK" : "MONTH") : r.creditTerm().toUpperCase();
+            if (term.equals("WEEK") && !settings.allowCreditWeek()) throw new ConflictException("CREDIT_TERM_NOT_ALLOWED: WEEK");
+            if (term.equals("MONTH") && !settings.allowCreditMonth()) throw new ConflictException("CREDIT_TERM_NOT_ALLOWED: MONTH");
+            due = s.dueDate(settings, term);
+        }
 
         UUID orderId = UUID.randomUUID();
-        List<UUID> inserted = db.query("insert into office.orders(id,tenant_id,employee_id,location_id,location_note,status,payment_method,subtotal,total,note,idempotency_key) "
-                        + "values (?,?,?,?,?,'PENDING',?,?,?,?,?) on conflict (tenant_id,idempotency_key) do nothing returning id", (rs, n) -> (UUID) rs.getObject(1),
-                orderId, c.tenant(), c.employeeId(), r.locationId(), r.locationNote(), method, total, total, r.note(), key);
+        List<UUID> inserted = db.query("insert into office.orders(id,tenant_id,employee_id,location_id,location_note,status,payment_method,subtotal,total,note,idempotency_key,due_date) "
+                        + "values (?,?,?,?,?,'PENDING',?,?,?,?,?,?) on conflict (tenant_id,idempotency_key) do nothing returning id", (rs, n) -> (UUID) rs.getObject(1),
+                orderId, c.tenant(), c.employeeId(), r.locationId(), r.locationNote(), method, total, total, r.note(), key, due);
         if (inserted.isEmpty()) {   // another request with the same key won the race
             UUID first = db.queryForObject("select id from office.orders where tenant_id=? and idempotency_key=?", UUID.class, c.tenant(), key);
             return org.springframework.http.ResponseEntity.ok(load(c.tenant(), first));
@@ -226,7 +233,16 @@ class OfficeOrderController {
             db.query("select product_id,quantity from office.order_items where order_id=? order by product_id", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getInt(2)}, id)
                     .forEach(i -> s.restoreStock(c.tenant(), (UUID) i[0], (Integer) i[1], "CANCEL_RESTORE", "ORDER", id, c.userId()));     // nothing is owed for an order that did not happen
         }
-        if (to.equals("DELIVERED") && total.signum() > 0) {
+        if (to.equals("DELIVERED") && total.signum() > 0 && (method.equals("CASH") || method.equals("CREDIT"))) {
+            // the office boy is the payee here, so this never touches the company tab
+            UUID provider = db.query("select provider_employee_id from office.orders where tenant_id=? and id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), id).stream().findFirst().orElse(null);
+            if (provider != null) {
+                java.time.LocalDate due = db.query("select due_date from office.orders where tenant_id=? and id=?", (rs, n) -> rs.getObject(1, java.time.LocalDate.class), c.tenant(), id).stream().findFirst().orElse(null);
+                s.providerCredit(c.tenant(), owner, provider, id, total, method, due == null ? java.time.LocalDate.now() : due, c.userId());
+                s.notify(c.tenant(), List.of(owner), method.equals("CASH") ? "Cash recorded for your order" : "Your order is on credit with the office boy",
+                        method.equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي", "", "", "OFFICE_ORDER", id);
+            }
+        } else if (to.equals("DELIVERED") && total.signum() > 0) {
             s.lockAccount(c.tenant(), owner);
             UUID charge = s.postCharge(c.tenant(), owner, total, "ORDER", id, "order:" + id + ":charge", c.userId(), "Office order");
             if (method.equals("IMMEDIATE")) s.recordPayment(c.tenant(), owner, total, "IMMEDIATE", c.userId(), "Paid on delivery", "order:" + id + ":immediate", charge);
@@ -261,7 +277,7 @@ class OfficeOrderController {
     private OrderView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new OrderView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), OfficeSupport.money(rs.getBigDecimal(6)), OfficeSupport.money(rs.getBigDecimal(7)), rs.getString(8),
                 (UUID) rs.getObject(9), rs.getString(10), rs.getString(11), rs.getString(12), rs.getObject(13, OffsetDateTime.class), rs.getObject(14, OffsetDateTime.class),
-                rs.getObject(15, OffsetDateTime.class), rs.getObject(16, OffsetDateTime.class), rs.getString(17), rs.getBigDecimal(18), rs.getObject(19, OffsetDateTime.class), List.of(), List.of());
+                rs.getObject(15, OffsetDateTime.class), rs.getObject(16, OffsetDateTime.class), rs.getString(17), rs.getBigDecimal(18), rs.getObject(19, OffsetDateTime.class), rs.getObject(20, java.time.LocalDate.class), List.of(), List.of());
     }
 
     OrderView load(UUID tenant, UUID id) {
@@ -281,6 +297,6 @@ class OfficeOrderController {
         db.query("select order_id,from_status,to_status,at from office.order_events where order_id in (" + marks + ") order by at",
                 rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
         return headers.stream().map(h -> new OrderView(h.id(), h.employeeId(), h.employeeName(), h.status(), h.paymentMethod(), h.subtotal(), h.total(), h.note(), h.locationId(), h.locationName(),
-                h.locationNote(), h.rejectReason(), h.createdAt(), h.acceptedAt(), h.readyAt(), h.deliveredAt(), h.deliveryPhotoUrl(), h.collectedAmount(), h.collectedAt(), items.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
+                h.locationNote(), h.rejectReason(), h.createdAt(), h.acceptedAt(), h.readyAt(), h.deliveredAt(), h.deliveryPhotoUrl(), h.collectedAmount(), h.collectedAt(), h.dueDate(), items.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
     }
 }
