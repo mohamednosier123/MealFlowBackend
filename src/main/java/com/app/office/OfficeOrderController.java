@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -43,14 +44,16 @@ class OfficeOrderController {
     record PlaceOrderRequest(@NotEmpty @Size(max = 50) List<@Valid ItemRequest> items, @NotNull UUID locationId, @Size(max = 300) String locationNote,
                              @NotNull String paymentMethod, @Size(max = 500) String note, @Size(max = 120) String idempotencyKey) {}
     record ReasonRequest(@Size(max = 300) String reason) {}
-    record ItemView(UUID productId, String name, BigDecimal unitPrice, int quantity, BigDecimal lineTotal) {}
+    record ItemView(UUID productId, String name, BigDecimal unitPrice, int quantity, BigDecimal lineTotal, boolean free) {}
     record EventView(String from, String to, OffsetDateTime at) {}
+    record HandoverRequest(@Size(max = 500) String photoUrl, @PositiveOrZero BigDecimal collectedAmount) {}
     record OrderView(UUID id, UUID employeeId, String employeeName, String status, String paymentMethod, BigDecimal subtotal, BigDecimal total, String note, UUID locationId,
                      String locationName, String locationNote, String rejectReason, OffsetDateTime createdAt, OffsetDateTime acceptedAt, OffsetDateTime readyAt, OffsetDateTime deliveredAt,
+                     String deliveryPhotoUrl, BigDecimal collectedAmount, OffsetDateTime collectedAt,
                      List<ItemView> items, List<EventView> events) {}
 
     private static final String SELECT = "select o.id,o.employee_id,e.full_name,o.status,o.payment_method,o.subtotal,o.total,o.note,o.location_id,l.name,o.location_note,o.reject_reason,"
-            + "o.created_at,o.accepted_at,o.ready_at,o.delivered_at from office.orders o join company.employees e on e.id=o.employee_id join office.locations l on l.id=o.location_id ";
+            + "o.created_at,o.accepted_at,o.ready_at,o.delivered_at,o.delivery_photo_url,o.collected_amount,o.collected_at from office.orders o join company.employees e on e.id=o.employee_id join office.locations l on l.id=o.location_id ";
 
     private final OfficeSupport s;
     private final JdbcTemplate db;
@@ -78,16 +81,17 @@ class OfficeOrderController {
         Map<UUID, Integer> wanted = new LinkedHashMap<>();
         for (ItemRequest i : r.items()) wanted.merge(i.productId(), i.quantity(), Integer::sum);
         List<UUID> ids = wanted.keySet().stream().sorted(Comparator.comparing(UUID::toString)).toList();
-        record P(UUID id, String name, BigDecimal price, boolean available) {}
+        record P(UUID id, String name, BigDecimal price, boolean available, boolean free) {}
         List<P> products = new ArrayList<>();
         for (UUID id : ids) {
-            products.add(db.query("select id,name,price,available from office.products where tenant_id=? and id=?", (rs, n) -> new P((UUID) rs.getObject(1), rs.getString(2), rs.getBigDecimal(3), rs.getBoolean(4)), c.tenant(), id)
+            products.add(db.query("select id,name,price,available,free from office.products where tenant_id=? and id=?", (rs, n) -> new P((UUID) rs.getObject(1), rs.getString(2), rs.getBigDecimal(3), rs.getBoolean(4), rs.getBoolean(5)), c.tenant(), id)
                     .stream().findFirst().orElseThrow(() -> new NotFoundException("Product not found")));
         }
         BigDecimal total = BigDecimal.ZERO;
         for (P p : products) {
             if (!p.available()) throw new ConflictException("PRODUCT_UNAVAILABLE: " + p.name());
-            total = total.add(p.price().multiply(BigDecimal.valueOf(wanted.get(p.id()))));
+            // a free item is the company's: it still takes stock, but it never reaches the employee's tab
+            if (!p.free()) total = total.add(p.price().multiply(BigDecimal.valueOf(wanted.get(p.id()))));
         }
         total = OfficeSupport.money(total);
         if (method.equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, settings);
@@ -102,8 +106,8 @@ class OfficeOrderController {
         }
         for (P p : products) {
             int q = wanted.get(p.id());
-            db.update("insert into office.order_items(id,tenant_id,order_id,product_id,name,unit_price,quantity,line_total) values (?,?,?,?,?,?,?,?)",
-                    UUID.randomUUID(), c.tenant(), orderId, p.id(), p.name(), p.price(), q, OfficeSupport.money(p.price().multiply(BigDecimal.valueOf(q))));
+            db.update("insert into office.order_items(id,tenant_id,order_id,product_id,name,unit_price,quantity,line_total,free) values (?,?,?,?,?,?,?,?,?)",
+                    UUID.randomUUID(), c.tenant(), orderId, p.id(), p.name(), p.price(), q, p.free() ? OfficeSupport.money(BigDecimal.ZERO) : OfficeSupport.money(p.price().multiply(BigDecimal.valueOf(q))), p.free());
             s.deductStock(c.tenant(), p.id(), q, "ORDER", orderId, c.userId(), r.locationId());      // fails the whole order if there is not enough
         }
         db.update("insert into office.order_events(id,tenant_id,order_id,to_status,by_user) values (?,?,?,'PENDING',?)", UUID.randomUUID(), c.tenant(), orderId, c.userId());
@@ -148,8 +152,8 @@ class OfficeOrderController {
         String statusFilter = status == null || status.isBlank() ? null : status.toUpperCase();
         List<OrderView> headers = c.admin()
                 ? db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) order by o.created_at desc limit ?", this::header, c.tenant(), statusFilter, statusFilter, max)
-                : db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) and " + OfficeSupport.providerSees("o") + " order by o.created_at desc limit ?", this::header,
-                        c.tenant(), statusFilter, statusFilter, c.employeeId(), c.employeeId(), max);
+                : db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) and " + OfficeSupport.providerSees("o") + " and o.employee_id <> ? order by o.created_at desc limit ?", this::header,
+                        c.tenant(), statusFilter, statusFilter, c.employeeId(), c.employeeId(), c.employeeId(), max);
         return attach(c.tenant(), headers);
     }
 
@@ -173,9 +177,18 @@ class OfficeOrderController {
     @Transactional
     OrderView dispatch(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "OUT_FOR_DELIVERY", null); }
 
+    /** Delivery is the handover: the photo proves it happened, and the collected amount is the cash the office boy actually took. */
     @PostMapping("/provider/orders/{id}/deliver")
     @Transactional
-    OrderView deliver(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) { return staffMove(jwt, auth, id, "DELIVERED", null); }
+    OrderView deliver(@PathVariable UUID id, @RequestBody(required = false) HandoverRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        if (body != null) {
+            var c = s.staff(jwt, auth);
+            db.update("update office.orders set delivery_photo_url=coalesce(?,delivery_photo_url),collected_amount=coalesce(?,collected_amount),"
+                            + "collected_at=case when ?::numeric is null then collected_at else now() end where tenant_id=? and id=?",
+                    body.photoUrl(), body.collectedAmount(), body.collectedAmount(), c.tenant(), id);
+        }
+        return staffMove(jwt, auth, id, "DELIVERED", null);
+    }
 
     @PostMapping("/provider/orders/{id}/cancel")
     @Transactional
@@ -248,7 +261,7 @@ class OfficeOrderController {
     private OrderView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new OrderView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), OfficeSupport.money(rs.getBigDecimal(6)), OfficeSupport.money(rs.getBigDecimal(7)), rs.getString(8),
                 (UUID) rs.getObject(9), rs.getString(10), rs.getString(11), rs.getString(12), rs.getObject(13, OffsetDateTime.class), rs.getObject(14, OffsetDateTime.class),
-                rs.getObject(15, OffsetDateTime.class), rs.getObject(16, OffsetDateTime.class), List.of(), List.of());
+                rs.getObject(15, OffsetDateTime.class), rs.getObject(16, OffsetDateTime.class), rs.getString(17), rs.getBigDecimal(18), rs.getObject(19, OffsetDateTime.class), List.of(), List.of());
     }
 
     OrderView load(UUID tenant, UUID id) {
@@ -262,12 +275,12 @@ class OfficeOrderController {
         String marks = headers.stream().map(h -> "?").collect(Collectors.joining(","));
         Object[] ids = headers.stream().map(OrderView::id).toArray();
         Map<UUID, List<ItemView>> items = new LinkedHashMap<>();
-        db.query("select order_id,product_id,name,unit_price,quantity,line_total from office.order_items where order_id in (" + marks + ") order by name",
-                rs -> { items.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new ItemView((UUID) rs.getObject(2), rs.getString(3), OfficeSupport.money(rs.getBigDecimal(4)), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)))); }, ids);
+        db.query("select order_id,product_id,name,unit_price,quantity,line_total,free from office.order_items where order_id in (" + marks + ") order by name",
+                rs -> { items.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new ItemView((UUID) rs.getObject(2), rs.getString(3), OfficeSupport.money(rs.getBigDecimal(4)), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)), rs.getBoolean(7))); }, ids);
         Map<UUID, List<EventView>> events = new LinkedHashMap<>();
         db.query("select order_id,from_status,to_status,at from office.order_events where order_id in (" + marks + ") order by at",
                 rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
         return headers.stream().map(h -> new OrderView(h.id(), h.employeeId(), h.employeeName(), h.status(), h.paymentMethod(), h.subtotal(), h.total(), h.note(), h.locationId(), h.locationName(),
-                h.locationNote(), h.rejectReason(), h.createdAt(), h.acceptedAt(), h.readyAt(), h.deliveredAt(), items.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
+                h.locationNote(), h.rejectReason(), h.createdAt(), h.acceptedAt(), h.readyAt(), h.deliveredAt(), h.deliveryPhotoUrl(), h.collectedAmount(), h.collectedAt(), items.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
     }
 }

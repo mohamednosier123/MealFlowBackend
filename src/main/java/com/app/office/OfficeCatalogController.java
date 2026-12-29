@@ -42,13 +42,13 @@ class OfficeCatalogController {
     record LocationRequest(UUID parentId, @NotBlank @Size(max = 120) String name, @Size(max = 16) String kind, Boolean active) {}
     record CategoryView(UUID id, String name, int sortOrder) {}
     record CategoryRequest(@NotBlank @Size(max = 120) String name, Integer sortOrder, Boolean active) {}
-    record ProductView(UUID id, UUID categoryId, String categoryName, String name, String description, BigDecimal price, String imageUrl, boolean available, boolean inStock, boolean madeToOrder) {}
+    record ProductView(UUID id, UUID categoryId, String categoryName, String name, String description, BigDecimal price, String imageUrl, boolean available, boolean inStock, boolean madeToOrder, boolean free) {}
     record ManagedProduct(UUID id, UUID categoryId, String categoryName, String name, String description, BigDecimal price, String imageUrl, boolean available, boolean trackStock,
-                          boolean madeToOrder, int stockQty, int minStock, boolean lowStock) {}
+                          boolean madeToOrder, int stockQty, int minStock, boolean lowStock, boolean free) {}
     record ProductRequest(@NotNull UUID categoryId, @NotBlank @Size(max = 160) String name, @Size(max = 500) String description, @NotNull @PositiveOrZero BigDecimal price,
-                          @Size(max = 500) String imageUrl, Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer stockQty, @Min(0) Integer minStock) {}
+                          @Size(max = 500) String imageUrl, Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer stockQty, @Min(0) Integer minStock, Boolean free) {}
     record ProductPatch(UUID categoryId, @Size(max = 160) String name, @Size(max = 500) String description, @PositiveOrZero BigDecimal price, @Size(max = 500) String imageUrl,
-                        Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer minStock) {}
+                        Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer minStock, Boolean free) {}
     record StockRequest(@NotNull @Min(-100000) @Max(100000) Integer delta, @NotBlank String reason) {}
     record ProviderRequest(boolean active, List<UUID> locationIds) {}
     record ProviderView(UUID employeeId, String fullName, boolean active, List<UUID> locationIds) {}
@@ -148,10 +148,10 @@ class OfficeCatalogController {
         var c = s.caller(jwt, auth);
         s.requireEnabled(c.tenant());
         String like = q == null || q.isBlank() ? null : "%" + q.trim().toLowerCase() + "%";
-        return db.query("select p.id,p.category_id,c.name,p.name,p.description,p.price,p.image_url,p.available,(not p.track_stock or p.made_to_order or p.stock_qty > 0),p.made_to_order "
+        return db.query("select p.id,p.category_id,c.name,p.name,p.description,p.price,p.image_url,p.available,(not p.track_stock or p.made_to_order or p.stock_qty > 0),p.made_to_order,p.free "
                         + "from office.products p join office.categories c on c.id=p.category_id where p.tenant_id=? and c.active and (?::uuid is null or p.category_id=?) and (?::text is null or lower(p.name) like ?) order by c.sort_order,c.name,p.name",
                 (rs, n) -> new ProductView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), OfficeSupport.money(rs.getBigDecimal(6)), rs.getString(7),
-                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), c.tenant(), categoryId, categoryId, like, like);
+                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10), rs.getBoolean(11)), c.tenant(), categoryId, categoryId, like, like);
     }
 
     @GetMapping("/products/{id}")
@@ -166,10 +166,10 @@ class OfficeCatalogController {
     @GetMapping("/manage/inventory")
     List<ManagedProduct> inventory(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
-        return db.query("select p.id,p.category_id,c.name,p.name,p.description,p.price,p.image_url,p.available,p.track_stock,p.made_to_order,p.stock_qty,p.min_stock "
+        return db.query("select p.id,p.category_id,c.name,p.name,p.description,p.price,p.image_url,p.available,p.track_stock,p.made_to_order,p.stock_qty,p.min_stock,p.free "
                         + "from office.products p join office.categories c on c.id=p.category_id where p.tenant_id=? order by c.sort_order,c.name,p.name",
                 (rs, n) -> new ManagedProduct((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), OfficeSupport.money(rs.getBigDecimal(6)), rs.getString(7),
-                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10), rs.getInt(11), rs.getInt(12), rs.getBoolean(9) && !rs.getBoolean(10) && rs.getInt(11) <= rs.getInt(12)), c.tenant());
+                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10), rs.getInt(11), rs.getInt(12), rs.getBoolean(9) && !rs.getBoolean(10) && rs.getInt(11) <= rs.getInt(12), rs.getBoolean(13)), c.tenant());
     }
 
     @PostMapping("/manage/products")
@@ -183,9 +183,9 @@ class OfficeCatalogController {
         UUID id = UUID.randomUUID();
         int stock = r.stockQty() == null ? 0 : r.stockQty();
         try {
-            db.update("insert into office.products(id,tenant_id,category_id,name,description,price,image_url,available,track_stock,made_to_order,stock_qty,min_stock) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.update("insert into office.products(id,tenant_id,category_id,name,description,price,image_url,available,track_stock,made_to_order,stock_qty,min_stock,free) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     id, c.tenant(), r.categoryId(), r.name().trim(), r.description(), r.price(), r.imageUrl(), r.available() == null || r.available(),
-                    r.trackStock() == null || r.trackStock(), r.madeToOrder() != null && r.madeToOrder(), stock, r.minStock() == null ? 0 : r.minStock());
+                    r.trackStock() == null || r.trackStock(), r.madeToOrder() != null && r.madeToOrder(), stock, r.minStock() == null ? 0 : r.minStock(), r.free() != null && r.free());
         } catch (org.springframework.dao.DuplicateKeyException e) {
             throw new ConflictException("PRODUCT_EXISTS: " + r.name());
         }
@@ -202,8 +202,8 @@ class OfficeCatalogController {
         BigDecimal oldPrice = db.query("select price from office.products where tenant_id=? and id=? for update", (rs, n) -> rs.getBigDecimal(1), c.tenant(), id).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Product not found"));
         db.update("update office.products set category_id=coalesce(?,category_id),name=coalesce(?,name),description=coalesce(?,description),price=coalesce(?,price),image_url=coalesce(?,image_url),"
-                        + "available=coalesce(?,available),track_stock=coalesce(?,track_stock),made_to_order=coalesce(?,made_to_order),min_stock=coalesce(?,min_stock),updated_at=now() where tenant_id=? and id=?",
-                r.categoryId(), r.name() == null ? null : r.name().trim(), r.description(), r.price(), r.imageUrl(), r.available(), r.trackStock(), r.madeToOrder(), r.minStock(), c.tenant(), id);
+                        + "available=coalesce(?,available),track_stock=coalesce(?,track_stock),made_to_order=coalesce(?,made_to_order),min_stock=coalesce(?,min_stock),free=coalesce(?,free),updated_at=now() where tenant_id=? and id=?",
+                r.categoryId(), r.name() == null ? null : r.name().trim(), r.description(), r.price(), r.imageUrl(), r.available(), r.trackStock(), r.madeToOrder(), r.minStock(), r.free(), c.tenant(), id);
         if (r.price() != null && r.price().compareTo(oldPrice) != 0) {
             s.audit(c, "OFFICE_PRICE_CHANGED", "OFFICE_PRODUCT", id, "{\"from\":\"" + oldPrice.toPlainString() + "\",\"to\":\"" + r.price().toPlainString() + "\"}");
         }
@@ -229,10 +229,10 @@ class OfficeCatalogController {
     }
 
     private ManagedProduct managed(UUID tenant, UUID id) {
-        return db.query("select p.id,p.category_id,c.name,p.name,p.description,p.price,p.image_url,p.available,p.track_stock,p.made_to_order,p.stock_qty,p.min_stock "
+        return db.query("select p.id,p.category_id,c.name,p.name,p.description,p.price,p.image_url,p.available,p.track_stock,p.made_to_order,p.stock_qty,p.min_stock,p.free "
                         + "from office.products p join office.categories c on c.id=p.category_id where p.tenant_id=? and p.id=?",
                 (rs, n) -> new ManagedProduct((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), OfficeSupport.money(rs.getBigDecimal(6)), rs.getString(7),
-                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10), rs.getInt(11), rs.getInt(12), rs.getBoolean(9) && !rs.getBoolean(10) && rs.getInt(11) <= rs.getInt(12)), tenant, id)
+                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10), rs.getInt(11), rs.getInt(12), rs.getBoolean(9) && !rs.getBoolean(10) && rs.getInt(11) <= rs.getInt(12), rs.getBoolean(13)), tenant, id)
                 .stream().findFirst().orElseThrow(() -> new NotFoundException("Product not found"));
     }
 
