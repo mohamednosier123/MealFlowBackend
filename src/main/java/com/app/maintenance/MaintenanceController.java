@@ -22,58 +22,82 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 /**
- * Maintenance for the company: a procurement flow, not a help desk. An administrator raises the request, a tradesman
- * quotes, the administrator approves, the visit happens, an office boy confirms it with a photo, and the vendor is paid.
- * Nothing here is visible to employees.
+ * Maintenance as the client agreed it: the service coordinator raises the request with a photo and an urgency, an
+ * administrator approves the request, the coordinator picks a registered vendor and a visit date, that vendor quotes,
+ * the administrator approves the price, the vendor finishes with an after photo, the administrator confirms, finance
+ * pays. A vendor may decline; the coordinator then reassigns and the original visit date is kept.
+ *
+ * <p>An employee sees only the requests he raised. A vendor sees only what was assigned to him. The coordinator and the
+ * administrators see the queue. Finance sees it too, because it records the payment.
  */
 @RestController
 @RequestMapping("/api/v1/maintenance")
-// any employee may raise a request and follow their own; the steps after the request stay with the admin and the office boy
-@PreAuthorize("hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER')")
+@PreAuthorize("hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER','SERVICE_COORDINATOR','VENDOR_MANAGER')")
 class MaintenanceController {
 
     record CreateRequest(@NotBlank @Size(max = 160) String title, @Size(max = 800) String description, @Size(max = 500) String photoUrl,
-                         UUID locationId, @Size(max = 300) String locationNote) {}
-    record VendorRequest(@NotBlank @Size(max = 160) String vendorName) {}
+                         UUID locationId, @Size(max = 300) String locationNote, @Size(max = 16) String urgency) {}
+    record AssignRequest(@NotNull UUID vendorId, @NotNull OffsetDateTime visitAt) {}
     record QuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note) {}
-    record ScheduleRequest(@NotNull OffsetDateTime at) {}
     record CompleteRequest(@Size(max = 500) String photoUrl) {}
     record ReasonRequest(@Size(max = 300) String reason) {}
     record EventView(String from, String to, OffsetDateTime at, String note) {}
     record RequestView(UUID id, String title, String description, String photoUrl, UUID locationId, String locationName, String locationNote,
-                       String vendorName, String status, BigDecimal quoteAmount, String quoteNote, OffsetDateTime scheduledAt,
-                       OffsetDateTime completedAt, String completionPhotoUrl, OffsetDateTime paidAt, String rejectReason,
-                       OffsetDateTime createdAt, List<EventView> events) {}
+                       UUID vendorId, String vendorName, String status, String urgency, BigDecimal quoteAmount, String quoteNote,
+                       OffsetDateTime scheduledAt, OffsetDateTime completedAt, String completionPhotoUrl, OffsetDateTime paidAt,
+                       String rejectReason, OffsetDateTime createdAt, boolean mine, List<EventView> events) {}
 
-    private static final String SELECT = "select m.id,m.title,m.description,m.photo_url,m.location_id,l.name,m.location_note,m.vendor_name,m.status,m.quote_amount,m.quote_note,"
-            + "m.scheduled_at,m.completed_at,m.completion_photo_url,m.paid_at,m.reject_reason,m.created_at "
-            + "from maintenance.requests m left join office.locations l on l.id=m.location_id ";
-
-    /** Who may move a request from one state to another. The office boy only confirms the work, never the money. */
-    private static final Map<String, Map<String, List<String>>> FLOW = Map.of(
-            "REQUESTED", Map.of("QUOTED", List.of("ADMIN"), "REJECTED", List.of("ADMIN"), "CANCELLED", List.of("ADMIN")),
-            "QUOTED", Map.of("APPROVED", List.of("ADMIN"), "QUOTED", List.of("ADMIN"), "REJECTED", List.of("ADMIN"), "CANCELLED", List.of("ADMIN")),
-            "APPROVED", Map.of("SCHEDULED", List.of("ADMIN"), "CANCELLED", List.of("ADMIN")),
-            "SCHEDULED", Map.of("DONE", List.of("ADMIN", "PROVIDER"), "CANCELLED", List.of("ADMIN")),
-            "DONE", Map.of("CONFIRMED", List.of("ADMIN")),
-            "CONFIRMED", Map.of("PAID", List.of("ADMIN")));
+    private static final String SELECT = "select m.id,m.title,m.description,m.photo_url,m.location_id,l.name,m.location_note,m.vendor_id,"
+            + "coalesce(v.name_ar, v.name, m.vendor_name),m.status,m.urgency,m.quote_amount,m.quote_note,m.scheduled_at,m.completed_at,"
+            + "m.completion_photo_url,m.paid_at,m.reject_reason,m.created_at,m.created_by "
+            + "from maintenance.requests m left join office.locations l on l.id=m.location_id "
+            + "left join vendor.vendors v on v.id=m.vendor_id ";
 
     private final JdbcTemplate db;
     private final AuditService audit;
 
     MaintenanceController(JdbcTemplate db, AuditService audit) { this.db = db; this.audit = audit; }
 
+    // ---- who may do what
+
+    private String role() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null) return "EMPLOYEE";
+        List<String> roles = auth.getAuthorities().stream().map(a -> a.getAuthority().replace("ROLE_", "")).toList();
+        if (roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN")) return "ADMIN";
+        if (roles.contains("FINANCE_ADMIN")) return "FINANCE";
+        if (roles.contains("SERVICE_COORDINATOR")) return "COORDINATOR";
+        if (roles.contains("VENDOR_MANAGER")) return "VENDOR";
+        if (roles.contains("OFFICE_PROVIDER")) return "PROVIDER";
+        return "EMPLOYEE";
+    }
+
+    private boolean adminLike() { String r = role(); return r.equals("ADMIN") || r.equals("COORDINATOR") || r.equals("FINANCE"); }
+
+    /** The vendors this signed-in user manages. Empty for everybody who is not a vendor. */
+    private List<UUID> myVendors() {
+        UUID me = actor();
+        if (me == null) return List.of();
+        return db.queryForList("select vendor_id from vendor.vendor_managers where tenant_id=? and employee_id=?",
+                UUID.class, TenantContext.require(), me);
+    }
+
+    // ---- requests
+
     @PostMapping("/requests") @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     @Transactional
-    RequestView create(@Valid @RequestBody CreateRequest r, Authentication auth) {
+    RequestView create(@Valid @RequestBody CreateRequest r) {
         UUID tenant = TenantContext.require();
         if (r.locationId() != null) {
             Integer n = db.queryForObject("select count(*) from office.locations where tenant_id=? and id=?", Integer.class, tenant, r.locationId());
             if (n == null || n == 0) throw new NotFoundException("Location not found");
         }
+        String urgency = r.urgency() == null || r.urgency().isBlank() ? "NORMAL" : r.urgency().toUpperCase();
+        if (!List.of("LOW", "NORMAL", "URGENT").contains(urgency)) urgency = "NORMAL";
         UUID id = UUID.randomUUID();
-        db.update("insert into maintenance.requests(id,tenant_id,title,description,photo_url,location_id,location_note,status,created_by) values (?,?,?,?,?,?,?,'REQUESTED',?)",
-                id, tenant, r.title().trim(), r.description(), r.photoUrl(), r.locationId(), r.locationNote(), actor());
+        db.update("insert into maintenance.requests(id,tenant_id,title,description,photo_url,location_id,location_note,status,urgency,created_by) "
+                        + "values (?,?,?,?,?,?,?,'REQUESTED',?,?)",
+                id, tenant, r.title().trim(), r.description(), r.photoUrl(), r.locationId(), r.locationNote(), urgency, actor());
         event(tenant, id, null, "REQUESTED", "Raised");
         audit.record(actor(), "MAINTENANCE_REQUESTED", "MAINTENANCE", id.toString(), "{}");
         return load(id);
@@ -83,102 +107,163 @@ class MaintenanceController {
     List<RequestView> list(@RequestParam(required = false) String status) {
         UUID tenant = TenantContext.require();
         String f = status == null || status.isBlank() ? null : status.toUpperCase();
-        return db.query(SELECT + "where m.tenant_id=? and (?::text is null or m.status=?) order by m.created_at desc limit 200",
-                (rs, n) -> header(rs), tenant, f, f).stream().map(h -> attach(h, events(h.id()))).toList();
+        UUID me = actor();
+        if (role().equals("VENDOR")) {
+            List<UUID> vendors = myVendors();
+            if (vendors.isEmpty()) return List.of();
+            return db.query(SELECT + "where m.tenant_id=? and m.vendor_id = any(?) and (?::text is null or m.status=?) order by m.created_at desc limit 200",
+                            (rs, n) -> header(rs, me), tenant, vendors.toArray(new UUID[0]), f, f)
+                    .stream().map(h -> attach(h, events(h.id()))).toList();
+        }
+        if (adminLike()) {
+            return db.query(SELECT + "where m.tenant_id=? and (?::text is null or m.status=?) order by m.created_at desc limit 200",
+                            (rs, n) -> header(rs, me), tenant, f, f)
+                    .stream().map(h -> attach(h, events(h.id()))).toList();
+        }
+        // an employee sees the requests he raised, and the office boy sees those waiting for a confirmation
+        return db.query(SELECT + "where m.tenant_id=? and (m.created_by=? or (m.status in ('DONE') and ? = 'PROVIDER')) "
+                                + "and (?::text is null or m.status=?) order by m.created_at desc limit 200",
+                        (rs, n) -> header(rs, me), tenant, me, role(), f, f)
+                .stream().map(h -> attach(h, events(h.id()))).toList();
     }
 
     @GetMapping("/requests/{id}")
-    RequestView one(@PathVariable UUID id) { return load(id); }
+    RequestView one(@PathVariable UUID id) {
+        RequestView v = load(id);
+        if (adminLike() || v.mine()) return v;
+        if (role().equals("VENDOR") && v.vendorId() != null && myVendors().contains(v.vendorId())) return v;
+        if (role().equals("PROVIDER") && v.status().equals("DONE")) return v;
+        throw new NotFoundException("Maintenance request not found");
+    }
 
-    @PostMapping("/requests/{id}/vendor")
+    /** 1. The administrator accepts the request. */
+    @PostMapping("/requests/{id}/approve")
     @Transactional
-    RequestView vendor(@PathVariable UUID id, @Valid @RequestBody VendorRequest r) {
+    RequestView approve(@PathVariable UUID id) {
+        RequestView v = transition(id, "REQUESTED", "APPROVED", "Approved", "ADMIN");
+        db.update("update maintenance.requests set approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
+        return load(v.id());
+    }
+
+    /** 2. The coordinator assigns a registered vendor and the visit date. Allowed again after a vendor declined. */
+    @PostMapping("/requests/{id}/assign")
+    @Transactional
+    RequestView assign(@PathVariable UUID id, @Valid @RequestBody AssignRequest r) {
+        UUID tenant = TenantContext.require();
+        Integer exists = db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?", Integer.class, tenant, r.vendorId());
+        if (exists == null || exists == 0) throw new NotFoundException("Vendor not found");
         var m = lock(id);
-        move(m, "REQUESTED", m.status(), "REQUESTED", "ADMIN");
-        db.update("update maintenance.requests set vendor_name=?,updated_at=now() where tenant_id=? and id=?", r.vendorName().trim(), TenantContext.require(), id);
+        String from = m.status();
+        if (!from.equals("APPROVED") && !from.equals("DECLINED")) throw new ConflictException("INVALID_TRANSITION: " + from + " -> ASSIGNED");
+        if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator assigns a vendor");
+        db.update("update maintenance.requests set vendor_id=?,vendor_name=null,status='ASSIGNED',scheduled_at=?,assigned_at=now(),declined_at=null,"
+                        + "quote_amount=null,quote_note=null,updated_at=now() where tenant_id=? and id=?",
+                r.vendorId(), r.visitAt(), tenant, id);
+        event(tenant, id, from, "ASSIGNED", from.equals("DECLINED") ? "Reassigned to another vendor, same visit date" : "Vendor and visit date set");
+        audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{}");
         return load(id);
     }
 
+    /** 3. The vendor says no. The visit date stays so the coordinator can hand it to somebody else. */
+    @PostMapping("/requests/{id}/decline")
+    @Transactional
+    RequestView decline(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
+        var m = lock(id);
+        if (!m.status().equals("ASSIGNED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DECLINED");
+        assertMyVendor(id);
+        db.update("update maintenance.requests set status='DECLINED',declined_at=now(),reject_reason=?,updated_at=now() where tenant_id=? and id=?",
+                r == null ? null : r.reason(), TenantContext.require(), id);
+        event(TenantContext.require(), id, "ASSIGNED", "DECLINED", r == null ? "Vendor declined" : r.reason());
+        return load(id);
+    }
+
+    /** 4. The vendor sends the price. The administrator never types it. */
     @PostMapping("/requests/{id}/quote")
     @Transactional
     RequestView quote(@PathVariable UUID id, @Valid @RequestBody QuoteRequest r) {
         var m = lock(id);
-        String from = m.status();
-        if (!from.equals("REQUESTED") && !from.equals("QUOTED")) throw new ConflictException("INVALID_TRANSITION: " + from + " -> QUOTED");
+        if (!m.status().equals("ASSIGNED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
+        assertMyVendor(id);
         db.update("update maintenance.requests set quote_amount=?,quote_note=?,status='QUOTED',updated_at=now() where tenant_id=? and id=?",
                 r.amount(), r.note(), TenantContext.require(), id);
-        event(TenantContext.require(), id, from, "QUOTED", "Price proposed");
+        event(TenantContext.require(), id, "ASSIGNED", "QUOTED", "Price proposed");
         audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\"}");
         return load(id);
     }
 
-    @PostMapping("/requests/{id}/approve")
+    /** 5. The administrator accepts the price. */
+    @PostMapping("/requests/{id}/approve-price")
     @Transactional
-    RequestView approve(@PathVariable UUID id) { return transition(id, "APPROVED", "Approved", "ADMIN"); }
+    RequestView approvePrice(@PathVariable UUID id) {
+        RequestView v = transition(id, "QUOTED", "PRICE_APPROVED", "Price approved", "ADMIN");
+        db.update("update maintenance.requests set price_approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
+        return load(v.id());
+    }
 
-    @PostMapping("/requests/{id}/schedule")
+    /** 6. The vendor finishes the work and uploads the after photo. */
+    @PostMapping("/requests/{id}/complete")
     @Transactional
-    RequestView schedule(@PathVariable UUID id, @Valid @RequestBody ScheduleRequest r) {
-        RequestView v = transition(id, "SCHEDULED", "Visit booked", "ADMIN");
-        db.update("update maintenance.requests set scheduled_at=? where tenant_id=? and id=?", r.at(), TenantContext.require(), id);
+    RequestView complete(@PathVariable UUID id, @RequestBody(required = false) CompleteRequest r) {
+        var m = lock(id);
+        if (!m.status().equals("PRICE_APPROVED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DONE");
+        assertMyVendor(id);
+        db.update("update maintenance.requests set status='DONE',completed_at=now(),completion_photo_url=coalesce(?,completion_photo_url),updated_at=now() "
+                + "where tenant_id=? and id=?", r == null ? null : r.photoUrl(), TenantContext.require(), id);
+        event(TenantContext.require(), id, "PRICE_APPROVED", "DONE", "Work finished");
         return load(id);
     }
 
-    /** The office boy or the administrator says the work was done, with a photo that it was. */
-    @PostMapping("/requests/{id}/done")
-    @Transactional
-    RequestView done(@PathVariable UUID id, @RequestBody(required = false) CompleteRequest r) {
-        RequestView v = transition(id, "DONE", "Work done", null);
-        db.update("update maintenance.requests set completed_at=now(),completion_photo_url=coalesce(?,completion_photo_url) where tenant_id=? and id=?",
-                r == null ? null : r.photoUrl(), TenantContext.require(), id);
-        return load(id);
-    }
-
+    /** 7. The administrator confirms the work. */
     @PostMapping("/requests/{id}/confirm")
     @Transactional
-    RequestView confirm(@PathVariable UUID id) { return transition(id, "CONFIRMED", "Accepted by the company", "ADMIN"); }
+    RequestView confirm(@PathVariable UUID id) { return transition(id, "DONE", "CONFIRMED", "Accepted by the company", "ADMIN"); }
 
+    /** 8. Finance records the payment. */
     @PostMapping("/requests/{id}/paid")
     @Transactional
     RequestView paid(@PathVariable UUID id) {
-        RequestView v = transition(id, "PAID", "Vendor paid", "ADMIN");
+        RequestView v = transition(id, "CONFIRMED", "PAID", "Vendor paid", "FINANCE");
         db.update("update maintenance.requests set paid_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
-        return load(id);
+        return load(v.id());
     }
 
     @PostMapping("/requests/{id}/reject")
     @Transactional
     RequestView reject(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
-        RequestView v = transition(id, "REJECTED", r == null ? null : r.reason(), "ADMIN");
+        RequestView v = transition(id, null, "REJECTED", r == null ? null : r.reason(), "ADMIN");
         db.update("update maintenance.requests set reject_reason=? where tenant_id=? and id=?", r == null ? null : r.reason(), TenantContext.require(), id);
-        return load(id);
+        return load(v.id());
     }
 
     @PostMapping("/requests/{id}/cancel")
     @Transactional
     RequestView cancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
-        return transition(id, "CANCELLED", r == null ? null : r.reason(), "ADMIN");
+        return transition(id, null, "CANCELLED", r == null ? null : r.reason(), "ADMIN");
     }
 
     // ---- internals
 
-    private RequestView transition(UUID id, String to, String note, String onlyRole) {
+    /** A vendor may only act on a request assigned to a vendor he manages. */
+    private void assertMyVendor(UUID id) {
+        List<UUID> mine = myVendors();
+        UUID vendor = db.queryForObject("select vendor_id from maintenance.requests where tenant_id=? and id=?",
+                UUID.class, TenantContext.require(), id);
+        if (vendor == null || !mine.contains(vendor)) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
+    }
+
+    private RequestView transition(UUID id, String expectedFrom, String to, String note, String onlyRole) {
         var m = lock(id);
         String from = m.status();
-        List<String> allowed = FLOW.getOrDefault(from, Map.of()).getOrDefault(to, List.of());
-        String role = onlyRole != null ? onlyRole : currentRole();
-        if (!allowed.contains(role)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
+        if (expectedFrom != null && !expectedFrom.equals(from)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
+        String r = role();
+        boolean allowed = onlyRole == null
+                || onlyRole.equals("ADMIN") && r.equals("ADMIN")
+                || onlyRole.equals("FINANCE") && (r.equals("FINANCE") || r.equals("ADMIN"));
+        if (!allowed) throw new ConflictException("NOT_ALLOWED: " + r + " cannot move " + from + " -> " + to);
         db.update("update maintenance.requests set status=?,updated_at=now() where tenant_id=? and id=?", to, TenantContext.require(), id);
         event(TenantContext.require(), id, from, to, note);
         audit.record(actor(), "MAINTENANCE_" + to, "MAINTENANCE", id.toString(), "{\"from\":\"" + from + "\"}");
         return load(id);
-    }
-
-    private String currentRole() {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null) return "ADMIN";
-        boolean admin = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN") || a.getAuthority().equals("ROLE_SUPER_ADMIN"));
-        return admin ? "ADMIN" : "PROVIDER";
     }
 
     private record Locked(UUID id, String status) {}
@@ -187,11 +272,6 @@ class MaintenanceController {
         return db.query("select id,status from maintenance.requests where tenant_id=? and id=? for update",
                 (rs, n) -> new Locked((UUID) rs.getObject(1), rs.getString(2)), TenantContext.require(), id).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Maintenance request not found"));
-    }
-
-    /** A no-op guard used by the vendor step, which only records a name and does not change the state. */
-    private void move(Locked m, String expected, String actual, String from, String role) {
-        if (!actual.equals(expected)) throw new ConflictException("INVALID_STATE: " + actual);
     }
 
     private void event(UUID tenant, UUID requestId, String from, String to, String note) {
@@ -205,7 +285,7 @@ class MaintenanceController {
         try {
             return UUID.fromString(auth.getName());
         } catch (IllegalArgumentException e) {
-            return null;      // a service or anonymous principal has no user id; the audit row simply has none
+            return null;
         }
     }
 
@@ -214,20 +294,24 @@ class MaintenanceController {
                 new EventView(rs.getString(1), rs.getString(2), rs.getObject(3, OffsetDateTime.class), rs.getString(4)), id);
     }
 
-    private RequestView header(java.sql.ResultSet rs) throws java.sql.SQLException {
-        return new RequestView((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class), rs.getString(6),
-                rs.getString(7), rs.getString(8), rs.getString(9), rs.getBigDecimal(10), rs.getString(11), rs.getObject(12, OffsetDateTime.class),
-                rs.getObject(13, OffsetDateTime.class), rs.getString(14), rs.getObject(15, OffsetDateTime.class), rs.getString(16),
-                rs.getObject(17, OffsetDateTime.class), List.of());
+    private RequestView header(java.sql.ResultSet rs, UUID me) throws java.sql.SQLException {
+        UUID createdBy = rs.getObject(20, UUID.class);
+        return new RequestView((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class),
+                rs.getString(6), rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10), rs.getString(11),
+                rs.getBigDecimal(12), rs.getString(13), rs.getObject(14, OffsetDateTime.class), rs.getObject(15, OffsetDateTime.class),
+                rs.getString(16), rs.getObject(17, OffsetDateTime.class), rs.getString(18), rs.getObject(19, OffsetDateTime.class),
+                me != null && me.equals(createdBy), List.of());
     }
 
     private RequestView attach(RequestView v, List<EventView> events) {
-        return new RequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(), v.vendorName(),
-                v.status(), v.quoteAmount(), v.quoteNote(), v.scheduledAt(), v.completedAt(), v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), events);
+        return new RequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(),
+                v.vendorId(), v.vendorName(), v.status(), v.urgency(), v.quoteAmount(), v.quoteNote(), v.scheduledAt(), v.completedAt(),
+                v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), events);
     }
 
     private RequestView load(UUID id) {
-        return db.query(SELECT + "where m.tenant_id=? and m.id=?", (rs, n) -> header(rs), TenantContext.require(), id).stream().findFirst()
+        UUID me = actor();
+        return db.query(SELECT + "where m.tenant_id=? and m.id=?", (rs, n) -> header(rs, me), TenantContext.require(), id).stream().findFirst()
                 .map(h -> attach(h, events(id)))
                 .orElseThrow(() -> new NotFoundException("Maintenance request not found"));
     }
