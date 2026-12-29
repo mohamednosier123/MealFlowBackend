@@ -35,6 +35,7 @@ class VendorEntity {
     @Column(name = "delivery_fee", nullable = false) BigDecimal deliveryFee;
     @Column(nullable = false) boolean active;
     String phone;
+    @Column(name = "prep_minutes") Integer prepMinutes;
 
     protected VendorEntity() {}
 
@@ -42,10 +43,10 @@ class VendorEntity {
         VendorEntity e = new VendorEntity();
         e.id = v.id(); e.tenantId = tenantId; e.name = v.name(); e.nameAr = v.nameAr(); e.nameEn = v.nameEn();
         e.type = v.type(); e.description = v.description(); e.descriptionAr = v.descriptionAr(); e.descriptionEn = v.descriptionEn();
-        e.deliveryFee = v.deliveryFee().amount(); e.active = v.active(); e.phone = v.phone();
+        e.deliveryFee = v.deliveryFee().amount(); e.active = v.active(); e.phone = v.phone(); e.prepMinutes = v.prepMinutes();
         return e;
     }
-    Vendor toDomain() { return new Vendor(id, name, nameAr, nameEn, type, description, descriptionAr, descriptionEn, Money.of(deliveryFee, Money.EGP), active, phone); }
+    Vendor toDomain() { return new Vendor(id, name, nameAr, nameEn, type, description, descriptionAr, descriptionEn, Money.of(deliveryFee, Money.EGP), active, phone, prepMinutes); }
 }
 
 @Entity

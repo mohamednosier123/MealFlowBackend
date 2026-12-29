@@ -11,13 +11,13 @@ import java.util.UUID;
  * A catalog vendor. "name" is the combined display name kept for anything that reads a single string; nameAr and nameEn are
  * the two names the app picks between, so an Arabic screen shows the Arabic name and a Latin brand name stays Latin.
  */
-public record Vendor(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, String descriptionAr, String descriptionEn, Money deliveryFee, boolean active, String phone) {
+public record Vendor(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, String descriptionAr, String descriptionEn, Money deliveryFee, boolean active, String phone, Integer prepMinutes) {
     public Vendor(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active) {
-        this(id, name, null, null, type, description, null, null, deliveryFee, active, null);
+        this(id, name, null, null, type, description, null, null, deliveryFee, active, null, null);
     }
 
-    public Vendor(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active, String phone) {
-        this(id, name, null, null, type, description, null, null, deliveryFee, active, phone);
+    public Vendor(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active, String phone, Integer prepMinutes) {
+        this(id, name, null, null, type, description, null, null, deliveryFee, active, phone, prepMinutes);
     }
 
     public Vendor {

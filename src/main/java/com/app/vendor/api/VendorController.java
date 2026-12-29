@@ -35,7 +35,7 @@ class VendorController {
 
     private static final String MANAGERS = "hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')";
 
-    record VendorResponse(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, String descriptionAr, String descriptionEn, MoneyDto deliveryFee, boolean active, String phone) {}
+    record VendorResponse(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, String descriptionAr, String descriptionEn, MoneyDto deliveryFee, boolean active, String phone, Integer prepMinutes) {}
     record ItemResponse(UUID id, UUID categoryId, String name, String nameAr, String nameEn, String description, MoneyDto price, boolean available, String imageUrl) {}
     record CategoryResponse(UUID id, String name, String nameAr, String nameEn, List<ItemResponse> items) {}
     record MenuResponse(VendorResponse vendor, List<CategoryResponse> categories) {}
@@ -141,7 +141,7 @@ class VendorController {
     }
 
     private static VendorResponse vendor(VendorView v) {
-        return new VendorResponse(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.descriptionAr(), v.descriptionEn(), MoneyDto.of(v.deliveryFee()), v.active(), v.phone());
+        return new VendorResponse(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.descriptionAr(), v.descriptionEn(), MoneyDto.of(v.deliveryFee()), v.active(), v.phone(), v.prepMinutes());
     }
 
     private static ItemResponse item(MenuItemView i) {
