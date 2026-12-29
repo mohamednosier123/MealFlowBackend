@@ -55,3 +55,32 @@ Nothing new to configure. Office Services are **off** for a company until an adm
 ## Known limits
 Product and request pictures are links (`http/https`), there is no file upload yet. No external payment provider (out of scope): collections are recorded by staff.
 Settlement periods are computed from the ledger on demand, not closed and snapshotted. Android has no screen for the company settlement overview or the reports yet (the API has them).
+
+## Coffee and water subscriptions (migration `V1770`)
+
+A company buys its pantry coffee and water on a monthly contract instead of an employee buying them. The administrator agrees the
+supplier, the product, the monthly quantity, the price and the delivery day; the scheduler raises the month's order; the office boy
+confirms what actually arrived; the invoice lands on the company account. **Nothing here is ordered by an employee.**
+
+- Contract: `POST/PATCH/GET admin/subscriptions` — product, supplier name, monthly quantity, agreed unit price, delivery day (1-28, so
+  February always has one), delivery location, optional named office boy, `ACTIVE|PAUSED|ENDED`. The agreed price is the contract's own,
+  not the catalogue price.
+- The order: `OfficeSubscriptionScheduler` raises one delivery per contract per month on the delivery day (`app.subscriptions.poll-ms`,
+  default 5 minutes). A day the application was down is caught up later in the same month; a month is never raised twice
+  (`unique (tenant_id, subscription_id, period_month)`). `POST admin/subscriptions/{id}/raise?month=YYYY-MM` raises it by hand.
+- Confirmation: `GET provider/subscriptions/deliveries?status=OPEN`, `POST provider/subscriptions/deliveries/{id}/confirm`
+  (`deliveredQuantity`, optional photo, note) or `/skip`. Only the named office boy, or one serving the delivery location, may confirm;
+  administrators may too. A quantity far above the contract is refused (`QUANTITY_NOT_BELIEVABLE`).
+- What moves: the confirmed quantity goes into pantry stock as a `RESTOCK` on `office.products` (`ref_type = SUBSCRIPTION`), so the
+  inventory movements and the low-stock alert work as they do for any other stock. The employees' own orders take it out again.
+- Money: the confirmed quantity at the agreed price becomes an invoice (`office.subscription_invoices`) and an append-only entry on the
+  company account (`office.company_account_entries`); the employee tabs are never touched. `POST admin/subscriptions/invoices/{id}/pay`
+  records what the company paid (TRANSFER, CASH, CHEQUE), `GET admin/company-account` shows the balance. The platform's cut is recorded
+  on the company side only, at `office.settings.platform_rate_company`.
+- The pantry report (`GET admin/reports`) now carries a `subscriptions` section: contracts, deliveries due/delivered/open, invoiced, paid,
+  what the company still owes, and a line per product and supplier with contracted vs delivered quantity.
+- Codes: `OFFICE_SERVICES_DISABLED`, `INVALID_TRANSITION`, `QUANTITY_NOT_BELIEVABLE`, `PROVIDER_INVALID`, `PAYMENT_METHOD_NOT_ALLOWED`,
+  `NOTHING_TO_RAISE`.
+- Open: a short delivery is invoiced short but does not automatically re-order the difference; there is no vendor payout from the platform
+  (the company settles the supplier's invoice outside it); the Android screens cover the administrator's contracts, the office boy's
+  confirmation and the company account.
