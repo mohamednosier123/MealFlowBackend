@@ -78,8 +78,12 @@ class MaintenanceController {
     private List<UUID> myVendors() {
         UUID me = actor();
         if (me == null) return List.of();
-        return db.queryForList("select vendor_id from vendor.vendor_managers where tenant_id=? and employee_id=?",
+        // the token names the user, but the vendor list is keyed by employee: resolve one to the other first
+        List<UUID> employees = db.queryForList("select id from company.employees where tenant_id=? and user_id=?",
                 UUID.class, TenantContext.require(), me);
+        if (employees.isEmpty()) return List.of();
+        return db.queryForList("select vendor_id from vendor.vendor_managers where tenant_id=? and employee_id=?",
+                UUID.class, TenantContext.require(), employees.get(0));
     }
 
     // ---- requests
