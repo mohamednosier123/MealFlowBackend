@@ -60,8 +60,13 @@ class DevDataSeeder implements ApplicationRunner {
         ensureEmployee(tenant, "Demo Buffet Operator", "buffet@demo.local", Set.of(Role.BUFFET_OPERATOR));
         ensureEmployee(tenant, "Demo Finance", "finance@demo.local", Set.of(Role.FINANCE_ADMIN));
         ensureEmployee(tenant, "Demo Office Boy", "office@demo.local", Set.of(Role.OFFICE_PROVIDER));
+        // the service coordinator: raises maintenance requests and assigns the vendor, with no reports and no budget
+        ensureEmployee(tenant, "Demo Service Coordinator", "coordinator@demo.local", Set.of(Role.SERVICE_COORDINATOR));
 
         seedDepartments(tenant);
+        db.update("insert into office.service_coordinators(tenant_id, employee_id, service) "
+                + "select ?, e.id, s.service from company.employees e cross join (values ('MAINTENANCE'),('GIFTS'),('CLEANING'),('PANTRY')) as s(service) "
+                + "where e.tenant_id=? and e.email='coordinator@demo.local' on conflict do nothing", tenant, tenant);
 
         // Other modules add their own demo data when it is missing (each listener checks first).
         events.publishEvent(new DemoTenantSeeded(tenant));

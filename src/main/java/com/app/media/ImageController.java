@@ -30,7 +30,7 @@ class ImageController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','EMPLOYEE','SERVICE_COORDINATOR','OFFICE_PROVIDER','FINANCE_ADMIN')")
     Uploaded upload(@RequestHeader("Content-Type") String contentType, @RequestBody byte[] body) {
         String type = contentType == null ? "" : contentType.split(";")[0].trim().toLowerCase();
         if (!ALLOWED.contains(type)) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Only JPEG, PNG or WebP");
