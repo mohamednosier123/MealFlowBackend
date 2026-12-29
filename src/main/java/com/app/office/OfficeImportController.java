@@ -40,10 +40,18 @@ class OfficeImportController {
     record ProductPreview(int total, int ready, List<ProductRow> rows) {}
     record ImportResult(int created, int updated, int skipped, List<String> errors) {}
 
+    record EmployeeRow(int row, String fullName, String email, String department, String temporaryPassword, String error) {}
+    record EmployeePreview(int total, int ready, List<EmployeeRow> rows) {}
+
     private final JdbcTemplate db;
     private final OfficeSupport s;
+    private final com.app.company.CompanyApi company;
 
-    OfficeImportController(JdbcTemplate db, OfficeSupport s) { this.db = db; this.s = s; }
+    OfficeImportController(JdbcTemplate db, OfficeSupport s, com.app.company.CompanyApi company) {
+        this.db = db;
+        this.s = s;
+        this.company = company;
+    }
 
     /** Products: name, price, category, stock, free (yes/no). Preview only; nothing is written. */
     @PostMapping("/products/preview")
@@ -76,6 +84,73 @@ class OfficeImportController {
         s.audit(c, "OFFICE_IMPORT_PRODUCTS", "OFFICE_PRODUCT", c.tenant(),
                 "{\"created\":" + created + ",\"updated\":" + updated + ",\"skipped\":" + skipped + "}");
         return new ImportResult(created, updated, skipped, errors);
+    }
+
+    /** Employees: name, email, department. A missing department is created; a duplicate email is refused, not overwritten. */
+    @PostMapping("/employees/preview")
+    EmployeePreview previewEmployees(@Valid @RequestBody FileRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        s.admin(jwt, auth);
+        return employees(r, false);
+    }
+
+    @PostMapping("/employees/commit")
+    @Transactional
+    ImportResult commitEmployees(@Valid @RequestBody FileRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.admin(jwt, auth);
+        EmployeePreview preview = employees(r, false);
+        int created = 0, skipped = 0;
+        List<String> errors = new ArrayList<>();
+        for (EmployeeRow row : preview.rows()) {
+            if (row.error() != null) { skipped++; errors.add("row " + row.row() + ": " + row.error()); continue; }
+            UUID department = row.department().isBlank() ? null : department(c.tenant(), row.department());
+            try {
+                company.addEmployee(c.tenant(), new com.app.company.AddEmployeeCommand(row.fullName(), row.email(), row.temporaryPassword(), department, null));
+                created++;
+            } catch (RuntimeException e) {
+                skipped++;
+                errors.add("row " + row.row() + ": " + e.getMessage());
+            }
+        }
+        s.audit(c, "OFFICE_IMPORT_EMPLOYEES", "EMPLOYEE", c.tenant(), "{\"created\":" + created + ",\"skipped\":" + skipped + "}");
+        return new ImportResult(created, 0, skipped, errors);
+    }
+
+    private EmployeePreview employees(FileRequest file, boolean unused) {
+        List<EmployeeRow> rows = new ArrayList<>();
+        List<List<String>> sheet = sheet(file);
+        for (int i = 0; i < sheet.size(); i++) {
+            List<String> cells = sheet.get(i);
+            int index = i + 1;
+            if (index == 1) continue;                       // header
+            String name = cell(cells, 0);
+            String email = cell(cells, 1);
+            String dept = cell(cells, 2);
+            if (name.isBlank() && email.isBlank()) continue;
+            String error = null;
+            if (name.isBlank()) error = "name is missing";
+            else if (email.isBlank() || !email.contains("@")) error = "email is missing or not an address";
+            else {
+                Integer exists = db.queryForObject("select count(*) from company.employees where tenant_id=? and lower(email)=lower(?)", Integer.class, com.app.shared.TenantContext.require(), email);
+                if (exists != null && exists > 0) error = "this email already has an account";
+            }
+            rows.add(new EmployeeRow(index, name, email, dept, temporaryPassword(), error));
+        }
+        int ready = (int) rows.stream().filter(r -> r.error() == null).count();
+        return new EmployeePreview(rows.size(), ready, rows);
+    }
+
+    /** A one-time password the administrator hands over; the person changes it after the first sign-in. */
+    private static String temporaryPassword() {
+        return "Mf-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private UUID department(UUID tenant, String name) {
+        return db.query("select id from company.departments where tenant_id=? and lower(name)=lower(?)", (rs, n) -> (UUID) rs.getObject(1), tenant, name.trim())
+                .stream().findFirst().orElseGet(() -> {
+                    UUID id = UUID.randomUUID();
+                    db.update("insert into company.departments(id,tenant_id,name) values (?,?,?)", id, tenant, name.trim());
+                    return id;
+                });
     }
 
     private ProductPreview products(FileRequest file, boolean unused) {
