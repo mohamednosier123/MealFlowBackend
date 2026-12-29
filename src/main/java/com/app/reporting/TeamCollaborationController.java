@@ -62,6 +62,8 @@ class TeamCollaborationController {
         @NotBlank String localTime,@NotBlank String orderPayload){}
     record RecurringView(UUID id,UUID vendorId,String scheduleKind,List<Integer> daysOfWeek,String localTime,
         String orderPayload,boolean active,OffsetDateTime nextRunAt){}
+    /** A recurring order runs for the whole company, so only an administrator or the office boy schedules one. */
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','OFFICE_PROVIDER')")
     @PostMapping("/recurring-orders") @ResponseStatus(HttpStatus.CREATED)
     RecurringView createRecurring(@Valid @RequestBody CreateRecurring r){
         if(!List.of("DAILY","WEEKLY").contains(r.scheduleKind())) throw new IllegalArgumentException("scheduleKind must be DAILY or WEEKLY");
