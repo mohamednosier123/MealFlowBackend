@@ -10,3 +10,8 @@ logging:
   structured:
     format:
       console: ecs
+
+# The demonstration runs on a database that also holds other companies: keep the second wall on.
+app:
+  rls:
+    enabled: ${RLS_ENABLED:true}
