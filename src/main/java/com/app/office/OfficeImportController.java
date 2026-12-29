@@ -1,0 +1,167 @@
+package com.app.office;
+
+import com.app.shared.ConflictException;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Onboarding by spreadsheet. The administrator uploads the file they already have, sees exactly which rows will be
+ * created and which cannot be read, and only then commits. Nothing is written by the preview.
+ *
+ * The columns are read by position and the first row is treated as a header, so an exported sheet works unchanged.
+ */
+@RestController
+@RequestMapping("/api/v1/office/admin/import")
+class OfficeImportController {
+
+    record FileRequest(@NotBlank String filename, @NotBlank String contentBase64) {}
+
+    record ProductRow(int row, String name, BigDecimal price, String category, Integer stock, boolean free, String error) {}
+    record ProductPreview(int total, int ready, List<ProductRow> rows) {}
+    record ImportResult(int created, int updated, int skipped, List<String> errors) {}
+
+    private final JdbcTemplate db;
+    private final OfficeSupport s;
+
+    OfficeImportController(JdbcTemplate db, OfficeSupport s) { this.db = db; this.s = s; }
+
+    /** Products: name, price, category, stock, free (yes/no). Preview only; nothing is written. */
+    @PostMapping("/products/preview")
+    ProductPreview previewProducts(@Valid @RequestBody FileRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        s.admin(jwt, auth);
+        return products(r, false);
+    }
+
+    @PostMapping("/products/commit")
+    @Transactional
+    ImportResult commitProducts(@Valid @RequestBody FileRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.admin(jwt, auth);
+        ProductPreview preview = products(r, false);
+        int created = 0, updated = 0, skipped = 0;
+        List<String> errors = new ArrayList<>();
+        for (ProductRow row : preview.rows()) {
+            if (row.error() != null) { skipped++; errors.add("row " + row.row() + ": " + row.error()); continue; }
+            UUID category = category(c.tenant(), row.category());
+            Integer exists = db.queryForObject("select count(*) from office.products where tenant_id=? and name=?", Integer.class, c.tenant(), row.name());
+            if (exists != null && exists > 0) {
+                db.update("update office.products set price=?,category_id=?,free=?,updated_at=now() where tenant_id=? and name=?",
+                        row.price(), category, row.free(), c.tenant(), row.name());
+                updated++;
+            } else {
+                db.update("insert into office.products(id,tenant_id,category_id,name,price,stock_qty,free,available,track_stock) values (?,?,?,?,?,?,?,true,true)",
+                        UUID.randomUUID(), c.tenant(), category, row.name(), row.price(), row.stock() == null ? 0 : row.stock(), row.free());
+                created++;
+            }
+        }
+        s.audit(c, "OFFICE_IMPORT_PRODUCTS", "OFFICE_PRODUCT", c.tenant(),
+                "{\"created\":" + created + ",\"updated\":" + updated + ",\"skipped\":" + skipped + "}");
+        return new ImportResult(created, updated, skipped, errors);
+    }
+
+    private ProductPreview products(FileRequest file, boolean unused) {
+        List<ProductRow> rows = new ArrayList<>();
+        List<List<String>> sheet = sheet(file);
+        for (int i = 0; i < sheet.size(); i++) {
+            List<String> cells = sheet.get(i);
+            int index = i + 1;
+            if (index == 1) continue;                       // header
+            String name = cell(cells, 0);
+            if (name.isBlank()) continue;
+            String priceText = cell(cells, 1);
+            String category = cell(cells, 2);
+            String stockText = cell(cells, 3);
+            String freeText = cell(cells, 4);
+            String error = null;
+            BigDecimal price = null;
+            Integer stock = null;
+            try {
+                price = new BigDecimal(priceText.replace(",", "").trim());
+                if (price.signum() < 0) error = "price cannot be negative";
+            } catch (RuntimeException e) {
+                error = "price is not a number";
+            }
+            if (!stockText.isBlank()) {
+                try { stock = Integer.parseInt(stockText.trim()); } catch (RuntimeException e) { error = error == null ? "stock is not a whole number" : error; }
+            }
+            if (category.isBlank()) error = error == null ? "category is missing" : error;
+            boolean free = freeText.trim().equalsIgnoreCase("yes") || freeText.trim().equalsIgnoreCase("true")
+                    || freeText.trim().equals("1") || freeText.trim().equals("مجاني");
+            rows.add(new ProductRow(index, name, price, category, stock, free, error));
+        }
+        int ready = (int) rows.stream().filter(r -> r.error() == null).count();
+        return new ProductPreview(rows.size(), ready, rows);
+    }
+
+    private UUID category(UUID tenant, String name) {
+        return db.query("select id from office.categories where tenant_id=? and lower(name)=lower(?)", (rs, n) -> (UUID) rs.getObject(1), tenant, name.trim())
+                .stream().findFirst().orElseGet(() -> {
+                    UUID id = UUID.randomUUID();
+                    db.update("insert into office.categories(id,tenant_id,name) values (?,?,?)", id, tenant, name.trim());
+                    return id;
+                });
+    }
+
+    /** Reads the first sheet of an .xlsx, or the text of a .csv, as rows of cells. */
+    private List<List<String>> sheet(FileRequest file) {
+        try {
+            byte[] bytes = Base64.getDecoder().decode(file.contentBase64());
+            List<List<String>> rows = new ArrayList<>();
+            if (file.filename().toLowerCase().endsWith(".csv")) {
+                String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                for (String line : text.split("\\R")) {
+                    List<String> cells = new ArrayList<>();
+                    for (String c : line.split(",", -1)) cells.add(c.trim());
+                    rows.add(cells);
+                }
+                return rows;
+            }
+            Workbook workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes));
+            Sheet sheet = workbook.getSheetAt(0);
+            for (Row row : sheet) {
+                List<String> cells = new ArrayList<>();
+                for (int c = 0; c < Math.max(5, row.getLastCellNum()); c++) cells.add(cellText(row.getCell(c)));
+                rows.add(cells);
+            }
+            return rows;
+        } catch (Exception e) {
+            throw new ConflictException("FILE_UNREADABLE: " + e.getMessage());
+        }
+    }
+
+    private static String cell(List<String> cells, int column) {
+        return column < cells.size() ? cells.get(column) : "";
+    }
+
+    private static String cellText(Cell cell) {
+        if (cell == null) return "";
+        return switch (cell.getCellType()) {
+            case STRING -> cell.getStringCellValue().trim();
+            case NUMERIC -> {
+                double v = cell.getNumericCellValue();
+                yield v == Math.rint(v) ? String.valueOf((long) v) : String.valueOf(v);
+            }
+            case BOOLEAN -> cell.getBooleanCellValue() ? "yes" : "no";
+            default -> "";
+        };
+    }
+}
