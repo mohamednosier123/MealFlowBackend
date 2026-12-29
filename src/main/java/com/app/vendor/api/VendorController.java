@@ -67,7 +67,7 @@ class VendorController {
     }
 
     @PostMapping("/vendors")
-    @PreAuthorize(MANAGERS)
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
     @ResponseStatus(HttpStatus.CREATED)
     VendorResponse create(@Valid @RequestBody CreateVendorRequest r) {
         UUID tenant = TenantContext.require();
