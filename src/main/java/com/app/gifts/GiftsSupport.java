@@ -66,6 +66,18 @@ class GiftsSupport {
         return new Caller(tenant, user, employee, roles);
     }
 
+    record PlatformCaller(UUID tenant, UUID userId, Set<String> roles) {}
+
+    /**
+     * The platform operator (a super administrator). It does not need an employee profile: the person who runs the platform is not
+     * an employee of the company whose campaigns they are looking at.
+     */
+    PlatformCaller platform(Jwt jwt, Authentication auth) {
+        Set<String> roles = auth.getAuthorities().stream().map(a -> a.getAuthority().replaceFirst("^ROLE_", "")).collect(Collectors.toSet());
+        if (!roles.contains("SUPER_ADMIN")) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Platform administrators only");
+        return new PlatformCaller(TenantContext.require(), UUID.fromString(jwt.getSubject()), roles);
+    }
+
     /** Whoever may quote, receive and hand out: the office boy, or an administrator acting for him. */
     Caller staff(Jwt jwt, Authentication auth) {
         Caller c = caller(jwt, auth);

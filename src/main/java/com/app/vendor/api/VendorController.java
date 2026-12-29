@@ -55,9 +55,24 @@ class VendorController {
 
     VendorController(VendorApi vendors, org.springframework.jdbc.core.JdbcTemplate db) { this.vendors = vendors; this.db = db; }
 
+    /**
+     * The suppliers an employee may order from. A gift shop is a supplier for an occasion campaign, not a restaurant, so it is only
+     * listed when the caller asks for that type (or for all of them).
+     */
     @GetMapping("/vendors")
-    List<VendorResponse> list() {
-        return vendors.listVendors(TenantContext.require()).stream().map(VendorController::vendor).toList();
+    List<VendorResponse> list(@org.springframework.web.bind.annotation.RequestParam(required = false) String type) {
+        List<VendorView> all = vendors.listVendors(TenantContext.require());
+        if (type != null && !type.isBlank()) {
+            if (type.equalsIgnoreCase("ALL")) return all.stream().map(VendorController::vendor).toList();
+            VendorType wanted;
+            try {
+                wanted = VendorType.valueOf(type.trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                throw new com.app.shared.DomainException("VENDOR_TYPE_INVALID: " + type);
+            }
+            return all.stream().filter(v -> v.type() == wanted).map(VendorController::vendor).toList();
+        }
+        return all.stream().filter(v -> v.type() != VendorType.GIFT_SHOP).map(VendorController::vendor).toList();
     }
 
     @GetMapping("/vendors/{id}/menu")

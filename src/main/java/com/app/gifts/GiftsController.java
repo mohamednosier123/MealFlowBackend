@@ -5,6 +5,7 @@ import com.app.shared.ConflictException;
 import com.app.shared.DomainException;
 import com.app.shared.NotFoundException;
 import com.app.vendor.VendorApi;
+import com.app.vendor.VendorType;
 import com.app.vendor.VendorView;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
@@ -67,12 +68,22 @@ class GiftsController {
 
     record EventView(String from, String to, String note, OffsetDateTime at) {}
 
+    /**
+     * What the company sees. It carries the price the company pays and nothing about how the platform makes its money: the margin
+     * lives on the supplier side and is reported on the platform's own endpoint.
+     */
     record CampaignView(UUID id, String occasion, String occasionLabel, String itemName, String itemDescription, String imageUrl, int quantityPerRecipient,
                         int recipientCount, int totalQuantity, LocalDate deliveryDate, String recipientScope, UUID departmentId, String departmentName,
-                        String status, UUID supplierVendorId, String supplierName, BigDecimal approvedTotal, BigDecimal marginRate, BigDecimal marginAmount,
-                        BigDecimal supplierNet, UUID settlementId, int handedOut, int remaining, OffsetDateTime reminderDueAt, OffsetDateTime reminderSentAt,
-                        OffsetDateTime createdAt, OffsetDateTime approvedAt, OffsetDateTime receivedAt, OffsetDateTime completedAt,
-                        List<QuoteView> quotes, List<EventView> events) {}
+                        String status, UUID supplierVendorId, String supplierName, BigDecimal approvedTotal, UUID settlementId, int handedOut, int remaining,
+                        OffsetDateTime reminderDueAt, OffsetDateTime reminderSentAt, OffsetDateTime createdAt, OffsetDateTime approvedAt,
+                        OffsetDateTime receivedAt, OffsetDateTime completedAt, List<QuoteView> quotes, List<EventView> events) {}
+
+    /** The platform's own view of what it earns on the supplier side. Super administrators only. */
+    record PlatformMargin(UUID campaignId, String occasion, String occasionLabel, String itemName, String supplierName, String status, BigDecimal approvedTotal,
+                          BigDecimal marginRate, BigDecimal marginAmount, BigDecimal supplierNet, UUID settlementId, OffsetDateTime approvedAt) {}
+
+    record PlatformMarginReport(UUID tenantId, LocalDate from, LocalDate to, int campaigns, BigDecimal totalCompanyPays, BigDecimal totalMargin,
+                                BigDecimal totalSupplierNet, List<PlatformMargin> rows) {}
 
     record RecipientView(UUID employeeId, String employeeName, String department, int quantity, boolean handedOut, OffsetDateTime handedOutAt, String note) {}
 
@@ -177,10 +188,12 @@ class GiftsController {
 
     // ---- one supplier quotes
 
+    /** The gift suppliers of the company: a separate kind of supplier from the restaurants employees order from. */
     @GetMapping("/suppliers")
     List<SupplierView> suppliers(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
-        return vendors.listVendors(c.tenant()).stream().filter(VendorView::active).map(v -> new SupplierView(v.id(), v.name())).toList();
+        return vendors.listVendors(c.tenant()).stream().filter(VendorView::active).filter(v -> v.type() == VendorType.GIFT_SHOP)
+                .map(v -> new SupplierView(v.id(), v.name())).toList();
     }
 
     /** The office boy brings the supplier's price and promised date. The total is computed here from the unit price, never sent by the client. */
@@ -193,6 +206,7 @@ class GiftsController {
         if (r.promisedDate().isAfter(locked.deliveryDate())) throw new DomainException("PROMISED_DATE_TOO_LATE: the supplier must deliver on or before " + locked.deliveryDate());
         VendorView supplier = vendors.findVendor(c.tenant(), r.supplierVendorId())
                 .orElseThrow(() -> new DomainException("SUPPLIER_INVALID: choose a supplier of this company"));
+        if (supplier.type() != VendorType.GIFT_SHOP) throw new DomainException("SUPPLIER_NOT_A_GIFT_SHOP: add this supplier as a gift shop first");
         int units = GiftRules.totalQuantity(locked.recipientCount(), locked.quantityPerRecipient());
         BigDecimal total = GiftRules.quoteTotal(r.unitPrice(), units);
         if (total.signum() <= 0) throw new DomainException("PRICE_INVALID: the quote must cost more than zero");
@@ -341,6 +355,32 @@ class GiftsController {
                         rs.getObject(8, LocalDate.class), rs.getString(9), rs.getObject(10) != null, rs.getObject(10, OffsetDateTime.class)), c.tenant(), c.employeeId());
     }
 
+    /**
+     * What the platform earns on the supplier side, per campaign. This is the only place the margin is reported, and only the platform
+     * (a super administrator) may call it: the company sees the price it pays and nothing else.
+     */
+    @GetMapping("/platform/margins")
+    PlatformMarginReport platformMargins(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
+                                         @RequestParam(required = false) UUID tenantId, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.platform(jwt, auth);
+        // the platform operator runs on its own tenant, so the company being reported on is named explicitly
+        UUID tenant = tenantId == null ? c.tenant() : tenantId;
+        LocalDate end = to == null ? LocalDate.now(s.zone()) : to, start = from == null ? end.minusDays(89) : from;
+        // the margin is earned when the company commits, so the window is the approval date, not the delivery date
+        OffsetDateTime windowStart = start.atStartOfDay(s.zone()).toOffsetDateTime(), windowEnd = end.plusDays(1).atStartOfDay(s.zone()).toOffsetDateTime();
+        List<PlatformMargin> rows = db.query("select c.id,c.occasion,c.occasion_label,c.item_name,"
+                        + "(select q.supplier_name from gifts.quotes q where q.id=c.approved_quote_id),c.status,c.approved_total,c.margin_rate,c.margin_amount,c.supplier_net,"
+                        + "c.settlement_id,c.approved_at from gifts.campaigns c "
+                        + "where c.tenant_id=? and c.approved_at >= ? and c.approved_at < ? order by c.approved_at desc limit 500",
+                (rs, n) -> new PlatformMargin((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6),
+                        GiftRules.money(rs.getBigDecimal(7)), rs.getBigDecimal(8), GiftRules.money(rs.getBigDecimal(9)), GiftRules.money(rs.getBigDecimal(10)),
+                        (UUID) rs.getObject(11), rs.getObject(12, OffsetDateTime.class)), tenant, windowStart, windowEnd);
+        BigDecimal gross = rows.stream().map(PlatformMargin::approvedTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal margin = rows.stream().map(PlatformMargin::marginAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal net = rows.stream().map(PlatformMargin::supplierNet).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return new PlatformMarginReport(tenant, start, end, rows.size(), GiftRules.money(gross), GiftRules.money(margin), GiftRules.money(net), rows);
+    }
+
     // ---- internals
 
     record Locked(UUID id, String status, String itemName, LocalDate deliveryDate, int quantityPerRecipient, int recipientCount, UUID settlementId) {}
@@ -360,8 +400,8 @@ class GiftsController {
         int recipients = rs.getInt(12), handedOut = rs.getInt(25);
         return new CampaignView((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getInt(7),
                 recipients, GiftRules.totalQuantity(recipients, rs.getInt(7)), rs.getObject(8, LocalDate.class), rs.getString(9), (UUID) rs.getObject(10), rs.getString(11),
-                rs.getString(13), null, null, rs.getBigDecimal(14), rs.getBigDecimal(15), rs.getBigDecimal(16), rs.getBigDecimal(17), (UUID) rs.getObject(18),
-                handedOut, recipients - handedOut, rs.getObject(19, OffsetDateTime.class), rs.getObject(20, OffsetDateTime.class),
+                rs.getString(13), null, null, rs.getBigDecimal(14), (UUID) rs.getObject(18), handedOut, recipients - handedOut,
+                rs.getObject(19, OffsetDateTime.class), rs.getObject(20, OffsetDateTime.class),
                 rs.getObject(21, OffsetDateTime.class), rs.getObject(22, OffsetDateTime.class), rs.getObject(23, OffsetDateTime.class), rs.getObject(24, OffsetDateTime.class),
                 List.of(), List.of());
     }
@@ -392,9 +432,9 @@ class GiftsController {
                     .orElse(mine.isEmpty() ? null : mine.get(mine.size() - 1));
             return new CampaignView(h.id(), h.occasion(), h.occasionLabel(), h.itemName(), h.itemDescription(), h.imageUrl(), h.quantityPerRecipient(),
                     h.recipientCount(), h.totalQuantity(), h.deliveryDate(), h.recipientScope(), h.departmentId(), h.departmentName(), h.status(),
-                    decided == null ? null : decided.supplierVendorId(), decided == null ? null : decided.supplierName(), h.approvedTotal(), h.marginRate(),
-                    h.marginAmount(), h.supplierNet(), h.settlementId(), h.handedOut(), h.remaining(), h.reminderDueAt(), h.reminderSentAt(), h.createdAt(),
-                    h.approvedAt(), h.receivedAt(), h.completedAt(), mine, events.getOrDefault(h.id(), List.of()));
+                    decided == null ? null : decided.supplierVendorId(), decided == null ? null : decided.supplierName(), h.approvedTotal(), h.settlementId(),
+                    h.handedOut(), h.remaining(), h.reminderDueAt(), h.reminderSentAt(), h.createdAt(), h.approvedAt(), h.receivedAt(), h.completedAt(), mine,
+                    events.getOrDefault(h.id(), List.of()));
         }).toList();
     }
 }

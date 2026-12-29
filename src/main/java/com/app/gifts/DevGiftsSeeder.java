@@ -4,6 +4,10 @@ import com.app.company.CompanyApi;
 import com.app.company.DemoTenantSeeded;
 import com.app.company.EmployeeView;
 import com.app.payment.VendorSettlementApi;
+import com.app.shared.Money;
+import com.app.vendor.VendorApi;
+import com.app.vendor.VendorType;
+import com.app.vendor.VendorView;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -25,11 +29,13 @@ class DevGiftsSeeder {
     private final JdbcTemplate db;
     private final CompanyApi company;
     private final VendorSettlementApi settlements;
+    private final VendorApi vendors;
 
-    DevGiftsSeeder(JdbcTemplate db, CompanyApi company, VendorSettlementApi settlements) {
+    DevGiftsSeeder(JdbcTemplate db, CompanyApi company, VendorSettlementApi settlements, VendorApi vendors) {
         this.db = db;
         this.company = company;
         this.settlements = settlements;
+        this.vendors = vendors;
     }
 
     @EventListener
@@ -50,9 +56,12 @@ class DevGiftsSeeder {
         if (db.queryForObject("select count(*) from gifts.campaigns where tenant_id=?", Integer.class, t) > 0) return;
         UUID admin = company.employeesWithRole(t, com.app.identity.Role.COMPANY_ADMIN).stream().map(EmployeeView::id).findFirst().orElse(null);
         if (admin == null) return;
-        UUID supplier = db.query("select id from vendor.vendors where tenant_id=? order by name limit 1", (rs, n) -> (UUID) rs.getObject(1), t).stream().findFirst().orElse(null);
-        String supplierName = supplier == null ? null : db.queryForObject("select name from vendor.vendors where id=?", String.class, supplier);
-        if (supplier == null) return;
+        // a gift supplier is its own kind of supplier, so it never shows up among the restaurants employees order from
+        VendorView giftShop = vendors.listVendors(t).stream().filter(v -> v.type() == VendorType.GIFT_SHOP).findFirst()
+                .orElseGet(() -> vendors.createVendor(t, "دار الهدايا Dar El-Gift", "دار الهدايا", "Dar El-Gift", VendorType.GIFT_SHOP,
+                        "هدايا المناسبات", "هدايا المناسبات", "Occasion gifts", Money.egp("0")));
+        UUID supplier = giftShop.id();
+        String supplierName = giftShop.name();
         List<UUID> people = company.listEmployees(t).stream().filter(EmployeeView::active).map(EmployeeView::id).limit(12).toList();
         if (people.isEmpty()) return;
 

@@ -22,11 +22,19 @@ delivery date - because a company of 100-300 people needs to raise the gift in t
 
 ## Money
 
-- The **company account** carries the approved total (what the supplier quoted for the whole campaign).
+- The **company account** carries the approved total, which is the final price the company pays. That is all the company sees:
+  the campaign view has no margin field and no endpoint the company can call reports one.
 - The **platform's margin** comes off the supplier side: `app.gifts.margin-rate` (default 0.08) of the total. Only a super
-  administrator may override it for one campaign; a company administrator does not set the platform's cut.
-- The supplier is paid `total - margin` through the existing settlement screen. Cancelling a campaign voids the draft settlement,
-  so nothing is left dangling and the source is freed.
+  administrator may override it for one campaign, and the platform's own report of what it earns is
+  `GET /api/v1/gifts/platform/margins` (super administrator only).
+- The supplier is paid `total - margin` through the existing settlement screen, where the commission is recorded. Cancelling a
+  campaign voids the draft settlement, so nothing is left dangling and the source is freed.
+
+## Suppliers
+
+A gift supplier is a vendor of type `GIFT_SHOP`. `GET /api/v1/vendors` (the list employees order from) leaves gift shops out;
+`GET /api/v1/vendors?type=GIFT_SHOP` lists them and `?type=ALL` lists everything. A company administrator adds one through the
+usual vendor endpoint, and only a gift shop can quote on a campaign.
 
 ## Endpoints
 
