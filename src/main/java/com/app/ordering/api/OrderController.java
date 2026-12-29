@@ -51,8 +51,10 @@ class OrderController {
                          PaymentStatus paymentStatus, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
                          MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt) {}
 
+    record NoteResponse(UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
+
     record QuoteResponse(UUID vendorId, String vendorName, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
-                         MoneyDto deliverySubsidy, MoneyDto companySubsidy, MoneyDto employeePays, List<String> notes) {}
+                         MoneyDto deliverySubsidy, MoneyDto companySubsidy, MoneyDto employeePays, List<NoteResponse> notes) {}
 
     private final OrderingApi ordering;
     private final CompanyApi company;
@@ -76,7 +78,7 @@ class OrderController {
         PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note());
         var q = ordering.quote(TenantContext.require(), employee(jwt).id(), cmd);
         return new QuoteResponse(q.vendorId(), q.vendorName(), q.lines().stream().map(OrderController::line).toList(), MoneyDto.of(q.itemsTotal()),
-                MoneyDto.of(q.deliveryFee()), MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.companySubsidy()), MoneyDto.of(q.employeePays()), q.notes());
+                MoneyDto.of(q.deliveryFee()), MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.companySubsidy()), MoneyDto.of(q.employeePays()), q.notes().stream().map(n -> new NoteResponse(n.policyId(), n.policyName(), n.scope(), n.kind(), n.value(), MoneyDto.of(n.amount()))).toList());
     }
 
     @GetMapping("/mine")

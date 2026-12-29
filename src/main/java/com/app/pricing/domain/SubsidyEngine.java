@@ -44,7 +44,7 @@ public final class SubsidyEngine {
         List<QuoteLine> lines = req.lines();
         int n = lines.size();
         Money itemsTotal = Money.sum(lines.stream().map(QuoteLine::total).toList(), c);
-        List<String> notes = new ArrayList<>();
+        List<com.app.pricing.SubsidyNote> notes = new ArrayList<>();
 
         List<SubsidyPolicy> eligible = policies.stream().filter(p -> p.eligible(req.at(), itemsTotal)).toList();
 
@@ -88,7 +88,7 @@ public final class SubsidyEngine {
                         : amount.allocate(totals.stream().map(Money::amount).toList());
             }
             for (int k = 0; k < idx.size(); k++) lineSubsidy[idx.get(k)] = parts.get(k);
-            notes.add(describe(p, Money.sum(parts, c)));
+            notes.add(note(p, Money.sum(parts, c)));
         }
 
         // 3. delivery fee subsidy
@@ -101,7 +101,7 @@ public final class SubsidyEngine {
             SubsidyPolicy p = deliveryPolicy.get();
             deliverySubsidy = req.deliveryFee().times(p.value().divide(HUNDRED));
             if (p.maxPerOrder() != null) deliverySubsidy = deliverySubsidy.min(p.maxPerOrder());
-            notes.add(describe(p, deliverySubsidy));
+            notes.add(note(p, deliverySubsidy));
         }
 
         // 4. employee limits cap the company's total
@@ -114,7 +114,7 @@ public final class SubsidyEngine {
                     || (deliveryPolicy.isPresent() && deliveryPolicy.get().blockWhenExceeded());
             if (block) throw new LimitExceededException("subsidy " + total + " exceeds the remaining limit " + allowed);
             components = allowed.allocate(components.stream().map(Money::amount).toList());
-            notes.add("Subsidy reduced from " + total + " to " + allowed + " by the employee limits");
+            notes.add(new com.app.pricing.SubsidyNote(null, null, "COMPANY", "LIMIT_CAP", null, allowed));
             for (int i = 0; i < n; i++) lineSubsidy[i] = components.get(i);
             deliverySubsidy = components.get(n);
             total = allowed;
@@ -150,9 +150,7 @@ public final class SubsidyEngine {
         return allowed;
     }
 
-    private static String describe(SubsidyPolicy p, Money amount) {
-        String what = p.kind() == SubsidyKind.FIXED_AMOUNT ? p.value().toPlainString() + " fixed" : p.value().stripTrailingZeros().toPlainString() + "%";
-        String target = p.scope() == PolicyScope.COMPANY ? "company" : p.scope().name().toLowerCase() + " " + p.scopeRef();
-        return "Policy '" + p.name() + "' (" + target + ", " + what + "): company pays " + amount;
+    private static com.app.pricing.SubsidyNote note(SubsidyPolicy p, Money amount) {
+        return new com.app.pricing.SubsidyNote(p.id(), p.name(), p.scope().name(), p.kind().name(), p.value(), amount);
     }
 }

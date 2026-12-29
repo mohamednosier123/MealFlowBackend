@@ -36,7 +36,7 @@ class AssistantController {
     record ChatRequest(@NotBlank @Size(max = 1000) String message) {}
     record LineResponse(UUID itemId, String name, int quantity, MoneyDto unitPrice) {}
     record DraftResponse(UUID id, UUID vendorId, String vendorName, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
-                         MoneyDto companySubsidy, MoneyDto employeePays, List<String> notes) {}
+                         MoneyDto companySubsidy, MoneyDto employeePays, List<com.app.pricing.SubsidyNote> notes) {}
     record ReplyResponse(String language, String text, List<String> quickReplies, DraftResponse draft) {}
     record MessageResponse(String role, String text, Instant createdAt) {}
     record CallNoteRequest(@NotBlank @Size(max = 1000) String note) {}

@@ -63,7 +63,7 @@ class PricingController {
     record LineResponse(String lineId, MoneyDto total, MoneyDto subsidy, MoneyDto employeePays, UUID policyId) {}
 
     record QuoteResponse(List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee, MoneyDto deliverySubsidy,
-                         MoneyDto totalSubsidy, MoneyDto employeePays, List<String> notes) {}
+                         MoneyDto totalSubsidy, MoneyDto employeePays, List<NoteView> notes) {}
 
     private final PricingApi pricing;
     private final CompanyApi company;
@@ -120,8 +120,11 @@ class PricingController {
         Quote q = pricing.quote(tenantId, new QuoteRequest(Money.EGP, departmentId, now, lines, delivery, limits));
         return new QuoteResponse(
                 q.lines().stream().map(PricingController::line).toList(), MoneyDto.of(q.itemsTotal()), MoneyDto.of(q.deliveryFee()),
-                MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.totalSubsidy()), MoneyDto.of(q.employeePays()), q.notes());
+                MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.totalSubsidy()), MoneyDto.of(q.employeePays()),
+                q.notes().stream().map(n -> new NoteView(n.policyId(), n.policyName(), n.scope(), n.kind(), n.value(), MoneyDto.of(n.amount()))).toList());
     }
+
+    record NoteView(java.util.UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
 
     private static LineResponse line(LineQuote l) {
         return new LineResponse(l.lineId(), MoneyDto.of(l.total()), MoneyDto.of(l.subsidy()), MoneyDto.of(l.employeePays()), l.policyId());

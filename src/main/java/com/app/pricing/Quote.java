@@ -11,4 +11,4 @@ public record Quote(
         Money deliverySubsidy,
         Money totalSubsidy,
         Money employeePays,
-        List<String> notes) {}
+        List<SubsidyNote> notes) {}
