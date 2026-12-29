@@ -33,6 +33,7 @@ class DevMenuSeeder {
         // The demo vendor manager runs the first restaurant; without this link a vendor manager sees no orders at all.
         db.query("select e.id, (select v.id from vendor.vendors v where v.tenant_id=e.tenant_id order by v.name limit 1) from company.employees e where e.tenant_id=? and e.email='vendor@demo.local'",
                 rs -> {
+                    if (!rs.next()) return null;   // no demo vendor manager: nothing to link (the result set is not positioned until next())
                     java.util.UUID employee = rs.getObject(1, java.util.UUID.class), vendor = rs.getObject(2, java.util.UUID.class);
                     if (employee != null && vendor != null) {
                         db.update("insert into vendor.vendor_managers(tenant_id, employee_id, vendor_id) values(?,?,?) on conflict do nothing", t, employee, vendor);

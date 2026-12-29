@@ -45,10 +45,14 @@ class RlsDataSourceConfig {
         private static Connection label(Connection c) throws SQLException {
             String tenant = TenantContext.current().map(Object::toString).orElse("");
             String bypass = tenant.isEmpty() ? "on" : "off";
+            // executeQuery + next + close: the label statement returns a row, and leaving it half-read makes the next
+            // statement on this pooled connection fail with "ResultSet not positioned properly".
             try (PreparedStatement ps = c.prepareStatement("select set_config('app.tenant_id', ?, false), set_config('app.bypass_rls', ?, false)")) {
                 ps.setString(1, tenant);
                 ps.setString(2, bypass);
-                ps.execute();
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                }
             } catch (SQLException e) {
                 c.close();
                 throw e;
