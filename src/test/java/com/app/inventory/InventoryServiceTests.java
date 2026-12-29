@@ -84,7 +84,7 @@ class InventoryServiceTests {
         when(repository.findByVendorAndMenuItem(tenant, vendor, itemB)).thenReturn(Optional.empty());
         OrderView orderView = new OrderView(order, UUID.randomUUID(), "Employee", vendor, "Vendor", OrderStatus.SUBMITTED,
                 PaymentStatus.UNPAID, List.of(new OrderLineView(itemA, "Meal A", null, 1, null),
-                new OrderLineView(itemB, "Meal B", null, 1, null)), null, null, null, null, null, Instant.now());
+                new OrderLineView(itemB, "Meal B", null, 1, null)), null, null, null, null, null, Instant.now(), null, null, null, null, null);
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.reserveForOrder(tenant, orderView))
                 .isInstanceOf(com.app.shared.ConflictException.class)

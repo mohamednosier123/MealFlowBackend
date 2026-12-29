@@ -45,11 +45,18 @@ class OrderController {
             "prepare", OrderAction.PREPARE, "ready", OrderAction.MARK_READY, "deliver", OrderAction.DELIVER, "cancel", OrderAction.CANCEL);
 
     record LineRequest(@NotNull UUID itemId, @Positive int quantity, List<UUID> optionIds) {}
-    record PlaceOrderRequest(@NotNull UUID vendorId, @NotEmpty List<@Valid LineRequest> lines, String note) {}
+    record PlaceOrderRequest(@NotNull UUID vendorId, @NotEmpty List<@Valid LineRequest> lines, String note,
+                             @jakarta.validation.constraints.DecimalMin("-90.0") @jakarta.validation.constraints.DecimalMax("90.0") java.math.BigDecimal deliveryLatitude,
+                             @jakarta.validation.constraints.DecimalMin("-180.0") @jakarta.validation.constraints.DecimalMax("180.0") java.math.BigDecimal deliveryLongitude,
+                             @jakarta.validation.constraints.Size(max = 200) String deliveryLabel,
+                             @jakarta.validation.constraints.Size(max = 300) String deliveryNote,
+                             java.time.Instant scheduledFor) {}
     record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options) {}
     record OrderResponse(UUID id, UUID employeeId, String employeeName, UUID vendorId, String vendorName, OrderStatus status,
                          PaymentStatus paymentStatus, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
-                         MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt) {}
+                         MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt,
+                         java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
+                         String deliveryLabel, String deliveryNote, Instant scheduledFor) {}
 
     record NoteResponse(UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
 
@@ -68,14 +75,16 @@ class OrderController {
     @ResponseStatus(HttpStatus.CREATED)
     OrderResponse place(@Valid @RequestBody PlaceOrderRequest r, @RequestHeader(value = "Idempotency-Key", required = false) String key,
                         @AuthenticationPrincipal Jwt jwt) {
-        PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note());
+        PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note(),
+                r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor());
         return response(ordering.placeOrder(TenantContext.require(), employee(jwt).id(), cmd, key));
     }
 
     /** Exact price and subsidy for the same request, computed by the same code that places the order. Nothing is saved. */
     @PostMapping("/quote")
     QuoteResponse quote(@Valid @RequestBody PlaceOrderRequest r, @AuthenticationPrincipal Jwt jwt) {
-        PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note());
+        PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note(),
+                r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor());
         var q = ordering.quote(TenantContext.require(), employee(jwt).id(), cmd);
         return new QuoteResponse(q.vendorId(), q.vendorName(), q.lines().stream().map(OrderController::line).toList(), MoneyDto.of(q.itemsTotal()),
                 MoneyDto.of(q.deliveryFee()), MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.companySubsidy()), MoneyDto.of(q.employeePays()), q.notes().stream().map(n -> new NoteResponse(n.policyId(), n.policyName(), n.scope(), n.kind(), n.value(), MoneyDto.of(n.amount()))).toList());
@@ -126,7 +135,8 @@ class OrderController {
     private static OrderResponse response(OrderView o) {
         return new OrderResponse(o.id(), o.employeeId(), o.employeeName(), o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(),
                 o.lines().stream().map(OrderController::line).toList(), MoneyDto.of(o.itemsTotal()), MoneyDto.of(o.deliveryFee()),
-                MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt());
+                MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt(),
+                o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor());
     }
 
     private static LineResponse line(OrderLineView l) {

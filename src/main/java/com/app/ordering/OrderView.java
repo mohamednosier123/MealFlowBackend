@@ -7,4 +7,6 @@ import java.util.UUID;
 
 public record OrderView(UUID id, UUID employeeId, String employeeName, UUID vendorId, String vendorName, OrderStatus status,
                         PaymentStatus paymentStatus, List<OrderLineView> lines, Money itemsTotal, Money deliveryFee,
-                        Money companySubsidy, Money employeePays, String note, Instant createdAt) {}
+                        Money companySubsidy, Money employeePays, String note, Instant createdAt,
+                        java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
+                        String deliveryLabel, String deliveryNote, Instant scheduledFor) {}

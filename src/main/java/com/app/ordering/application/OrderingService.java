@@ -158,7 +158,8 @@ class OrderingService implements OrderingApi {
         PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), employeeId, "order-" + orderId);
         Order order = orders.save(new Order(orderId, tenantId, employeeId, c.vendor().id(), c.vendor().name(), OrderStatus.SUBMITTED,
                 PaymentStatus.UNPAID, c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),
-                cmd.note(), idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey, charge.transactionId(), Instant.now(), null));
+                cmd.note(), idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey, charge.transactionId(), Instant.now(), null,
+                cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor()));
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED));
         return view(tenantId, order);
     }
@@ -229,6 +230,7 @@ class OrderingService implements OrderingApi {
     private OrderView view(UUID tenantId, Order o) {
         String name = company.findEmployee(tenantId, o.employeeId()).map(EmployeeView::fullName).orElse("");
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
-                o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt());
+                o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
+                o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor());
     }
 }

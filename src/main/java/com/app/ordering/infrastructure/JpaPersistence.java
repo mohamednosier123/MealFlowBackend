@@ -41,6 +41,11 @@ class OrderEntity {
     @Column(name = "company_subsidy", nullable = false) BigDecimal companySubsidy;
     @Column(name = "employee_pays", nullable = false) BigDecimal employeePays;
     String note;
+    @Column(name = "delivery_latitude") java.math.BigDecimal deliveryLatitude;
+    @Column(name = "delivery_longitude") java.math.BigDecimal deliveryLongitude;
+    @Column(name = "delivery_label") String deliveryLabel;
+    @Column(name = "delivery_note") String deliveryNote;
+    @Column(name = "scheduled_for") java.time.Instant scheduledFor;
     @Column(name = "idempotency_key") String idempotencyKey;
     @Column(name = "ledger_transaction_id", nullable = false) UUID ledgerTransactionId;
     @Version Long version;
@@ -54,13 +59,16 @@ class OrderEntity {
         e.id = o.id(); e.tenantId = o.tenantId(); e.employeeId = o.employeeId(); e.vendorId = o.vendorId(); e.vendorName = o.vendorName();
         e.status = o.status(); e.paymentStatus = o.paymentStatus(); e.itemsTotal = o.itemsTotal().amount(); e.deliveryFee = o.deliveryFee().amount();
         e.companySubsidy = o.companySubsidy().amount(); e.employeePays = o.employeePays().amount(); e.note = o.note();
+        e.deliveryLatitude = o.deliveryLatitude(); e.deliveryLongitude = o.deliveryLongitude();
+        e.deliveryLabel = o.deliveryLabel(); e.deliveryNote = o.deliveryNote(); e.scheduledFor = o.scheduledFor();
         e.idempotencyKey = o.idempotencyKey(); e.ledgerTransactionId = o.ledgerTransactionId(); e.createdAt = o.createdAt(); e.deliveredAt=o.deliveredAt();
         return e;
     }
 
     Order toDomain(List<OrderLineView> lines) {
         return new Order(id, tenantId, employeeId, vendorId, vendorName, status, paymentStatus, lines, money(itemsTotal), money(deliveryFee),
-                money(companySubsidy), money(employeePays), note, idempotencyKey, ledgerTransactionId, createdAt, deliveredAt);
+                money(companySubsidy), money(employeePays), note, idempotencyKey, ledgerTransactionId, createdAt, deliveredAt,
+                deliveryLatitude, deliveryLongitude, deliveryLabel, deliveryNote, scheduledFor);
     }
 
     private static Money money(BigDecimal v) { return Money.of(v, Money.EGP); }
