@@ -68,6 +68,19 @@ class DevDataSeeder implements ApplicationRunner {
                 + "select ?, e.id, s.service from company.employees e cross join (values ('MAINTENANCE'),('GIFTS'),('CLEANING'),('PANTRY')) as s(service) "
                 + "where e.tenant_id=? and e.email='coordinator@demo.local' on conflict do nothing", tenant, tenant);
 
+        // The repair workshop maintenance requests are assigned to, run by the same demo vendor manager.
+        UUID workshop = db.query("select id from vendor.vendors where tenant_id=? and type='MAINTENANCE'",
+                rs -> rs.next() ? rs.getObject(1, UUID.class) : null, tenant);
+        if (workshop == null) {
+            workshop = UUID.randomUUID();
+            db.update("insert into vendor.vendors(id,tenant_id,name,name_ar,name_en,type,active,delivery_fee,created_at) "
+                    + "values (?,?,?,?,?,?,true,0,now())",
+                    workshop, tenant, "Maintenance Workshop", "ورشة الصيانة", "Maintenance Workshop", "MAINTENANCE");
+        }
+        db.update("insert into vendor.vendor_managers(tenant_id,employee_id,vendor_id) "
+                + "select ?, e.id, ? from company.employees e where e.tenant_id=? and e.email='vendor@demo.local' "
+                + "on conflict do nothing", tenant, workshop, tenant);
+
         // Other modules add their own demo data when it is missing (each listener checks first).
         events.publishEvent(new DemoTenantSeeded(tenant));
         log.info("Dev data ready: root@mealflow.local, admin@demo.local, vendor@demo.local, employee@demo.local (password {})", PASSWORD);
