@@ -52,10 +52,10 @@ class OfficeRequestController {
     record EventView(String from, String to, OffsetDateTime at) {}
     record RequestView(UUID id, UUID employeeId, String employeeName, String name, String description, int quantity, String photoUrl, String note, UUID locationId, String locationName,
                        String locationNote, String paymentMethod, String status, String rejectReason, String alternative, BigDecimal approvedTotal, OffsetDateTime createdAt,
-                       OffsetDateTime deliveredAt, List<QuotationView> quotations, List<EventView> events) {}
+                       OffsetDateTime deliveredAt, List<QuotationView> quotations, List<EventView> events, Integer expectedMinutes, OffsetDateTime expectedAt, boolean free) {}
 
     private static final String SELECT = "select r.id,r.employee_id,e.full_name,r.name,r.description,r.quantity,r.photo_url,r.note,r.location_id,l.name,r.location_note,r.payment_method,r.status,"
-            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at "
+            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at,r.expected_minutes,r.expected_at,r.free "
             + "from office.requests r join company.employees e on e.id=r.employee_id join office.locations l on l.id=r.location_id ";
 
     private final OfficeSupport s;
@@ -172,13 +172,44 @@ class OfficeRequestController {
         return attach(c.tenant(), headers);
     }
 
+    record ReviewRequest(@Min(1) @Max(10080) Integer expectedMinutes) {}
+
+    /** Reviewing is also the moment the office boy says how long it will take, so "late" has an answer later. */
     @PostMapping("/provider/requests/{id}/review")
     @Transactional
-    RequestView review(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    RequestView review(@PathVariable UUID id, @RequestBody(required = false) ReviewRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
         var r = staffLock(c, id);
         move(c, r, "UNDER_REVIEW", c.actorForStaff(), null);
+        int minutes = body != null && body.expectedMinutes() != null ? body.expectedMinutes() : s.settings(c.tenant()).expectedPrepMinutes();
+        db.update("update office.requests set expected_minutes=?,expected_at=now() + (? || ' minutes')::interval where tenant_id=? and id=?",
+                minutes, String.valueOf(minutes), c.tenant(), id);
         s.notify(c.tenant(), List.of(r.employee()), "Your request is being reviewed", "جاري مراجعة طلبك", "", "", "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    /** The office boy can close a request nobody answers, instead of it sitting at PRICE_PROPOSED for ever. */
+    @PostMapping("/provider/requests/{id}/close")
+    @Transactional
+    RequestView close(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        String reason = body == null || body.reason() == null || body.reason().isBlank() ? "No answer from the employee" : body.reason();
+        move(c, r, "CANCELLED", c.actorForStaff(), reason);
+        db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED'", id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your request was closed", "طلبك اتقفل", reason, reason, "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
+    /** The company decides it pays for a sourced item, so the employee is not charged for it. */
+    @PostMapping("/provider/requests/{id}/free")
+    @Transactional
+    RequestView markFree(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.admin(jwt, auth);
+        db.update("update office.requests set free=true,updated_at=now() where tenant_id=? and id=?", c.tenant(), id);
+        s.audit(c, "OFFICE_REQUEST_MARKED_FREE", "OFFICE_REQUEST", id, "{}");
+        var r = lock(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "The company covers this item", "الشركة هتتحمل تكلفة الطلب", "", "", "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -313,7 +344,9 @@ class OfficeRequestController {
     private void deliver(OfficeSupport.Caller c, Locked r, OfficeRules.Actor actor) {
         BigDecimal total = db.query("select total from office.quotations where request_id=? and status='APPROVED'", (rs, n) -> rs.getBigDecimal(1), r.id()).stream().findFirst()
                 .orElseThrow(() -> new ConflictException("NO_APPROVED_PRICE: the employee has not approved a price"));
+        boolean free = Boolean.TRUE.equals(db.queryForObject("select free from office.requests where tenant_id=? and id=?", Boolean.class, c.tenant(), r.id()));
         move(c, r, "DELIVERED", actor, null);
+        if (free) return;                     // the company covers it: nothing reaches the employee's tab
         s.lockAccount(c.tenant(), r.employee());
         UUID charge = s.postCharge(c.tenant(), r.employee(), total, "REQUEST", r.id(), "request:" + r.id() + ":charge", c.userId(), "Product request");
         if (r.method().equals("IMMEDIATE")) s.recordPayment(c.tenant(), r.employee(), total, "IMMEDIATE", c.userId(), "Paid on delivery", "request:" + r.id() + ":immediate", charge);
@@ -324,7 +357,7 @@ class OfficeRequestController {
     private RequestView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new RequestView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getInt(6), rs.getString(7), rs.getString(8), (UUID) rs.getObject(9),
                 rs.getString(10), rs.getString(11), rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getBigDecimal(16), rs.getObject(17, OffsetDateTime.class),
-                rs.getObject(18, OffsetDateTime.class), List.of(), List.of());
+                rs.getObject(18, OffsetDateTime.class), List.of(), List.of(), rs.getObject(19, Integer.class), rs.getObject(20, OffsetDateTime.class), rs.getBoolean(21));
     }
 
     RequestView load(UUID tenant, UUID id) {
@@ -346,6 +379,6 @@ class OfficeRequestController {
                 rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
         return headers.stream().map(h -> new RequestView(h.id(), h.employeeId(), h.employeeName(), h.name(), h.description(), h.quantity(), h.photoUrl(), h.note(), h.locationId(), h.locationName(),
                 h.locationNote(), h.paymentMethod(), h.status(), h.rejectReason(), h.alternative(), h.approvedTotal() == null ? null : OfficeSupport.money(h.approvedTotal()), h.createdAt(), h.deliveredAt(),
-                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()))).toList();
+                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()), h.expectedMinutes(), h.expectedAt(), h.free())).toList();
     }
 }

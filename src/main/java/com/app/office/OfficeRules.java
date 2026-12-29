@@ -35,9 +35,9 @@ final class OfficeRules {
      * and any later change of price goes back through PRICE_PROPOSED.
      */
     private static final Map<String, Map<String, Set<Actor>>> REQUEST = Map.of(
-            "REQUESTED", Map.of("UNDER_REVIEW", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EA),
-            "UNDER_REVIEW", Map.of("PRICE_PROPOSED", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EA),
-            "PRICE_PROPOSED", Map.of("APPROVED", E, "UNDER_REVIEW", E, "PRICE_PROPOSED", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EA),
+            "REQUESTED", Map.of("UNDER_REVIEW", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EPA),
+            "UNDER_REVIEW", Map.of("PRICE_PROPOSED", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EPA),
+            "PRICE_PROPOSED", Map.of("APPROVED", E, "UNDER_REVIEW", E, "PRICE_PROPOSED", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EPA),
             "APPROVED", Map.of("PURCHASING", P, "CANCELLED", EA),
             "PURCHASING", Map.of("READY", P, "PRICE_PROPOSED", P, "UNAVAILABLE", P),
             "READY", Map.of("DELIVERED", EPA));

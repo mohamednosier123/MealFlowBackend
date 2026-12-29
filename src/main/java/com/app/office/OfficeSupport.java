@@ -35,7 +35,7 @@ class OfficeSupport {
         OfficeRules.Actor actorForStaff() { return admin() ? OfficeRules.Actor.ADMIN : OfficeRules.Actor.PROVIDER; }
     }
 
-    record Settings(boolean enabled, boolean payLater, boolean payImmediately, String period, DayOfWeek weekStart, BigDecimal defaultCreditLimit) {}
+    record Settings(boolean enabled, boolean payLater, boolean payImmediately, String period, DayOfWeek weekStart, BigDecimal defaultCreditLimit, int expectedPrepMinutes) {}
 
     final JdbcTemplate db;
     final CompanyApi company;
@@ -74,9 +74,9 @@ class OfficeSupport {
     // ---- settings
 
     Settings settings(UUID tenant) {
-        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit from office.settings where tenant_id=?",
-                (rs, n) -> new Settings(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4), DayOfWeek.valueOf(rs.getString(5)), rs.getBigDecimal(6)), tenant)
-                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null));
+        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes from office.settings where tenant_id=?",
+                (rs, n) -> new Settings(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4), DayOfWeek.valueOf(rs.getString(5)), rs.getBigDecimal(6), rs.getInt(7)), tenant)
+                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null, 60));
     }
 
     Settings requireEnabled(UUID tenant) {
