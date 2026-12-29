@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -88,6 +89,34 @@ class OfficeReportController {
     }
 
     /** The signed-in office boy's own numbers. */
+    /** The same numbers as a file the accountant can open: one section per table, a header line each, UTF-8 with a BOM so Excel reads Arabic. */
+    @GetMapping(value = "/admin/reports.csv", produces = "text/csv")
+    ResponseEntity<byte[]> reportCsv(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
+                                     @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        Report r = report(from, to, jwt, auth);
+        StringBuilder csv = new StringBuilder();
+        csv.append("section,key,label,quantity,amount\n");
+        r.salesByDay().forEach(d -> csv.append("day,").append(d.day()).append(",,").append(d.orders()).append(",").append(d.sales()).append('\n'));
+        r.salesByCategory().forEach(c -> csv.append("category,").append(q(c.category())).append(",,").append(c.quantity()).append(",").append(c.sales()).append('\n'));
+        r.topProducts().forEach(pr -> csv.append("product,").append(q(pr.product())).append(",,").append(pr.quantity()).append(",").append(pr.sales()).append('\n'));
+        r.lowStock().forEach(l -> csv.append("low_stock,").append(q(l.product())).append(",,").append(l.stockQty()).append(",").append(l.minStock()).append('\n'));
+        r.outstandingBalances().forEach(b -> csv.append("owed,").append(q(b.fullName())).append(",,").append(0).append(",").append(b.balance()).append('\n'));
+        r.collections().forEach(col -> csv.append("collected,").append(col.day()).append(",,").append(col.payments()).append(",").append(col.collected()).append('\n'));
+        r.providers().forEach(pv -> csv.append("provider,").append(q(pv.fullName())).append(",,").append(pv.completed()).append(",").append(pv.sales()).append('\n'));
+        byte[] bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+        byte[] body = csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] out = new byte[bom.length + body.length];
+        System.arraycopy(bom, 0, out, 0, bom.length);
+        System.arraycopy(body, 0, out, bom.length, body.length);
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"office-report-" + r.from() + "-" + r.to() + ".csv\"").body(out);
+    }
+
+    private static String q(String value) {
+        if (value == null) return "";
+        String v = value.replace("\"", "\"\"");
+        return v.contains(",") || v.contains("\"") ? "\"" + v + "\"" : v;
+    }
+
     @GetMapping("/provider/performance")
     Performance performance(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
