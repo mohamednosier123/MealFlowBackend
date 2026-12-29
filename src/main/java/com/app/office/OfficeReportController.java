@@ -30,8 +30,12 @@ class OfficeReportController {
     record CollectionRow(LocalDate day, BigDecimal collected, int payments) {}
     record ProviderRow(UUID employeeId, String fullName, int completed, int cancelled, int rejected, BigDecimal sales, Double avgPrepMinutes, Double avgDeliveryMinutes) {}
     record RequestStats(int total, int delivered, int rejectedOrUnavailable, int cancelled, int open, Double fulfilmentRate) {}
+    /** What the coffee and water contracts put into the pantry this period, and what they cost the company. */
+    record SubscriptionLine(String product, String vendor, int contracted, int delivered, BigDecimal invoiced) {}
+    record SubscriptionStats(int contracts, int due, int delivered, int open, BigDecimal invoiced, BigDecimal paid, BigDecimal outstanding, List<SubscriptionLine> lines) {}
     record Report(LocalDate from, LocalDate to, List<DayRow> salesByDay, List<CategoryRow> salesByCategory, List<ProductRow> topProducts, List<MovementRow> inventoryMovements,
-                  List<LowStockRow> lowStock, List<BalanceRow> outstandingBalances, List<CollectionRow> collections, List<ProviderRow> providers, RequestStats requests) {}
+                  List<LowStockRow> lowStock, List<BalanceRow> outstandingBalances, List<CollectionRow> collections, List<ProviderRow> providers, RequestStats requests,
+                  SubscriptionStats subscriptions) {}
     record Performance(int completed, BigDecimal totalSales, BigDecimal outstandingCollections, Double avgPrepMinutes, Double avgDeliveryMinutes, int cancelled) {}
 
     private final OfficeSupport s;
@@ -78,7 +82,31 @@ class OfficeReportController {
                     int decided = delivered + rs.getInt(3);
                     return new RequestStats(total, delivered, rs.getInt(3), rs.getInt(4), rs.getInt(5), decided == 0 ? null : (double) delivered / decided);
                 }, t, a, b).get(0);
-        return new Report(start, end, days, categories, top, movements, low, balances, collections, providers, rq);
+        var subs = subscriptionStats(t, start, end);
+        return new Report(start, end, days, categories, top, movements, low, balances, collections, providers, rq, subs);
+    }
+
+    /**
+     * The coffee and water contracts in the same report: what they brought into the pantry, what they cost, and what the company
+     * still owes. The quantities are the office boy's confirmed deliveries, so the pantry numbers are what actually arrived.
+     */
+    private SubscriptionStats subscriptionStats(UUID tenant, LocalDate start, LocalDate end) {
+        var counts = db.query("select count(*) from office.subscriptions where tenant_id=? and status='ACTIVE'", (rs, n) -> rs.getInt(1), tenant).get(0);
+        var totals = db.query("select count(*),count(*) filter (where d.status='CONFIRMED'),count(*) filter (where d.status='OPEN') "
+                        + "from office.subscription_deliveries d where d.tenant_id=? and d.due_on>=? and d.due_on<=?",
+                (rs, n) -> new Object[]{rs.getInt(1), rs.getInt(2), rs.getInt(3)}, tenant, start, end).get(0);
+        BigDecimal invoiced = db.queryForObject("select coalesce(sum(amount),0) from office.subscription_invoices where tenant_id=? and status<>'VOID' and issued_on>=? and issued_on<=?",
+                BigDecimal.class, tenant, start, end);
+        BigDecimal paid = db.queryForObject("select coalesce(sum(amount),0) from office.subscription_invoices where tenant_id=? and status='PAID' and paid_at>=? and paid_at<?",
+                BigDecimal.class, tenant, start.atStartOfDay(zone).toOffsetDateTime(), end.plusDays(1).atStartOfDay(zone).toOffsetDateTime());
+        BigDecimal outstanding = OfficeSupport.money(db.queryForObject("select coalesce(sum(amount),0) from office.company_account_entries where tenant_id=?", BigDecimal.class, tenant));
+        var lines = db.query("select p.name,s.vendor_name,coalesce(sum(d.ordered_quantity),0),coalesce(sum(d.delivered_quantity),0),coalesce(sum(i.amount),0) "
+                        + "from office.subscription_deliveries d join office.subscriptions s on s.id=d.subscription_id join office.products p on p.id=s.product_id "
+                        + "left join office.subscription_invoices i on i.delivery_id=d.id and i.status<>'VOID' "
+                        + "where d.tenant_id=? and d.due_on>=? and d.due_on<=? group by p.name,s.vendor_name order by 5 desc",
+                (rs, n) -> new SubscriptionLine(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getInt(4), OfficeSupport.money(rs.getBigDecimal(5))), tenant, start, end);
+        return new SubscriptionStats(counts, (Integer) totals[0], (Integer) totals[1], (Integer) totals[2],
+                OfficeSupport.money(invoiced), OfficeSupport.money(paid), outstanding, lines);
     }
 
     /** Averages come back from PostgreSQL as numeric; null when there is nothing to average. */
