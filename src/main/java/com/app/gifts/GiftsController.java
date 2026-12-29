@@ -176,6 +176,13 @@ class GiftsController {
         var locked = lock(c.tenant(), id);
         String reason = body == null || body.reason() == null || body.reason().isBlank() ? "Cancelled by the administrator" : body.reason().trim();
         if (!GiftRules.campaignMove(locked.status(), "CANCELLED", GiftRules.Actor.ADMIN)) throw new ConflictException("INVALID_TRANSITION: " + locked.status() + " -> CANCELLED");
+        // once the supplier has been paid, cancelling here would take the company's bill away while the money is already out:
+        // that has to be a decision finance makes, not a button on the campaign
+        if (locked.settlementId() != null) {
+            String paid = db.query("select status from vendor_settlements where tenant_id=? and id=?",
+                    (rs, n) -> rs.getString(1), c.tenant(), locked.settlementId()).stream().findFirst().orElse(null);
+            if ("PAID".equals(paid)) throw new ConflictException("SETTLEMENT_PAID: the supplier was already paid for this campaign, so finance has to reverse it");
+        }
         db.update("update gifts.campaigns set status='CANCELLED',cancel_reason=?,cancelled_at=now(),updated_at=now() where tenant_id=? and id=?", reason, c.tenant(), id);
         db.update("update gifts.quotes set status='SUPERSEDED',decided_at=now() where campaign_id=? and status='PROPOSED'", id);
         event(c, id, locked.status(), "CANCELLED", reason);
@@ -368,10 +375,11 @@ class GiftsController {
         LocalDate end = to == null ? LocalDate.now(s.zone()) : to, start = from == null ? end.minusDays(89) : from;
         // the margin is earned when the company commits, so the window is the approval date, not the delivery date
         OffsetDateTime windowStart = start.atStartOfDay(s.zone()).toOffsetDateTime(), windowEnd = end.plusDays(1).atStartOfDay(s.zone()).toOffsetDateTime();
+        // a campaign whose settlement was voided never earned the platform anything, so it is left out of the total
         List<PlatformMargin> rows = db.query("select c.id,c.occasion,c.occasion_label,c.item_name,"
                         + "(select q.supplier_name from gifts.quotes q where q.id=c.approved_quote_id),c.status,c.approved_total,c.margin_rate,c.margin_amount,c.supplier_net,"
-                        + "c.settlement_id,c.approved_at from gifts.campaigns c "
-                        + "where c.tenant_id=? and c.approved_at >= ? and c.approved_at < ? order by c.approved_at desc limit 500",
+                        + "c.settlement_id,c.approved_at from gifts.campaigns c left join vendor_settlements v on v.id=c.settlement_id "
+                        + "where c.tenant_id=? and c.approved_at >= ? and c.approved_at < ? and coalesce(v.status,'') <> 'VOID' order by c.approved_at desc limit 500",
                 (rs, n) -> new PlatformMargin((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6),
                         GiftRules.money(rs.getBigDecimal(7)), rs.getBigDecimal(8), GiftRules.money(rs.getBigDecimal(9)), GiftRules.money(rs.getBigDecimal(10)),
                         (UUID) rs.getObject(11), rs.getObject(12, OffsetDateTime.class)), tenant, windowStart, windowEnd);

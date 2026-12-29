@@ -28,7 +28,9 @@ delivery date - because a company of 100-300 people needs to raise the gift in t
   administrator may override it for one campaign, and the platform's own report of what it earns is
   `GET /api/v1/gifts/platform/margins` (super administrator only).
 - The supplier is paid `total - margin` through the existing settlement screen, where the commission is recorded. Cancelling a
-  campaign voids the draft settlement, so nothing is left dangling and the source is freed.
+  campaign voids the draft settlement, so nothing is left dangling and the source is freed. Once finance has actually paid the
+  supplier, the campaign cannot be cancelled any more: that has to be a reversal finance makes, not a button on the campaign.
+- A campaign whose settlement was voided never earned the platform anything, so the platform's margin report leaves it out.
 
 ## Suppliers
 
