@@ -37,7 +37,7 @@ class SecurityConfig {
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/v1/images/**").permitAll()
                         // a short product clip for a public submission form; nothing here is tenant data
-                        .requestMatchers(org.springframework.http.HttpMethod.GET, "/media/**").permitAll()
+                        .requestMatchers(org.springframework.http.HttpMethod.GET, org.springframework.http.HttpMethod.HEAD, "/media/**").permitAll()
                         .requestMatchers("/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password", "/actuator/health/**", "/actuator/prometheus", "/api/v1/payments/webhooks/**").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
