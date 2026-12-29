@@ -54,6 +54,14 @@ class VendorService implements VendorApi {
     }
 
     @Override
+    public void setPrepMinutes(UUID tenantId, UUID vendorId, Integer minutes) {
+        Vendor v = vendor(tenantId, vendorId);
+        if (minutes != null && (minutes < 5 || minutes > 240))
+            throw new com.app.shared.DomainException("Preparation time must be between 5 and 240 minutes");
+        repo.save(tenantId, new Vendor(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.descriptionAr(), v.descriptionEn(), v.deliveryFee(), v.active(), v.phone(), minutes));
+    }
+
+    @Override
     public void setPhone(UUID tenantId, UUID vendorId, String phone) {
         Vendor v = vendor(tenantId, vendorId);
         String clean = phone == null ? null : phone.replaceAll("[^+0-9]", "");

@@ -82,6 +82,15 @@ class VendorController {
         vendors.setPhone(TenantContext.require(), id, r.phone());
     }
 
+    record PrepMinutesRequest(Integer minutes) {}
+
+    @PatchMapping("/vendors/{id}/prep-minutes")
+    @PreAuthorize(MANAGERS)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void prepMinutes(@PathVariable UUID id, @RequestBody PrepMinutesRequest r) {
+        vendors.setPrepMinutes(TenantContext.require(), id, r.minutes());
+    }
+
     @PatchMapping("/vendors/{id}/active")
     @PreAuthorize(MANAGERS)
     void setActive(@PathVariable UUID id, @RequestBody ActiveRequest r) {

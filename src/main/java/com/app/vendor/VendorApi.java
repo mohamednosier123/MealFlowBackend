@@ -19,6 +19,9 @@ public interface VendorApi {
                             String descriptionAr, String descriptionEn, Money deliveryFee);
     /** The number employees can call. Null or blank removes it. */
     void setPhone(UUID tenantId, UUID vendorId, String phone);
+
+    /** How long the restaurant needs from order to ready. Null clears it, so the app hides the line. */
+    void setPrepMinutes(UUID tenantId, UUID vendorId, Integer minutes);
     void setVendorActive(UUID tenantId, UUID vendorId, boolean active);
     List<VendorView> listVendors(UUID tenantId);
     Optional<VendorView> findVendor(UUID tenantId, UUID vendorId);
