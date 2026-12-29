@@ -128,7 +128,7 @@ class SubsidyEngineTests {
                 line("b", ServiceType.EXTERNAL_ORDER, "i2", "c", "s", "50")), List.of(twenty));
         assertEquals(egp("12"), q.totalSubsidy());
         assertEquals(egp("138"), q.employeePays());
-        assertTrue(q.notes().stream().anyMatch(n -> n.contains("reduced")));
+        assertTrue(q.notes().stream().anyMatch(n -> "LIMIT_CAP".equals(n.kind())));
     }
 
     @Test
