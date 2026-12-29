@@ -68,9 +68,19 @@ class DeliveryController {
     @PostMapping("/orders/{orderId}/delivery/assign")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')")
     @org.springframework.transaction.annotation.Transactional
-    TrackingView assign(@PathVariable UUID orderId,@Valid @RequestBody AssignRequest r,@AuthenticationPrincipal Jwt jwt){
+    TrackingView assign(@PathVariable UUID orderId,@Valid @RequestBody AssignRequest r,@AuthenticationPrincipal Jwt jwt,org.springframework.security.core.Authentication auth){
         UUID tenant=TenantContext.require();
         OrderView order=orders.findOrder(tenant,orderId).orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+        boolean companyAdmin=auth.getAuthorities().stream().anyMatch(a->a.getAuthority().equals("ROLE_COMPANY_ADMIN"));
+        if(!companyAdmin){
+            UUID employeeId=db.query("select id from company.employees where tenant_id=? and user_id=?",
+                (rs,n)->rs.getObject(1,UUID.class),tenant,UUID.fromString(jwt.getSubject())).stream().findFirst()
+                .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"No employee record"));
+            Integer manages=db.queryForObject("select count(*) from vendor.vendor_managers where tenant_id=? and employee_id=? and vendor_id=?",
+                Integer.class,tenant,employeeId,order.vendorId());
+            if(manages==null||manages==0)
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"This order is not from a restaurant you manage");
+        }
         if(order.status()!=com.app.ordering.OrderStatus.READY)
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Order is not ready for delivery assignment");
         Integer driverExists=db.queryForObject("select count(*) from identity.users u join identity.user_roles ur on ur.user_id=u.id where u.id=? and u.tenant_id=? and u.active=true and ur.role='DRIVER'",
