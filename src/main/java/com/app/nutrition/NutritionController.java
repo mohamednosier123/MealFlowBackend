@@ -115,7 +115,7 @@ class NutritionController {
         return db.query("""
             select i.id,i.vendor_id,v.name,i.name,i.description,i.price,n.calories_kcal,n.protein_g,
                    coalesce(n.dietary_tags,'{}'),coalesce(n.allergens,'{}'),
-                   case when coalesce(mine.orders,0)>0 then 'You ordered this before' when coalesce(pop.orders,0)>0 then 'Popular with your company' else 'Suggested menu item' end
+                   case when coalesce(mine.orders,0)>0 then 'REPEAT' when coalesce(pop.orders,0)>0 then 'POPULAR' else 'SUGGESTED' end
             from vendor.menu_items i join vendor.vendors v on v.id=i.vendor_id and v.tenant_id=i.tenant_id
             left join vendor.menu_item_nutrition n on n.tenant_id=i.tenant_id and n.menu_item_id=i.id
             left join (select oi.item_id,count(*) orders from ordering.order_items oi join ordering.orders o on o.id=oi.order_id
