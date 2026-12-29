@@ -6,6 +6,8 @@ import com.app.shared.NotFoundException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -37,9 +39,10 @@ import org.springframework.web.bind.annotation.RestController;
 class OfficeCatalogController {
 
     record SettingsView(boolean enabled, boolean payLaterEnabled, boolean payImmediatelyEnabled, String settlementPeriod, String weekStart, BigDecimal defaultCreditLimit, int expectedPrepMinutes,
-                         boolean allowCashToProvider, boolean allowCreditWeek, boolean allowCreditMonth) {}
+                         boolean allowCashToProvider, boolean allowCreditWeek, boolean allowCreditMonth, BigDecimal platformRateCompany, BigDecimal platformRateProvider) {}
     record SettingsRequest(boolean enabled, boolean payLaterEnabled, boolean payImmediatelyEnabled, @NotBlank String settlementPeriod, String weekStart, @PositiveOrZero BigDecimal defaultCreditLimit, @Min(1) @Max(10080) Integer expectedPrepMinutes,
-                         Boolean allowCashToProvider, Boolean allowCreditWeek, Boolean allowCreditMonth) {}
+                         Boolean allowCashToProvider, Boolean allowCreditWeek, Boolean allowCreditMonth,
+                         @DecimalMin("0.0") @DecimalMax("1.0") BigDecimal platformRateCompany, @DecimalMin("0.0") @DecimalMax("1.0") BigDecimal platformRateProvider) {}
     record LocationView(UUID id, UUID parentId, String name, String path, String kind) {}
     record LocationRequest(UUID parentId, @NotBlank @Size(max = 120) String name, @Size(max = 16) String kind, Boolean active) {}
     record CategoryView(UUID id, String name, int sortOrder) {}
@@ -78,22 +81,25 @@ class OfficeCatalogController {
         if (!r.payLaterEnabled() && !r.payImmediatelyEnabled()) throw new DomainException("PAYMENT_METHOD_REQUIRED: allow at least one way to pay");
         var old = s.settings(c.tenant());
         int prep = r.expectedPrepMinutes() == null ? old.expectedPrepMinutes() : r.expectedPrepMinutes();
-        db.update("insert into office.settings(tenant_id,enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes,allow_cash_to_provider,allow_credit_week,allow_credit_month,updated_at) values (?,?,?,?,?,?,?,?,?,?,?,now()) "
+        db.update("insert into office.settings(tenant_id,enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes,allow_cash_to_provider,allow_credit_week,allow_credit_month,platform_rate_company,platform_rate_provider,updated_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,now()) "
                 + "on conflict (tenant_id) do update set enabled=excluded.enabled,pay_later_enabled=excluded.pay_later_enabled,pay_immediately_enabled=excluded.pay_immediately_enabled,"
                 + "settlement_period=excluded.settlement_period,week_start=excluded.week_start,default_credit_limit=excluded.default_credit_limit,"
                 + "expected_prep_minutes=excluded.expected_prep_minutes,allow_cash_to_provider=excluded.allow_cash_to_provider,"
-                + "allow_credit_week=excluded.allow_credit_week,allow_credit_month=excluded.allow_credit_month,updated_at=now()",
+                + "allow_credit_week=excluded.allow_credit_week,allow_credit_month=excluded.allow_credit_month,"
+                + "platform_rate_company=excluded.platform_rate_company,platform_rate_provider=excluded.platform_rate_provider,updated_at=now()",
                 c.tenant(), r.enabled(), r.payLaterEnabled(), r.payImmediatelyEnabled(), r.settlementPeriod(), week.name(), r.defaultCreditLimit(), prep,
                 r.allowCashToProvider() == null ? old.allowCashToProvider() : r.allowCashToProvider(),
                 r.allowCreditWeek() == null ? old.allowCreditWeek() : r.allowCreditWeek(),
-                r.allowCreditMonth() == null ? old.allowCreditMonth() : r.allowCreditMonth());
+                r.allowCreditMonth() == null ? old.allowCreditMonth() : r.allowCreditMonth(),
+                r.platformRateCompany() == null ? old.platformRateCompany() : r.platformRateCompany(),
+                r.platformRateProvider() == null ? old.platformRateProvider() : r.platformRateProvider());
         s.audit(c, "OFFICE_SETTINGS_CHANGED", "OFFICE_SETTINGS", c.tenant(), "{\"enabled\":" + r.enabled() + ",\"period\":\"" + r.settlementPeriod() + "\"}");
         return view(s.settings(c.tenant()));
     }
 
     private static SettingsView view(OfficeSupport.Settings x) {
         return new SettingsView(x.enabled(), x.payLater(), x.payImmediately(), x.period(), x.weekStart().name(), x.defaultCreditLimit(), x.expectedPrepMinutes(),
-                x.allowCashToProvider(), x.allowCreditWeek(), x.allowCreditMonth());
+                x.allowCashToProvider(), x.allowCreditWeek(), x.allowCreditMonth(), x.platformRateCompany(), x.platformRateProvider());
     }
 
     // ---- locations

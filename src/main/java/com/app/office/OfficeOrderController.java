@@ -239,12 +239,14 @@ class OfficeOrderController {
             if (provider != null) {
                 java.time.LocalDate due = db.query("select due_date from office.orders where tenant_id=? and id=?", (rs, n) -> rs.getObject(1, java.time.LocalDate.class), c.tenant(), id).stream().findFirst().orElse(null);
                 s.providerCredit(c.tenant(), owner, provider, id, total, method, due == null ? java.time.LocalDate.now() : due, c.userId());
+                s.recordPlatformFee(c.tenant(), "PROVIDER", "ORDER", id, total, s.settings(c.tenant()).platformRateProvider());
                 s.notify(c.tenant(), List.of(owner), method.equals("CASH") ? "Cash recorded for your order" : "Your order is on credit with the office boy",
                         method.equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي", "", "", "OFFICE_ORDER", id);
             }
         } else if (to.equals("DELIVERED") && total.signum() > 0) {
             s.lockAccount(c.tenant(), owner);
             UUID charge = s.postCharge(c.tenant(), owner, total, "ORDER", id, "order:" + id + ":charge", c.userId(), "Office order");
+            s.recordPlatformFee(c.tenant(), "COMPANY", "ORDER", id, total, s.settings(c.tenant()).platformRateCompany());
             if (method.equals("IMMEDIATE")) s.recordPayment(c.tenant(), owner, total, "IMMEDIATE", c.userId(), "Paid on delivery", "order:" + id + ":immediate", charge);
         }
         notifyStatus(c, owner, location, id, from, to, actor);

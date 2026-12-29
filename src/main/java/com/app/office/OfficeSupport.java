@@ -37,7 +37,8 @@ class OfficeSupport {
     }
 
     record Settings(boolean enabled, boolean payLater, boolean payImmediately, String period, DayOfWeek weekStart, BigDecimal defaultCreditLimit, int expectedPrepMinutes,
-                    boolean allowCashToProvider, boolean allowCreditWeek, boolean allowCreditMonth) {}
+                    boolean allowCashToProvider, boolean allowCreditWeek, boolean allowCreditMonth,
+                    BigDecimal platformRateCompany, BigDecimal platformRateProvider) {}
 
     final JdbcTemplate db;
     final CompanyApi company;
@@ -76,10 +77,10 @@ class OfficeSupport {
     // ---- settings
 
     Settings settings(UUID tenant) {
-        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes,allow_cash_to_provider,allow_credit_week,allow_credit_month from office.settings where tenant_id=?",
+        return db.query("select enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes,allow_cash_to_provider,allow_credit_week,allow_credit_month,platform_rate_company,platform_rate_provider from office.settings where tenant_id=?",
                 (rs, n) -> new Settings(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4), DayOfWeek.valueOf(rs.getString(5)), rs.getBigDecimal(6), rs.getInt(7),
-                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), tenant)
-                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null, 60, true, true, false));
+                        rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10), rs.getBigDecimal(11), rs.getBigDecimal(12)), tenant)
+                .stream().findFirst().orElse(new Settings(false, true, true, "WEEKLY", DayOfWeek.SATURDAY, null, 60, true, true, false, BigDecimal.ZERO, BigDecimal.ZERO));
     }
 
     Settings requireEnabled(UUID tenant) {
@@ -150,6 +151,16 @@ class OfficeSupport {
         if (left == null) return;
         db.update("insert into office.inventory_transactions(id,tenant_id,product_id,delta,balance_after,reason,ref_type,ref_id,by_user) values (?,?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(), tenant, productId, qty, left, reason, refType, refId, by);
+    }
+
+    // ---- what the platform earns
+
+    /** Records the platform's cut on one side of a sale. The rate comes from the settings, never from a constant. */
+    void recordPlatformFee(UUID tenant, String side, String refType, UUID refId, BigDecimal base, BigDecimal rate) {
+        if (rate == null || rate.signum() <= 0 || base == null || base.signum() <= 0) return;
+        BigDecimal fee = base.multiply(rate).setScale(2, RoundingMode.HALF_EVEN);
+        db.update("insert into office.platform_fees(id,tenant_id,side,ref_type,ref_id,base_amount,rate,fee_amount) values (?,?,?,?,?,?,?,?) on conflict (tenant_id,side,ref_type,ref_id) do nothing",
+                UUID.randomUUID(), tenant, side, refType, refId, base, rate, fee);
     }
 
     // ---- credit with the office boy
