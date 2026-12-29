@@ -93,6 +93,14 @@ class VendorController {
     @PreAuthorize(MANAGERS)
     @ResponseStatus(HttpStatus.CREATED)
     void addManager(@PathVariable UUID id, @RequestBody ManagerRequest r) {
+        // Only someone who actually holds the restaurant manager role can be put in charge of a restaurant.
+        Integer has = db.queryForObject(
+                "select count(*) from identity.user_roles ur join company.employees e on e.user_id = ur.user_id and e.tenant_id = ? where e.id = ? and ur.role = 'VENDOR_MANAGER'",
+                Integer.class, TenantContext.require(), r.employeeId());
+        if (has == null || has == 0) {
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "That employee is not a restaurant manager. Give them the role first.");
+        }
         db.update("insert into vendor.vendor_managers(tenant_id, employee_id, vendor_id) values(?,?,?) on conflict do nothing",
                 TenantContext.require(), r.employeeId(), id);
     }
