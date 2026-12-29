@@ -34,7 +34,9 @@ class GiftsSupport {
         boolean admin() { return roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN"); }
         boolean superAdmin() { return roles.contains("SUPER_ADMIN"); }
         boolean provider() { return roles.contains("OFFICE_PROVIDER"); }
-        GiftRules.Actor actor() { return admin() ? GiftRules.Actor.ADMIN : GiftRules.Actor.PROVIDER; }
+        /** Runs a service for the company (gifts, cleaning, pantry, maintenance) without the budget: approves no money. */
+        boolean coordinator() { return roles.contains("SERVICE_COORDINATOR"); }
+        GiftRules.Actor actor() { return admin() || coordinator() ? GiftRules.Actor.ADMIN : GiftRules.Actor.PROVIDER; }
     }
 
     final JdbcTemplate db;
@@ -81,7 +83,17 @@ class GiftsSupport {
     /** Whoever may quote, receive and hand out: the office boy, or an administrator acting for him. */
     Caller staff(Jwt jwt, Authentication auth) {
         Caller c = caller(jwt, auth);
-        if (!c.admin() && !c.provider()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        if (!c.admin() && !c.provider() && !c.coordinator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        return c;
+    }
+
+    /**
+     * Runs the campaign: raises it, hands it to a supplier, cancels it. Approving a quotation commits the company's money and
+     * stays with the administrator, so this is deliberately not the same gate as {@link #admin}.
+     */
+    Caller manage(Jwt jwt, Authentication auth) {
+        Caller c = caller(jwt, auth);
+        if (!c.admin() && !c.coordinator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Company administrators or the service coordinator only");
         return c;
     }
 

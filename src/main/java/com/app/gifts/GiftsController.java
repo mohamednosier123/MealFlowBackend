@@ -115,7 +115,7 @@ class GiftsController {
     @PostMapping("/campaigns")
     @Transactional
     ResponseEntity<CampaignView> create(@Valid @RequestBody CreateCampaign r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.admin(jwt, auth);
+        var c = s.manage(jwt, auth);
         String occasion = r.occasion().trim().toUpperCase();
         if (!GiftRules.OCCASIONS.contains(occasion)) throw new DomainException("OCCASION_INVALID: use RAMADAN, EID, SHAM_EL_NESSIM, BIRTHDAY or OTHER");
         if (occasion.equals("OTHER") && (r.occasionLabel() == null || r.occasionLabel().isBlank())) throw new DomainException("OCCASION_LABEL_REQUIRED: name the occasion");
@@ -172,7 +172,7 @@ class GiftsController {
     @PostMapping("/campaigns/{id}/cancel")
     @Transactional
     CampaignView cancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.admin(jwt, auth);
+        var c = s.manage(jwt, auth);
         var locked = lock(c.tenant(), id);
         String reason = body == null || body.reason() == null || body.reason().isBlank() ? "Cancelled by the administrator" : body.reason().trim();
         if (!GiftRules.campaignMove(locked.status(), "CANCELLED", GiftRules.Actor.ADMIN)) throw new ConflictException("INVALID_TRANSITION: " + locked.status() + " -> CANCELLED");
@@ -269,7 +269,7 @@ class GiftsController {
     @Transactional
     CampaignView decline(@PathVariable UUID id, @PathVariable UUID quoteId, @RequestBody(required = false) ReasonRequest body,
                          @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.admin(jwt, auth);
+        var c = s.manage(jwt, auth);
         var locked = lock(c.tenant(), id);
         if (!GiftRules.campaignMove(locked.status(), "DRAFT", GiftRules.Actor.ADMIN)) throw new ConflictException("INVALID_TRANSITION: " + locked.status() + " -> DRAFT");
         int n = db.update("update gifts.quotes set status='DECLINED',decided_by=?,decided_at=now() where id=? and campaign_id=? and status='PROPOSED'", c.userId(), quoteId, id);
