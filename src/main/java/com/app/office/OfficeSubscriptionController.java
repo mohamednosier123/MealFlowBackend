@@ -15,7 +15,6 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -138,12 +137,12 @@ class OfficeSubscriptionController {
     /** Raises this month's order now instead of waiting for the scheduler's run: useful when the day was missed or for a demo. */
     @PostMapping("/admin/subscriptions/{id}/raise")
     @Transactional
-    Map<String, Object> raiseNow(@PathVariable UUID id, @RequestParam(required = false) String month, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    DeliveryView raiseNow(@PathVariable UUID id, @RequestParam(required = false) String month, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.admin(jwt, auth);
         LocalDate target = month == null || month.isBlank() ? LocalDate.now() : YearMonth.parse(month).atDay(1);
         var raised = subscriptions.raise(c.tenant(), id, target, c.userId());
         if (raised.isEmpty()) throw new ConflictException("NOTHING_TO_RAISE: the contract is not running this month, or this month's order already exists");
-        return Map.of("deliveryId", raised.get().toString(), "month", YearMonth.from(target).toString());
+        return loadDelivery(c.tenant(), raised.get());
     }
 
     // ---- administrator: deliveries, invoices, the company account
