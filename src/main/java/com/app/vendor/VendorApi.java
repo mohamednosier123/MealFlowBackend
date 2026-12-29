@@ -11,8 +11,12 @@ import java.util.UUID;
  * integrated. Every read takes the tenant id explicitly.
  */
 public interface VendorApi {
-    /** name is the combined display string; nameAr and nameEn are the two names a client shows, either may be null. */
-    VendorView createVendor(UUID tenantId, String name, String nameAr, String nameEn, VendorType type, String description, Money deliveryFee);
+    /**
+     * name is the combined display string; nameAr/nameEn and descriptionAr/descriptionEn are the two wordings a client
+     * shows, either side may be null.
+     */
+    VendorView createVendor(UUID tenantId, String name, String nameAr, String nameEn, VendorType type, String description,
+                            String descriptionAr, String descriptionEn, Money deliveryFee);
     /** The number employees can call. Null or blank removes it. */
     void setPhone(UUID tenantId, UUID vendorId, String phone);
     void setVendorActive(UUID tenantId, UUID vendorId, boolean active);
@@ -26,9 +30,14 @@ public interface VendorApi {
     /** Fails with NOT_FOUND if any id is not an item of this vendor in this tenant. */
     List<PricedItem> priceItems(UUID tenantId, UUID vendorId, Collection<UUID> itemIds);
 
-    /** Writes the combined name only; callers that know both languages pass them explicitly. */
+    /** Writes the combined strings only; callers that know both languages pass them explicitly. */
     default VendorView createVendor(UUID tenantId, String name, VendorType type, String description, Money deliveryFee) {
-        return createVendor(tenantId, name, null, null, type, description, deliveryFee);
+        return createVendor(tenantId, name, null, null, type, description, null, null, deliveryFee);
+    }
+
+    /** Keeps the two names but no per-language description. */
+    default VendorView createVendor(UUID tenantId, String name, String nameAr, String nameEn, VendorType type, String description, Money deliveryFee) {
+        return createVendor(tenantId, name, nameAr, nameEn, type, description, null, null, deliveryFee);
     }
 
     default CategoryView addCategory(UUID tenantId, UUID vendorId, String name) {

@@ -7,16 +7,17 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
+ * descriptionAr and descriptionEn are the two descriptions a client picks between, the same rule as the names.
  * A catalog vendor. "name" is the combined display name kept for anything that reads a single string; nameAr and nameEn are
  * the two names the app picks between, so an Arabic screen shows the Arabic name and a Latin brand name stays Latin.
  */
-public record Vendor(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, Money deliveryFee, boolean active, String phone) {
+public record Vendor(UUID id, String name, String nameAr, String nameEn, VendorType type, String description, String descriptionAr, String descriptionEn, Money deliveryFee, boolean active, String phone) {
     public Vendor(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active) {
-        this(id, name, null, null, type, description, deliveryFee, active, null);
+        this(id, name, null, null, type, description, null, null, deliveryFee, active, null);
     }
 
     public Vendor(UUID id, String name, VendorType type, String description, Money deliveryFee, boolean active, String phone) {
-        this(id, name, null, null, type, description, deliveryFee, active, phone);
+        this(id, name, null, null, type, description, null, null, deliveryFee, active, phone);
     }
 
     public Vendor {

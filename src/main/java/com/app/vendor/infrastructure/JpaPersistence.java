@@ -30,6 +30,8 @@ class VendorEntity {
     @Column(name = "name_en") String nameEn;
     @Enumerated(EnumType.STRING) @Column(nullable = false) VendorType type;
     String description;
+    @Column(name = "description_ar") String descriptionAr;
+    @Column(name = "description_en") String descriptionEn;
     @Column(name = "delivery_fee", nullable = false) BigDecimal deliveryFee;
     @Column(nullable = false) boolean active;
     String phone;
@@ -39,11 +41,11 @@ class VendorEntity {
     static VendorEntity from(UUID tenantId, Vendor v) {
         VendorEntity e = new VendorEntity();
         e.id = v.id(); e.tenantId = tenantId; e.name = v.name(); e.nameAr = v.nameAr(); e.nameEn = v.nameEn();
-        e.type = v.type(); e.description = v.description();
+        e.type = v.type(); e.description = v.description(); e.descriptionAr = v.descriptionAr(); e.descriptionEn = v.descriptionEn();
         e.deliveryFee = v.deliveryFee().amount(); e.active = v.active(); e.phone = v.phone();
         return e;
     }
-    Vendor toDomain() { return new Vendor(id, name, nameAr, nameEn, type, description, Money.of(deliveryFee, Money.EGP), active, phone); }
+    Vendor toDomain() { return new Vendor(id, name, nameAr, nameEn, type, description, descriptionAr, descriptionEn, Money.of(deliveryFee, Money.EGP), active, phone); }
 }
 
 @Entity

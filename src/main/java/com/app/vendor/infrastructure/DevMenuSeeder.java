@@ -31,7 +31,7 @@ class DevMenuSeeder {
         boolean hasCoffee = vendors.listVendors(t).stream().anyMatch(v -> v.name().toLowerCase().contains("coffee corner"));
 
         if (!hasBeshendy) {
-            VendorView v = vendors.createVendor(t, "بشندي Beshendy", "بشندي", "Beshendy", VendorType.RESTAURANT, "فطار مصري وساندوتشات - Egyptian breakfast", Money.egp("20"));
+            VendorView v = vendors.createVendor(t, "بشندي Beshendy", "بشندي", "Beshendy", VendorType.RESTAURANT, "فطار مصري وساندوتشات", "فطار مصري وساندوتشات", "Egyptian breakfast and sandwiches", Money.egp("20"));
             vendors.setPhone(t, v.id(), "+201000000001");   // demo number
             UUID breakfast = vendors.addCategory(t, v.id(), "فطار Breakfast", "فطار", "Breakfast").id();
             UUID drinks = vendors.addCategory(t, v.id(), "مشروبات Drinks", "مشروبات", "Drinks").id();
@@ -44,7 +44,7 @@ class DevMenuSeeder {
             vendors.addItem(t, v.id(), drinks, "عصير برتقال Fresh orange juice", "عصير برتقال", "Fresh orange juice", null, Money.egp("30"), null);
         }
         if (!hasCoffee) {
-            VendorView v = vendors.createVendor(t, "Demo Coffee Corner", "كوفي كورنر", "Demo Coffee Corner", VendorType.COFFEE_SHOP, "Coffee, cold drinks and pastries", Money.egp("10"));
+            VendorView v = vendors.createVendor(t, "Demo Coffee Corner", "كوفي كورنر", "Demo Coffee Corner", VendorType.COFFEE_SHOP, "قهوة ومشروبات باردة ومخبوزات", "قهوة ومشروبات باردة ومخبوزات", "Coffee, cold drinks and pastries", Money.egp("10"));
             vendors.setPhone(t, v.id(), "+201000000002");   // demo number
             UUID hot = vendors.addCategory(t, v.id(), "مشروبات ساخنة Hot drinks", "مشروبات ساخنة", "Hot drinks").id();
             UUID cold = vendors.addCategory(t, v.id(), "مشروبات باردة Cold drinks", "مشروبات باردة", "Cold drinks").id();

@@ -35,9 +35,14 @@ class VendorService implements VendorApi {
     VendorService(VendorRepository repo) { this.repo = repo; }
 
     @Override
-    public VendorView createVendor(UUID tenantId, String name, String nameAr, String nameEn, VendorType type, String description, Money deliveryFee) {
+    public VendorView createVendor(UUID tenantId, String name, String nameAr, String nameEn, VendorType type, String description, String descriptionAr, String descriptionEn, Money deliveryFee) {
         if (repo.vendorNameExists(tenantId, name)) throw new ConflictException("A vendor with this name already exists");
-        return view(repo.save(tenantId, new Vendor(UUID.randomUUID(), name.trim(), clean(nameAr), clean(nameEn), type, description, deliveryFee, true, null)));
+        return view(repo.save(tenantId, new Vendor(UUID.randomUUID(), name.trim(), clean(nameAr), clean(nameEn), type, clean(description), clean(descriptionAr), clean(descriptionEn), deliveryFee, true, null)));
+    }
+
+    @Override
+    public VendorView createVendor(UUID tenantId, String name, String nameAr, String nameEn, VendorType type, String description, Money deliveryFee) {
+        return createVendor(tenantId, name, nameAr, nameEn, type, description, null, null, deliveryFee);
     }
 
     private static String clean(String s) { return s == null || s.isBlank() ? null : s.trim(); }
@@ -45,7 +50,7 @@ class VendorService implements VendorApi {
     @Override
     public void setVendorActive(UUID tenantId, UUID vendorId, boolean active) {
         Vendor v = vendor(tenantId, vendorId);
-        repo.save(tenantId, new Vendor(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.deliveryFee(), active, v.phone()));
+        repo.save(tenantId, new Vendor(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.descriptionAr(), v.descriptionEn(), v.deliveryFee(), active, v.phone()));
     }
 
     @Override
@@ -53,7 +58,7 @@ class VendorService implements VendorApi {
         Vendor v = vendor(tenantId, vendorId);
         String clean = phone == null ? null : phone.replaceAll("[^+0-9]", "");
         if (clean != null && !clean.isEmpty() && !clean.matches("\\+?[0-9]{7,15}")) throw new com.app.shared.DomainException("The phone number looks wrong");
-        repo.save(tenantId, new Vendor(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.deliveryFee(), v.active(), clean == null || clean.isEmpty() ? null : clean));
+        repo.save(tenantId, new Vendor(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.descriptionAr(), v.descriptionEn(), v.deliveryFee(), v.active(), clean == null || clean.isEmpty() ? null : clean));
     }
 
     @Override
@@ -122,7 +127,7 @@ class VendorService implements VendorApi {
         return repo.findVendor(tenantId, vendorId).orElseThrow(() -> new NotFoundException("Vendor not found"));
     }
 
-    private static VendorView view(Vendor v) { return new VendorView(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.deliveryFee(), v.active(), v.phone()); }
+    private static VendorView view(Vendor v) { return new VendorView(v.id(), v.name(), v.nameAr(), v.nameEn(), v.type(), v.description(), v.descriptionAr(), v.descriptionEn(), v.deliveryFee(), v.active(), v.phone()); }
 
     private static MenuItemView view(MenuItem i) { return new MenuItemView(i.id(), i.categoryId(), i.name(), i.nameAr(), i.nameEn(), i.description(), i.price(), i.available(), i.imageUrl()); }
 }
