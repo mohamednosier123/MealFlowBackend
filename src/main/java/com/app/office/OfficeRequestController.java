@@ -346,7 +346,16 @@ class OfficeRequestController {
                 .orElseThrow(() -> new ConflictException("NO_APPROVED_PRICE: the employee has not approved a price"));
         boolean free = Boolean.TRUE.equals(db.queryForObject("select free from office.requests where tenant_id=? and id=?", Boolean.class, c.tenant(), r.id()));
         move(c, r, "DELIVERED", actor, null);
-        if (free) return;                     // the company covers it: nothing reaches the employee's tab
+        if (free) {
+            // the company covers it, so what the office boy paid is owed back to him rather than lost
+            UUID provider = db.query("select provider_employee_id from office.requests where tenant_id=? and id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), r.id()).stream().findFirst().orElse(null);
+            if (provider != null && total.signum() > 0) {
+                db.update("insert into office.provider_reimbursements(id,tenant_id,provider_employee_id,request_id,amount,status) values (?,?,?,?,?,'DUE') on conflict (tenant_id,request_id) do nothing",
+                        UUID.randomUUID(), c.tenant(), provider, r.id(), total);
+                s.notify(c.tenant(), List.of(provider), "The company owes you for this item", "الشركة عليها تكلفة الطلب ده", total.toPlainString() + " EGP", total.toPlainString() + " جنيه", "OFFICE_REQUEST", r.id());
+            }
+            return;                            // nothing reaches the employee's tab
+        }
         s.lockAccount(c.tenant(), r.employee());
         UUID charge = s.postCharge(c.tenant(), r.employee(), total, "REQUEST", r.id(), "request:" + r.id() + ":charge", c.userId(), "Product request");
         if (r.method().equals("IMMEDIATE")) s.recordPayment(c.tenant(), r.employee(), total, "IMMEDIATE", c.userId(), "Paid on delivery", "request:" + r.id() + ":immediate", charge);

@@ -64,6 +64,42 @@ class OfficeCreditController {
                 : db.query(SELECT + "where c.tenant_id=? and c.provider_employee_id=? order by c.status,c.due_date", this::row, c.tenant(), c.employeeId());
     }
 
+    record ReimbursementView(UUID id, UUID providerEmployeeId, String providerName, UUID requestId, BigDecimal amount, String status, OffsetDateTime createdAt, OffsetDateTime settledAt) {}
+
+    /** What the company owes the office boy for free items he bought himself. */
+    @GetMapping("/provider/reimbursements")
+    List<ReimbursementView> reimbursements(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        String sql = "select r.id,r.provider_employee_id,p.full_name,r.request_id,r.amount,r.status,r.created_at,r.settled_at from office.provider_reimbursements r "
+                + "join company.employees p on p.id=r.provider_employee_id where r.tenant_id=? ";
+        return c.admin()
+                ? db.query(sql + "order by r.status,r.created_at", this::reimbursement, c.tenant())
+                : db.query(sql + "and r.provider_employee_id=? order by r.status,r.created_at", this::reimbursement, c.tenant(), c.employeeId());
+    }
+
+    /** The administrator paid him back: the office boy is told, and the row leaves the owed list. */
+    @PostMapping("/admin/reimbursements/{id}/settled")
+    @Transactional
+    ReimbursementView settle(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.admin(jwt, auth);
+        var row = db.query("select provider_employee_id,status,amount from office.provider_reimbursements where tenant_id=? and id=? for update",
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getBigDecimal(3)}, c.tenant(), id)
+                .stream().findFirst().orElseThrow(() -> new com.app.shared.NotFoundException("Reimbursement not found"));
+        if (!"DUE".equals(row[1])) throw new com.app.shared.ConflictException("ALREADY_SETTLED");
+        db.update("update office.provider_reimbursements set status='SETTLED',settled_at=now(),settled_by=? where tenant_id=? and id=?", c.userId(), c.tenant(), id);
+        s.audit(c, "OFFICE_REIMBURSEMENT_SETTLED", "OFFICE_REIMBURSEMENT", id, "{\"amount\":\"" + ((BigDecimal) row[2]).toPlainString() + "\"}");
+        s.notify(c.tenant(), List.of((UUID) row[0]), "The company paid you back", "الشركة رجعتلك فلوس الطلب",
+                ((BigDecimal) row[2]).toPlainString() + " EGP", ((BigDecimal) row[2]).toPlainString() + " جنيه", "OFFICE_REIMBURSEMENT", id);
+        return db.query("select r.id,r.provider_employee_id,p.full_name,r.request_id,r.amount,r.status,r.created_at,r.settled_at from office.provider_reimbursements r "
+                        + "join company.employees p on p.id=r.provider_employee_id where r.tenant_id=? and r.id=?", this::reimbursement, c.tenant(), id)
+                .stream().findFirst().orElseThrow(() -> new com.app.shared.NotFoundException("Reimbursement not found"));
+    }
+
+    private ReimbursementView reimbursement(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
+        return new ReimbursementView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), (UUID) rs.getObject(4), OfficeSupport.money(rs.getBigDecimal(5)),
+                rs.getString(6), rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class));
+    }
+
     /** The office boy got the money: the employee is told straight away and the balance moves. */
     @PostMapping("/provider/credit/{id}/paid")
     @Transactional
