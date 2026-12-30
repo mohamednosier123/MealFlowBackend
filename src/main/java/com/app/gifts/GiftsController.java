@@ -55,7 +55,8 @@ class GiftsController {
                           @NotNull LocalDate deliveryDate, @NotNull String recipientScope, UUID departmentId, List<UUID> recipientIds,
                           @Min(0) @Max(120) Integer reminderLeadDays, @Size(max = 120) String idempotencyKey) {}
 
-    record QuoteRequest(@NotNull UUID supplierVendorId, @NotNull @PositiveOrZero BigDecimal unitPrice, @NotNull LocalDate promisedDate, @Size(max = 300) String note) {}
+    /** supplierVendorId is optional: the supplier sending the price is the caller, so the server takes it from his own vendor. */
+    record QuoteRequest(UUID supplierVendorId, @NotNull @PositiveOrZero BigDecimal unitPrice, @NotNull LocalDate promisedDate, @Size(max = 300) String note) {}
 
     record ApproveRequest(@DecimalMin("0") @DecimalMax("0.5") BigDecimal marginRate) {}
 
