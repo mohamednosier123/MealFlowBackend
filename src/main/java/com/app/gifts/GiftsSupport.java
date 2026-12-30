@@ -97,6 +97,13 @@ class GiftsSupport {
         return c;
     }
 
+    /** The vendors of one type that this person runs, looked up from vendor.vendor_managers rather than trusted from a request. */
+    List<UUID> myVendorsOfType(Caller c, com.app.vendor.VendorType type) {
+        return db.query("select v.id from vendor.vendor_managers m join vendor.vendors v on v.id=m.vendor_id "
+                        + "where m.tenant_id=? and m.employee_id=? and v.type=? and v.active",
+                (rs, n) -> rs.getObject(1, UUID.class), c.tenant(), c.employeeId(), type.name());
+    }
+
     Caller admin(Jwt jwt, Authentication auth) {
         Caller c = caller(jwt, auth);
         if (!c.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Company administrators only");

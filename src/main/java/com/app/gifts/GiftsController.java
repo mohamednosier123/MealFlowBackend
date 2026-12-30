@@ -203,22 +203,30 @@ class GiftsController {
                 .map(v -> new SupplierView(v.id(), v.name())).toList();
     }
 
-    /** The office boy brings the supplier's price and promised date. The total is computed here from the unit price, never sent by the client. */
+    /**
+     * The supplier sends his own price and promised date for the campaign. Nobody on the company side types it: the
+     * coordinator only invites and later chooses, the administrator only approves. The total is computed here from the
+     * unit price, never sent by the client.
+     */
     @PostMapping("/campaigns/{id}/quotes")
     @Transactional
     CampaignView quote(@PathVariable UUID id, @Valid @RequestBody QuoteRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.staff(jwt, auth);
+        var c = s.caller(jwt, auth);
+        java.util.List<UUID> mySuppliers = s.myVendorsOfType(c, com.app.vendor.VendorType.GIFT_SHOP);
+        if (mySuppliers.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "Only the supplier himself sends his price");
         var locked = lock(c.tenant(), id);
         if (!GiftRules.campaignMove(locked.status(), "QUOTED", c.actor())) throw new ConflictException("INVALID_TRANSITION: " + locked.status() + " -> QUOTED");
         if (r.promisedDate().isAfter(locked.deliveryDate())) throw new DomainException("PROMISED_DATE_TOO_LATE: the supplier must deliver on or before " + locked.deliveryDate());
-        VendorView supplier = vendors.findVendor(c.tenant(), r.supplierVendorId())
-                .orElseThrow(() -> new DomainException("SUPPLIER_INVALID: choose a supplier of this company"));
+        UUID supplierId = r.supplierVendorId() != null && mySuppliers.contains(r.supplierVendorId()) ? r.supplierVendorId() : mySuppliers.get(0);
+        VendorView supplier = vendors.findVendor(c.tenant(), supplierId)
+                .orElseThrow(() -> new DomainException("SUPPLIER_INVALID: this supplier is not yours"));
         if (supplier.type() != VendorType.GIFT_SHOP) throw new DomainException("SUPPLIER_NOT_A_GIFT_SHOP: add this supplier as a gift shop first");
         int units = GiftRules.totalQuantity(locked.recipientCount(), locked.quantityPerRecipient());
         BigDecimal total = GiftRules.quoteTotal(r.unitPrice(), units);
         if (total.signum() <= 0) throw new DomainException("PRICE_INVALID: the quote must cost more than zero");
 
-        db.update("update gifts.quotes set status='SUPERSEDED',decided_at=now() where campaign_id=? and status='PROPOSED'", id);
+        // each supplier keeps his own offer: several suppliers may price the same campaign, side by side
+        db.update("update gifts.quotes set status='SUPERSEDED',decided_at=now() where campaign_id=? and supplier_vendor_id=? and status='PROPOSED'", id, supplier.id());
         int version = db.queryForObject("select coalesce(max(version),0)+1 from gifts.quotes where campaign_id=?", Integer.class, id);
         UUID quoteId = UUID.randomUUID();
         db.update("insert into gifts.quotes(id,tenant_id,campaign_id,version,supplier_vendor_id,supplier_name,unit_price,total,promised_date,note,status,proposed_by) "
@@ -229,6 +237,21 @@ class GiftsController {
         s.audit(c, "GIFT_QUOTE_PROPOSED", id, "{\"supplier\":\"" + supplier.name().replace("\"", "'") + "\",\"total\":\"" + total.toPlainString() + "\",\"version\":" + version + "}");
         s.notify(c.tenant(), s.administrators(c.tenant()), "A gift quote is waiting for your approval", "عرض سعر هدايا محتاج موافقتك",
                 supplier.name() + ": " + total.toPlainString() + " EGP", supplier.name() + ": " + total.toPlainString() + " جنيه", "GIFT_CAMPAIGN", id);
+        return load(c.tenant(), id);
+    }
+
+    /** The coordinator compares the suppliers' offers and picks one; the administrator then approves that price. */
+    @PostMapping("/campaigns/{id}/quotes/{quoteId}/select")
+    @Transactional
+    CampaignView select(@PathVariable UUID id, @PathVariable UUID quoteId, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.manage(jwt, auth);
+        var locked = lock(c.tenant(), id);
+        if (!GiftRules.campaignMove(locked.status(), "QUOTED", c.actor())) throw new ConflictException("INVALID_TRANSITION: " + locked.status() + " -> QUOTED");
+        int n = db.update("update gifts.quotes set status='SELECTED',decided_by=?,decided_at=now() where campaign_id=? and id=? and status='PROPOSED'",
+                c.userId(), id, quoteId);
+        if (n == 0) throw new ConflictException("QUOTATION_NOT_OPEN: that offer is not waiting for a decision");
+        db.update("update gifts.quotes set status='NOT_CHOSEN' where campaign_id=? and id<>? and status='PROPOSED'", id, quoteId);
+        s.audit(c, "GIFT_QUOTE_SELECTED", id, "{\"quote\":\"" + quoteId + "\"}");
         return load(c.tenant(), id);
     }
 
@@ -243,10 +266,11 @@ class GiftsController {
         var c = s.admin(jwt, auth);
         var locked = lock(c.tenant(), id);
         if (!GiftRules.campaignMove(locked.status(), "APPROVED", GiftRules.Actor.ADMIN)) throw new ConflictException("INVALID_TRANSITION: " + locked.status() + " -> APPROVED");
-        var quote = db.query("select id,version,supplier_vendor_id,supplier_name,total,promised_date,status from gifts.quotes where campaign_id=? order by version desc limit 1",
+        var quote = db.query("select id,version,supplier_vendor_id,supplier_name,total,promised_date,status from gifts.quotes where campaign_id=? and status in ('SELECTED','PROPOSED') order by case when status='SELECTED' then 0 else 1 end, version desc limit 1",
                         (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getInt(2), rs.getObject(3, UUID.class), rs.getString(4), rs.getBigDecimal(5), rs.getObject(6, LocalDate.class), rs.getString(7)}, id)
                 .stream().findFirst().orElseThrow(() -> new ConflictException("NO_QUOTATION: there is no quote to approve yet"));
-        if (!quote[0].equals(quoteId) || !"PROPOSED".equals(quote[6])) throw new ConflictException("QUOTATION_OUTDATED: the price changed, review the new quote");
+        if (!quote[0].equals(quoteId) || !"SELECTED".equals(quote[6]))
+            throw new ConflictException("QUOTE_NOT_SELECTED: the coordinator has to choose the offer first");
         BigDecimal total = GiftRules.money((BigDecimal) quote[4]);
         BigDecimal rate = s.marginRate(c, body == null ? null : body.marginRate());
         BigDecimal margin = GiftRules.margin(total, rate);
