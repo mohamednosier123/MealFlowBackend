@@ -20,9 +20,20 @@ class BuffetController {
     private final com.app.audit.AuditService audit;
     private final com.app.inventory.application.InventoryService inventory;
     private final com.app.ledger.LedgerApi ledger;
+    private final com.app.pricing.PricingApi pricing;
+    private final com.app.costallocation.CostAllocationApi allocation;
+    private final com.app.vendor.application.ItemSubsidyService itemSubsidies;
+    private final com.app.ledger.application.PaymentModeService paymentModes;
+    private final java.time.ZoneId zone;
     BuffetController(JdbcTemplate db, com.app.audit.AuditService audit,com.app.inventory.application.InventoryService inventory,
-                     com.app.ledger.LedgerApi ledger) {
+                     com.app.ledger.LedgerApi ledger, com.app.pricing.PricingApi pricing,
+                     com.app.costallocation.CostAllocationApi allocation,
+                     com.app.vendor.application.ItemSubsidyService itemSubsidies,
+                     com.app.ledger.application.PaymentModeService paymentModes,
+                     @org.springframework.beans.factory.annotation.Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.zone=java.time.ZoneId.of(zone);
         this.db=db; this.audit=audit; this.inventory=inventory; this.ledger=ledger;
+        this.pricing=pricing; this.allocation=allocation; this.itemSubsidies=itemSubsidies; this.paymentModes=paymentModes;
     }
 
     record CreateSession(@NotNull UUID vendorId,@NotBlank @Size(max=160) String name,@Size(max=1000) String description,
@@ -33,8 +44,11 @@ class BuffetController {
         @DecimalMin("0.0001") BigDecimal perPersonQuantity) {}
     record ItemView(UUID id,UUID sessionId,String name,String description,BigDecimal price,int quantity,boolean active,
         UUID stockItemId,BigDecimal perPersonQuantity) {}
-    record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey) {}
-    record ReservationView(UUID id,UUID sessionId,int headCount,String status,OffsetDateTime createdAt,BigDecimal chargeAmount) {}
+    record ReserveLine(@NotNull UUID buffetItemId,@Positive int quantity) {}
+    /** lines is what the person actually chose; when it is empty the whole open menu is taken for every attendee. */
+    record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey,List<ReserveLine> lines) {}
+    record ReservationView(UUID id,UUID sessionId,int headCount,String status,OffsetDateTime createdAt,BigDecimal chargeAmount,
+                           BigDecimal companySubsidy,BigDecimal employeePays) {}
     record MyReservationView(UUID id,UUID sessionId,String sessionName,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount) {}
     record StatusRequest(@NotBlank String status) {}
 
@@ -108,44 +122,83 @@ class BuffetController {
         UUID employee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
             (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Employee profile required"));
-        var previous=db.query("select id,session_id,employee_id,head_count,status,created_at,charge_amount from buffet_reservations where tenant_id=? and idempotency_key=?",
+        var previous=db.query("select id,session_id,employee_id,head_count,status,created_at,charge_amount,company_subsidy,employee_pays from buffet_reservations where tenant_id=? and idempotency_key=?",
             (rs,n)->new Object[]{rs.getObject("id",UUID.class),rs.getObject("session_id",UUID.class),rs.getObject("employee_id",UUID.class),
-                rs.getInt("head_count"),rs.getString("status"),rs.getObject("created_at",OffsetDateTime.class),rs.getBigDecimal("charge_amount")},tenant,r.idempotencyKey());
+                rs.getInt("head_count"),rs.getString("status"),rs.getObject("created_at",OffsetDateTime.class),rs.getBigDecimal("charge_amount"),
+                rs.getBigDecimal("company_subsidy"),rs.getBigDecimal("employee_pays")},tenant,r.idempotencyKey());
         if(!previous.isEmpty()) {
             Object[] x=previous.get(0);
             if(!employee.equals(x[2]) || !id.equals(x[1]) || ((Integer)x[3])!=r.headCount()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key already used for a different reservation");
-            return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6]);
+            return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8]);
         }
         Integer capacity=db.query("select capacity from buffet_sessions where tenant_id=? and id=? and status='OPEN' and ends_at>now() for update",
             (rs,n)->rs.getInt(1),tenant,id).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet is unavailable"));
         Integer booked=db.queryForObject("select coalesce(sum(head_count),0) from buffet_reservations where tenant_id=? and session_id=? and status='CONFIRMED'",Integer.class,tenant,id);
         if(booked+r.headCount()>capacity) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet capacity exceeded");
-        // Reserve the configured buffet-item quantities as well as the shared inventory ingredients.
-        // Rows are locked so concurrent reservations cannot oversell the same buffet item.
-        List<Object[]> buffetItems=db.query("select id,quantity from buffet_items where tenant_id=? and session_id=? and active=true order by id for update",
-            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getInt(2)},tenant,id);
-        for(Object[] buffetItem:buffetItems) {
-            if((Integer)buffetItem[1] < r.headCount())
-                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item quantity is insufficient");
+
+        // What the person chose, with the row locked so two people cannot take the last portion at once.
+        record Picked(UUID id,String name,BigDecimal price,int quantity,int available) {}
+        List<Picked> picked=new java.util.ArrayList<>();
+        if(r.lines()==null||r.lines().isEmpty()) {
+            picked.addAll(db.query("select id,name,price,quantity from buffet_items where tenant_id=? and session_id=? and active=true order by id for update",
+                (rs,n)->new Picked(rs.getObject(1,UUID.class),rs.getString(2),rs.getBigDecimal(3),r.headCount(),rs.getInt(4)),tenant,id));
+        } else {
+            for(ReserveLine line:r.lines()) {
+                Picked p=db.query("select id,name,price,quantity from buffet_items where tenant_id=? and session_id=? and id=? and active=true for update",
+                    (rs,n)->new Picked(rs.getObject(1,UUID.class),rs.getString(2),rs.getBigDecimal(3),line.quantity(),rs.getInt(4)),tenant,id,line.buffetItemId())
+                    .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item not found"));
+                picked.add(p);
+            }
         }
-        // Price every active buffet item once per attendee. The server calculates the amount; clients never submit it.
-        BigDecimal charge=db.queryForObject("select coalesce(sum(price),0) from buffet_items where tenant_id=? and session_id=? and active=true",
-            BigDecimal.class,tenant,id).multiply(BigDecimal.valueOf(r.headCount())).setScale(2,java.math.RoundingMode.HALF_EVEN);
+        for(Picked p:picked) if(p.available<p.quantity())
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item quantity is insufficient: "+p.name());
+
+        com.app.shared.Money itemsTotal=com.app.shared.Money.zero(com.app.shared.Money.EGP);
+        int totalQuantity=0;
+        List<com.app.pricing.QuoteLine> quoteLines=new java.util.ArrayList<>();
+        for(Picked p:picked) {
+            com.app.shared.Money lineTotal=com.app.shared.Money.of(p.price(),com.app.shared.Money.EGP).times(BigDecimal.valueOf(p.quantity()));
+            itemsTotal=itemsTotal.plus(lineTotal);
+            totalQuantity+=p.quantity();
+            quoteLines.add(new com.app.pricing.QuoteLine(p.id().toString(), com.app.pricing.ServiceType.INTERNAL_PAID, p.id().toString(),
+                null, id.toString(), lineTotal));
+        }
+
+        // priced exactly like a meal: the item's own flag first, then the company's policies, then the employee's limits
+        java.time.ZonedDateTime now=java.time.ZonedDateTime.now(zone);
+        var remaining=ledger.remainingAllowance(tenant,employee,now);
+        String departmentId=db.query("select department_id from company.employees where tenant_id=? and id=?",
+            (rs,n)->rs.getString(1),tenant,employee).stream().findFirst().orElse(null);
+        var flags=itemSubsidies.flagsFor(tenant,picked.stream().map(p->p.id().toString()).toList());
+        var quote=pricing.quote(tenant,new com.app.pricing.QuoteRequest(com.app.shared.Money.EGP,departmentId,now,quoteLines,
+            com.app.shared.Money.zero(com.app.shared.Money.EGP),
+            new com.app.pricing.EmployeeLimits(remaining.perOrderCap(),remaining.daily(),remaining.monthly()),flags));
+        var allocated=allocation.allocate(new com.app.costallocation.AllocationRequest(com.app.shared.Money.EGP,
+            List.of(new com.app.costallocation.Participant(employee,itemsTotal,totalQuantity)),null,
+            com.app.costallocation.SharedAmount.of(com.app.shared.Money.zero(com.app.shared.Money.EGP),com.app.costallocation.AllocationRule.EQUAL),null,
+            com.app.costallocation.SharedAmount.of(quote.totalSubsidy(),com.app.costallocation.AllocationRule.EQUAL)));
+        var mine=allocated.lines().get(0);
+        com.app.shared.Money employeePays=mine.employeePays(), companySubsidy=mine.companySubsidy();
+
+        if(paymentModes.mode(tenant)==com.app.ledger.application.PaymentModeService.PaymentMode.PREPAID) {
+            var wallet=ledger.wallet(tenant,employee,now);
+            BigDecimal balance=wallet.amountPaid().minus(wallet.totalSpending()).amount();
+            if(balance.compareTo(employeePays.amount())<0)
+                throw new com.app.shared.DomainException("PREPAID_BALANCE: "+employeePays+" is more than the wallet balance "+balance);
+        }
+
         UUID rid=UUID.randomUUID();
-        db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount) values(?,?,?,?,?,?,?)",
-            rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),charge);
-        for(Object[] buffetItem:buffetItems) {
-            UUID buffetItemId=(UUID)buffetItem[0];
-            db.update("update buffet_items set quantity=quantity-? where tenant_id=? and id=?",r.headCount(),tenant,buffetItemId);
+        db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount,company_subsidy,employee_pays) values(?,?,?,?,?,?,?,?,?)",
+            rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount());
+        for(Picked p:picked) {
+            db.update("update buffet_items set quantity=quantity-? where tenant_id=? and id=?",p.quantity(),tenant,p.id());
             db.update("insert into buffet_reservation_items(id,tenant_id,reservation_id,buffet_item_id,quantity) values(?,?,?,?,?)",
-                UUID.randomUUID(),tenant,rid,buffetItemId,r.headCount());
+                UUID.randomUUID(),tenant,rid,p.id(),p.quantity());
         }
-        UUID chargeTx=null;
-        if(charge.signum()>0){
-            var posted=ledger.postBuffetCharge(tenant,employee,id,com.app.shared.Money.of(charge,com.app.shared.Money.EGP),user,"buffet-reservation:"+rid);
-            chargeTx=posted.transactionId();
-            db.update("update buffet_reservations set charge_transaction_id=? where tenant_id=? and id=?",chargeTx,tenant,rid);
+        if(employeePays.isPositive()||companySubsidy.isPositive()) {
+            var posted=ledger.postOrderCharge(tenant,rid,allocated,user,"buffet-reservation:"+rid);
+            db.update("update buffet_reservations set charge_transaction_id=? where tenant_id=? and id=?",posted.transactionId(),tenant,rid);
         }
         List<com.app.inventory.StockReservationView.Line> stockLines=db.query(
             "select stock_item_id,name,per_person_quantity from buffet_items where tenant_id=? and session_id=? and active=true and stock_item_id is not null",
@@ -156,9 +209,8 @@ class BuffetController {
             db.update("update buffet_reservations set inventory_reservation_id=? where tenant_id=? and id=?",stockReservation.id(),tenant,rid);
         }
         audit.record(user,"BUFFET_RESERVED","BUFFET_SESSION",id.toString(),"{\"headCount\":"+r.headCount()+"}");
-        return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),charge);
+        return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount());
     }
-
 
     @GetMapping("/me/buffet-reservations")
     List<MyReservationView> myReservations(){
