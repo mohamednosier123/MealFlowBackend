@@ -48,10 +48,17 @@ public final class SubsidyEngine {
 
         List<SubsidyPolicy> eligible = policies.stream().filter(p -> p.eligible(req.at(), itemsTotal)).toList();
 
-        // 1. choose one policy per line
+        // 1. an item's own flag comes first; only lines without one look for a policy
         SubsidyPolicy[] chosen = new SubsidyPolicy[n];
+        com.app.pricing.ItemSubsidyFlag[] flagged = new com.app.pricing.ItemSubsidyFlag[n];
         for (int i = 0; i < n; i++) {
             QuoteLine line = lines.get(i);
+            com.app.pricing.ItemSubsidyFlag flag = line.itemId() == null ? null : req.itemFlags().get(line.itemId());
+            if (flag != null) {
+                flagged[i] = flag;
+                chosen[i] = null;
+                continue;
+            }
             chosen[i] = eligible.stream()
                     .filter(p -> p.kind() != SubsidyKind.DELIVERY_FEE_PERCENTAGE && p.appliesTo(line, req.departmentId()))
                     .max(PRECEDENCE).orElse(null);
@@ -60,6 +67,18 @@ public final class SubsidyEngine {
         // 2. subsidy per line, computed per policy group
         Money[] lineSubsidy = new Money[n];
         for (int i = 0; i < n; i++) lineSubsidy[i] = Money.zero(c);
+        for (int i = 0; i < n; i++) {
+            com.app.pricing.ItemSubsidyFlag flag = flagged[i];
+            if (flag == null) continue;
+            Money total = lines.get(i).total();
+            lineSubsidy[i] = switch (flag.owner()) {
+                case COMPANY -> total;
+                case EMPLOYEE -> Money.zero(c);
+                case PARTIAL -> total.times(flag.percent().divide(HUNDRED));
+            };
+            notes.add(new com.app.pricing.SubsidyNote(null, "item flag " + flag.owner(), "ITEM", "ITEM_FLAG",
+                    flag.percent(), lineSubsidy[i]));
+        }
         Map<UUID, List<Integer>> groups = new LinkedHashMap<>();
         Map<UUID, SubsidyPolicy> byId = new LinkedHashMap<>();
         for (int i = 0; i < n; i++) {

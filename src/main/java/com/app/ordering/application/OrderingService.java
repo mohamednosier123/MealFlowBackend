@@ -75,11 +75,13 @@ class OrderingService implements OrderingApi {
     private final LedgerApi ledger;
     private final CompanyApi company;
     private final com.app.ledger.application.PaymentModeService paymentModes;
+    private final com.app.vendor.application.ItemSubsidyService itemSubsidies;
     private final ApplicationEventPublisher events;
     private final ZoneId zone;
 
     OrderingService(OrderRepository orders, VendorApi vendors, ModifierApi modifiers, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
                     CompanyApi company, com.app.ledger.application.PaymentModeService paymentModes,
+                    com.app.vendor.application.ItemSubsidyService itemSubsidies,
                     ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.orders = orders;
         this.vendors = vendors;
@@ -89,6 +91,7 @@ class OrderingService implements OrderingApi {
         this.ledger = ledger;
         this.company = company;
         this.paymentModes = paymentModes;
+        this.itemSubsidies = itemSubsidies;
         this.events = events;
         this.zone = ZoneId.of(zone);
     }
@@ -128,9 +131,11 @@ class OrderingService implements OrderingApi {
 
         ZonedDateTime now = ZonedDateTime.now(zone);
         RemainingAllowance remaining = ledger.remainingAllowance(tenantId, employeeId, now);
+        // an item's own flag outranks the company's policies, so it travels with the quote
+        var flags = itemSubsidies.flagsFor(tenantId, quoteLines.stream().map(QuoteLine::itemId).toList());
         Quote quote = pricing.quote(tenantId, new QuoteRequest(Money.EGP,
                 employee.departmentId() == null ? null : employee.departmentId().toString(), now, quoteLines, vendor.deliveryFee(),
-                new EmployeeLimits(remaining.perOrderCap(), remaining.daily(), remaining.monthly())));
+                new EmployeeLimits(remaining.perOrderCap(), remaining.daily(), remaining.monthly()), flags));
 
         AllocationResult allocated = allocation.allocate(new AllocationRequest(Money.EGP,
                 List.of(new Participant(employeeId, itemsTotal, totalQuantity)), null,
