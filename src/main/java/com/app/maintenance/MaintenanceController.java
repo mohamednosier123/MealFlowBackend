@@ -42,10 +42,12 @@ class MaintenanceController {
     record CompleteRequest(@Size(max = 500) String photoUrl) {}
     record ReasonRequest(@Size(max = 300) String reason) {}
     record EventView(String from, String to, OffsetDateTime at, String note) {}
+    /** One vendor's own price for the job. The company side never fills these in. */
+    record OfferView(UUID id, UUID vendorId, String vendorName, BigDecimal amount, String note, String status) {}
     record RequestView(UUID id, String title, String description, String photoUrl, UUID locationId, String locationName, String locationNote,
                        UUID vendorId, String vendorName, String status, String urgency, BigDecimal quoteAmount, String quoteNote,
                        OffsetDateTime scheduledAt, OffsetDateTime completedAt, String completionPhotoUrl, OffsetDateTime paidAt,
-                       String rejectReason, OffsetDateTime createdAt, boolean mine, List<EventView> events) {}
+                       String rejectReason, OffsetDateTime createdAt, boolean mine, List<EventView> events, List<OfferView> offers) {}
 
     private static final String SELECT = "select m.id,m.title,m.description,m.photo_url,m.location_id,l.name,m.location_note,m.vendor_id,"
             + "coalesce(v.name_ar, v.name, m.vendor_name),m.status,m.urgency,m.quote_amount,m.quote_note,m.scheduled_at,m.completed_at,"
@@ -115,7 +117,8 @@ class MaintenanceController {
         if (role().equals("VENDOR")) {
             List<UUID> vendors = myVendors();
             if (vendors.isEmpty()) return List.of();
-            return db.query(SELECT + "where m.tenant_id=? and m.vendor_id = any(?) and (?::text is null or m.status=?) order by m.created_at desc limit 200",
+            return db.query(SELECT + "where m.tenant_id=? and exists (select 1 from maintenance.offers o where o.request_id=m.id "
+                                    + "and o.vendor_id = any(?)) and (?::text is null or m.status=?) order by m.created_at desc limit 200",
                             (rs, n) -> header(rs, me), tenant, vendors.toArray(new UUID[0]), f, f)
                     .stream().map(h -> attach(h, events(h.id()))).toList();
         }
@@ -149,7 +152,10 @@ class MaintenanceController {
         return load(v.id());
     }
 
-    /** 2. The coordinator assigns a registered vendor and the visit date. Allowed again after a vendor declined. */
+    /**
+     * 2. The coordinator invites a registered vendor and sets the visit date. He may invite several: each of them sends
+     * his own price and the coordinator then picks one. Allowed again after a vendor declined.
+     */
     @PostMapping("/requests/{id}/assign")
     @Transactional
     RequestView assign(@PathVariable UUID id, @Valid @RequestBody AssignRequest r) {
@@ -158,12 +164,17 @@ class MaintenanceController {
         if (exists == null || exists == 0) throw new NotFoundException("Vendor not found");
         var m = lock(id);
         String from = m.status();
-        if (!from.equals("APPROVED") && !from.equals("DECLINED")) throw new ConflictException("INVALID_TRANSITION: " + from + " -> ASSIGNED");
-        if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator assigns a vendor");
+        if (!List.of("APPROVED", "DECLINED", "ASSIGNED", "QUOTED").contains(from))
+            throw new ConflictException("INVALID_TRANSITION: " + from + " -> ASSIGNED");
+        if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator invites a vendor");
+        db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,status) values (?,?,?,?,'INVITED') "
+                        + "on conflict (request_id, vendor_id) do update set status=case when maintenance.offers.status='OFFERED' "
+                        + "then 'OFFERED' else 'INVITED' end, updated_at=now()",
+                UUID.randomUUID(), tenant, id, r.vendorId());
         db.update("update maintenance.requests set vendor_id=?,vendor_name=null,status='ASSIGNED',scheduled_at=?,assigned_at=now(),declined_at=null,"
-                        + "quote_amount=null,quote_note=null,updated_at=now() where tenant_id=? and id=?",
+                        + "updated_at=now() where tenant_id=? and id=?",
                 r.vendorId(), r.visitAt(), tenant, id);
-        event(tenant, id, from, "ASSIGNED", from.equals("DECLINED") ? "Reassigned to another vendor, same visit date" : "Vendor and visit date set");
+        event(tenant, id, from, "ASSIGNED", from.equals("DECLINED") ? "Reassigned to another vendor, same visit date" : "Vendor invited, visit date set");
         audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{}");
         return load(id);
     }
@@ -173,25 +184,54 @@ class MaintenanceController {
     @Transactional
     RequestView decline(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
         var m = lock(id);
-        if (!m.status().equals("ASSIGNED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DECLINED");
-        assertMyVendor(id);
+        if (!List.of("ASSIGNED", "QUOTED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DECLINED");
+        assertMyOffer(id);
+        db.update("update maintenance.offers set status='NOT_CHOSEN',updated_at=now() where tenant_id=? and request_id=? and vendor_id = any(?)",
+                TenantContext.require(), id, myVendors().toArray(new UUID[0]));
         db.update("update maintenance.requests set status='DECLINED',declined_at=now(),reject_reason=?,updated_at=now() where tenant_id=? and id=?",
                 r == null ? null : r.reason(), TenantContext.require(), id);
         event(TenantContext.require(), id, "ASSIGNED", "DECLINED", r == null ? "Vendor declined" : r.reason());
         return load(id);
     }
 
-    /** 4. The vendor sends the price. The administrator never types it. */
+    /** 4. The vendor sends his own price. Nobody on the company side types it for him. */
     @PostMapping("/requests/{id}/quote")
     @Transactional
     RequestView quote(@PathVariable UUID id, @Valid @RequestBody QuoteRequest r) {
+        UUID tenant = TenantContext.require();
         var m = lock(id);
-        if (!m.status().equals("ASSIGNED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
-        assertMyVendor(id);
+        if (!List.of("ASSIGNED", "QUOTED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
+        assertMyOffer(id);
+        int mine = db.update("update maintenance.offers set amount=?,note=?,status='OFFERED',updated_at=now() "
+                        + "where tenant_id=? and request_id=? and vendor_id = any(?)",
+                r.amount(), r.note(), tenant, id, myVendors().toArray(new UUID[0]));
+        if (mine == 0) throw new ConflictException("NOT_ALLOWED: this vendor was not invited to this request");
         db.update("update maintenance.requests set quote_amount=?,quote_note=?,status='QUOTED',updated_at=now() where tenant_id=? and id=?",
-                r.amount(), r.note(), TenantContext.require(), id);
-        event(TenantContext.require(), id, "ASSIGNED", "QUOTED", "Price proposed");
+                r.amount(), r.note(), tenant, id);
+        event(tenant, id, m.status(), "QUOTED", "Vendor sent a price");
         audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\"}");
+        return load(id);
+    }
+
+    /** 4b. The coordinator compares the offers and picks one. The price is the vendor's, not his. */
+    @PostMapping("/requests/{id}/offers/{offerId}/select")
+    @Transactional
+    RequestView selectOffer(@PathVariable UUID id, @PathVariable UUID offerId) {
+        UUID tenant = TenantContext.require();
+        var m = lock(id);
+        if (!List.of("QUOTED", "ASSIGNED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> SELECTED");
+        if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator chooses the offer");
+        var chosen = db.query("select vendor_id,amount,note from maintenance.offers where tenant_id=? and request_id=? and id=? and status='OFFERED'",
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2), rs.getString(3)}, tenant, id, offerId)
+                .stream().findFirst().orElseThrow(() -> new NotFoundException("Offer not found or it has no price yet"));
+        UUID vendor = (UUID) chosen[0];
+        java.math.BigDecimal amount = (java.math.BigDecimal) chosen[1];
+        db.update("update maintenance.offers set status=case when id=? then 'SELECTED' else 'NOT_CHOSEN' end, updated_at=now() "
+                + "where tenant_id=? and request_id=?", offerId, tenant, id);
+        db.update("update maintenance.requests set vendor_id=?,vendor_name=null,quote_amount=?,quote_note=?,status='SELECTED',updated_at=now() "
+                + "where tenant_id=? and id=?", vendor, amount, chosen[2], tenant, id);
+        event(tenant, id, m.status(), "SELECTED", "Offer chosen");
+        audit.record(actor(), "MAINTENANCE_OFFER_SELECTED", "MAINTENANCE", id.toString(), "{\"offer\":\"" + offerId + "\"}");
         return load(id);
     }
 
@@ -199,7 +239,7 @@ class MaintenanceController {
     @PostMapping("/requests/{id}/approve-price")
     @Transactional
     RequestView approvePrice(@PathVariable UUID id) {
-        RequestView v = transition(id, "QUOTED", "PRICE_APPROVED", "Price approved", "ADMIN");
+        RequestView v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "ADMIN");
         db.update("update maintenance.requests set price_approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
         return load(v.id());
     }
@@ -210,7 +250,7 @@ class MaintenanceController {
     RequestView complete(@PathVariable UUID id, @RequestBody(required = false) CompleteRequest r) {
         var m = lock(id);
         if (!m.status().equals("PRICE_APPROVED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DONE");
-        assertMyVendor(id);
+        assertMyOffer(id);
         db.update("update maintenance.requests set status='DONE',completed_at=now(),completion_photo_url=coalesce(?,completion_photo_url),updated_at=now() "
                 + "where tenant_id=? and id=?", r == null ? null : r.photoUrl(), TenantContext.require(), id);
         event(TenantContext.require(), id, "PRICE_APPROVED", "DONE", "Work finished");
@@ -247,12 +287,21 @@ class MaintenanceController {
 
     // ---- internals
 
-    /** A vendor may only act on a request assigned to a vendor he manages. */
-    private void assertMyVendor(UUID id) {
+    /** A vendor may only act on a request he was invited to. */
+    private void assertMyOffer(UUID id) {
         List<UUID> mine = myVendors();
-        UUID vendor = db.queryForObject("select vendor_id from maintenance.requests where tenant_id=? and id=?",
-                UUID.class, TenantContext.require(), id);
-        if (vendor == null || !mine.contains(vendor)) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
+        if (mine.isEmpty()) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
+        Integer n = db.queryForObject("select count(*) from maintenance.offers where tenant_id=? and request_id=? and vendor_id = any(?)",
+                Integer.class, TenantContext.require(), id, mine.toArray(new UUID[0]));
+        if (n == null || n == 0) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
+    }
+
+    private List<OfferView> offers(UUID requestId) {
+        return db.query("select o.id,o.vendor_id,coalesce(v.name_ar, v.name, v.name_en),o.amount,o.note,o.status "
+                        + "from maintenance.offers o left join vendor.vendors v on v.id=o.vendor_id "
+                        + "where o.tenant_id=? and o.request_id=? order by o.created_at",
+                (rs, n) -> new OfferView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getBigDecimal(4),
+                        rs.getString(5), rs.getString(6)), TenantContext.require(), requestId);
     }
 
     private RequestView transition(UUID id, String expectedFrom, String to, String note, String onlyRole) {
@@ -304,13 +353,13 @@ class MaintenanceController {
                 rs.getString(6), rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10), rs.getString(11),
                 rs.getBigDecimal(12), rs.getString(13), rs.getObject(14, OffsetDateTime.class), rs.getObject(15, OffsetDateTime.class),
                 rs.getString(16), rs.getObject(17, OffsetDateTime.class), rs.getString(18), rs.getObject(19, OffsetDateTime.class),
-                me != null && me.equals(createdBy), List.of());
+                me != null && me.equals(createdBy), List.of(), List.of());
     }
 
     private RequestView attach(RequestView v, List<EventView> events) {
         return new RequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(),
                 v.vendorId(), v.vendorName(), v.status(), v.urgency(), v.quoteAmount(), v.quoteNote(), v.scheduledAt(), v.completedAt(),
-                v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), events);
+                v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), events, offers(v.id()));
     }
 
     private RequestView load(UUID id) {
