@@ -35,7 +35,11 @@ import org.springframework.web.bind.annotation.RestController;
 class LedgerController {
 
     record WalletResponse(MoneyDto totalSpending, MoneyDto amountPaid, MoneyDto outstanding, MoneyDto companyContributions,
-                          MoneyDto monthlyAllowance, MoneyDto remainingMonthlyAllowance, MoneyDto remainingDailyAllowance) {}
+                          MoneyDto monthlyAllowance, MoneyDto remainingMonthlyAllowance, MoneyDto remainingDailyAllowance,
+                          String paymentMode) {}
+
+    /** The company's payment mode, and the only two values it can take. */
+    record PaymentModeRequest(String paymentMode) {}
 
     record EntryResponse(UUID transactionId, String type, UUID orderId, MoneyDto amount, String memo, Instant createdAt) {}
 
@@ -43,11 +47,14 @@ class LedgerController {
 
     private final LedgerApi ledger;
     private final CompanyApi company;
+    private final com.app.ledger.application.PaymentModeService paymentModes;
     private final ZoneId zone;
 
-    LedgerController(LedgerApi ledger, CompanyApi company, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+    LedgerController(LedgerApi ledger, CompanyApi company, com.app.ledger.application.PaymentModeService paymentModes,
+                     @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.ledger = ledger;
         this.company = company;
+        this.paymentModes = paymentModes;
         this.zone = ZoneId.of(zone);
     }
 
@@ -67,6 +74,24 @@ class LedgerController {
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
     WalletResponse employeeWallet(@PathVariable UUID employeeId) {
         return wallet(requireEmployeeInTenant(employeeId));
+    }
+
+    /** Credit (on account, the default) or prepaid (only from money already on the wallet). Readable by everyone. */
+    @GetMapping("/company/payment-mode")
+    java.util.Map<String, String> paymentMode() {
+        return java.util.Map.of("paymentMode", paymentModes.mode(TenantContext.require()).name());
+    }
+
+    @PutMapping("/company/payment-mode")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
+    java.util.Map<String, String> setPaymentMode(@RequestBody PaymentModeRequest r) {
+        String value = r == null || r.paymentMode() == null ? "" : r.paymentMode().trim().toUpperCase();
+        if (!value.equals("CREDIT") && !value.equals("PREPAID")) {
+            throw new IllegalArgumentException("paymentMode must be CREDIT or PREPAID");
+        }
+        return java.util.Map.of("paymentMode",
+                paymentModes.setMode(TenantContext.require(),
+                        com.app.ledger.application.PaymentModeService.PaymentMode.valueOf(value)).name());
     }
 
     @PutMapping("/allowances/company")
@@ -98,7 +123,8 @@ class LedgerController {
         WalletView w = ledger.wallet(TenantContext.require(), employeeId, ZonedDateTime.now(zone));
         return new WalletResponse(MoneyDto.of(w.totalSpending()), MoneyDto.of(w.amountPaid()), MoneyDto.of(w.outstanding()),
                 MoneyDto.of(w.companyContributions()), MoneyDto.of(w.monthlyAllowance()),
-                MoneyDto.of(w.remainingMonthlyAllowance()), MoneyDto.of(w.remainingDailyAllowance()));
+                MoneyDto.of(w.remainingMonthlyAllowance()), MoneyDto.of(w.remainingDailyAllowance()),
+                paymentModes.mode(TenantContext.require()).name());
     }
 
     private static EntryResponse entry(LedgerEntryView e) {

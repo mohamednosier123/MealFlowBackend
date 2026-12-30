@@ -74,11 +74,13 @@ class OrderingService implements OrderingApi {
     private final CostAllocationApi allocation;
     private final LedgerApi ledger;
     private final CompanyApi company;
+    private final com.app.ledger.application.PaymentModeService paymentModes;
     private final ApplicationEventPublisher events;
     private final ZoneId zone;
 
     OrderingService(OrderRepository orders, VendorApi vendors, ModifierApi modifiers, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
-                    CompanyApi company, ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+                    CompanyApi company, com.app.ledger.application.PaymentModeService paymentModes,
+                    ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.orders = orders;
         this.vendors = vendors;
         this.modifiers = modifiers;
@@ -86,6 +88,7 @@ class OrderingService implements OrderingApi {
         this.allocation = allocation;
         this.ledger = ledger;
         this.company = company;
+        this.paymentModes = paymentModes;
         this.events = events;
         this.zone = ZoneId.of(zone);
     }
@@ -153,6 +156,16 @@ class OrderingService implements OrderingApi {
         }
         Computed c = compute(tenantId, employeeId, cmd);
         ParticipantAllocation mine = c.allocated().lines().get(0);
+
+        // prepaid company: he can only spend money he already has on the wallet, so the company never carries his share
+        if (paymentModes.mode(tenantId) == com.app.ledger.application.PaymentModeService.PaymentMode.PREPAID) {
+            var wallet = ledger.wallet(tenantId, employeeId, ZonedDateTime.now(zone));
+            java.math.BigDecimal balance = wallet.amountPaid().minus(wallet.totalSpending()).amount();
+            if (balance.compareTo(mine.employeePays().amount()) < 0) {
+                throw new com.app.shared.DomainException("PREPAID_BALANCE: " + mine.employeePays()
+                        + " is more than the wallet balance " + balance + "; top up the wallet first");
+            }
+        }
 
         UUID orderId = UUID.randomUUID();
         PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), employeeId, "order-" + orderId);
