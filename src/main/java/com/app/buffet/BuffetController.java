@@ -51,6 +51,9 @@ class BuffetController {
                            BigDecimal companySubsidy,BigDecimal employeePays) {}
     record MyReservationView(UUID id,UUID sessionId,String sessionName,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount) {}
     record StatusRequest(@NotBlank String status) {}
+    record QuoteLinesRequest(@Positive int headCount,List<ReserveLine> lines) {}
+    record PriceView(BigDecimal itemsTotal,BigDecimal companySubsidy,BigDecimal employeePays) {}
+    record Picked(UUID id,String name,BigDecimal price,int quantity,int available) {}
 
     @GetMapping List<SessionView> list() {
         UUID tenant = TenantContext.require();
@@ -137,49 +140,12 @@ class BuffetController {
         Integer booked=db.queryForObject("select coalesce(sum(head_count),0) from buffet_reservations where tenant_id=? and session_id=? and status='CONFIRMED'",Integer.class,tenant,id);
         if(booked+r.headCount()>capacity) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet capacity exceeded");
 
-        // What the person chose, with the row locked so two people cannot take the last portion at once.
-        record Picked(UUID id,String name,BigDecimal price,int quantity,int available) {}
-        List<Picked> picked=new java.util.ArrayList<>();
-        if(r.lines()==null||r.lines().isEmpty()) {
-            picked.addAll(db.query("select id,name,price,quantity from buffet_items where tenant_id=? and session_id=? and active=true order by id for update",
-                (rs,n)->new Picked(rs.getObject(1,UUID.class),rs.getString(2),rs.getBigDecimal(3),r.headCount(),rs.getInt(4)),tenant,id));
-        } else {
-            for(ReserveLine line:r.lines()) {
-                Picked p=db.query("select id,name,price,quantity from buffet_items where tenant_id=? and session_id=? and id=? and active=true for update",
-                    (rs,n)->new Picked(rs.getObject(1,UUID.class),rs.getString(2),rs.getBigDecimal(3),line.quantity(),rs.getInt(4)),tenant,id,line.buffetItemId())
-                    .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item not found"));
-                picked.add(p);
-            }
-        }
-        for(Picked p:picked) if(p.available<p.quantity())
-            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item quantity is insufficient: "+p.name());
-
-        com.app.shared.Money itemsTotal=com.app.shared.Money.zero(com.app.shared.Money.EGP);
-        int totalQuantity=0;
-        List<com.app.pricing.QuoteLine> quoteLines=new java.util.ArrayList<>();
-        for(Picked p:picked) {
-            com.app.shared.Money lineTotal=com.app.shared.Money.of(p.price(),com.app.shared.Money.EGP).times(BigDecimal.valueOf(p.quantity()));
-            itemsTotal=itemsTotal.plus(lineTotal);
-            totalQuantity+=p.quantity();
-            quoteLines.add(new com.app.pricing.QuoteLine(p.id().toString(), com.app.pricing.ServiceType.INTERNAL_PAID, p.id().toString(),
-                null, id.toString(), lineTotal));
-        }
-
-        // priced exactly like a meal: the item's own flag first, then the company's policies, then the employee's limits
-        java.time.ZonedDateTime now=java.time.ZonedDateTime.now(zone);
-        var remaining=ledger.remainingAllowance(tenant,employee,now);
-        String departmentId=db.query("select department_id from company.employees where tenant_id=? and id=?",
-            (rs,n)->rs.getString(1),tenant,employee).stream().findFirst().orElse(null);
-        var flags=itemSubsidies.flagsFor(tenant,picked.stream().map(p->p.id().toString()).toList());
-        var quote=pricing.quote(tenant,new com.app.pricing.QuoteRequest(com.app.shared.Money.EGP,departmentId,now,quoteLines,
-            com.app.shared.Money.zero(com.app.shared.Money.EGP),
-            new com.app.pricing.EmployeeLimits(remaining.perOrderCap(),remaining.daily(),remaining.monthly()),flags));
-        var allocated=allocation.allocate(new com.app.costallocation.AllocationRequest(com.app.shared.Money.EGP,
-            List.of(new com.app.costallocation.Participant(employee,itemsTotal,totalQuantity)),null,
-            com.app.costallocation.SharedAmount.of(com.app.shared.Money.zero(com.app.shared.Money.EGP),com.app.costallocation.AllocationRule.EQUAL),null,
-            com.app.costallocation.SharedAmount.of(quote.totalSubsidy(),com.app.costallocation.AllocationRule.EQUAL)));
-        var mine=allocated.lines().get(0);
-        com.app.shared.Money employeePays=mine.employeePays(), companySubsidy=mine.companySubsidy();
+        List<Picked> picked=pick(tenant,id,r.headCount(),r.lines(),true);
+        Object[] priced=priced(tenant,employee,id,picked);
+        com.app.shared.Money itemsTotal=(com.app.shared.Money)priced[0];
+        var allocated=(com.app.costallocation.AllocationResult)priced[1];
+        com.app.shared.Money employeePays=(com.app.shared.Money)priced[2], companySubsidy=(com.app.shared.Money)priced[3];
+        java.time.ZonedDateTime now=(java.time.ZonedDateTime)priced[4];
 
         if(paymentModes.mode(tenant)==com.app.ledger.application.PaymentModeService.PaymentMode.PREPAID) {
             var wallet=ledger.wallet(tenant,employee,now);
@@ -210,6 +176,62 @@ class BuffetController {
         }
         audit.record(user,"BUFFET_RESERVED","BUFFET_SESSION",id.toString(),"{\"headCount\":"+r.headCount()+"}");
         return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount());
+    }
+
+    /** The price the person sees before confirming: same engine, same order, nothing booked. */
+    @PostMapping("/{id}/quote") PriceView quote(@PathVariable UUID id,@Valid @RequestBody QuoteLinesRequest r) {
+        UUID tenant=TenantContext.require();
+        UUID employee=employeeId(tenant);
+        List<Picked> picked=pick(tenant,id,r.headCount(),r.lines(),false);
+        Object[] priced=priced(tenant,employee,id,picked);
+        return new PriceView(((com.app.shared.Money)priced[0]).amount(),((com.app.shared.Money)priced[3]).amount(),((com.app.shared.Money)priced[2]).amount());
+    }
+
+    private List<Picked> pick(UUID tenant,UUID sessionId,int headCount,List<ReserveLine> lines,boolean lock) {
+        String suffix=lock?" for update":"";
+        List<Picked> picked=new java.util.ArrayList<>();
+        if(lines==null||lines.isEmpty()) {
+            picked.addAll(db.query("select id,name,price,quantity from buffet_items where tenant_id=? and session_id=? and active=true order by id"+suffix,
+                (rs,n)->new Picked(rs.getObject(1,UUID.class),rs.getString(2),rs.getBigDecimal(3),headCount,rs.getInt(4)),tenant,sessionId));
+        } else {
+            for(ReserveLine line:lines) {
+                Picked p=db.query("select id,name,price,quantity from buffet_items where tenant_id=? and session_id=? and id=? and active=true"+suffix,
+                    (rs,n)->new Picked(rs.getObject(1,UUID.class),rs.getString(2),rs.getBigDecimal(3),line.quantity(),rs.getInt(4)),tenant,sessionId,line.buffetItemId())
+                    .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item not found"));
+                picked.add(p);
+            }
+        }
+        for(Picked p:picked) if(p.available()<p.quantity())
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet item quantity is insufficient: "+p.name());
+        return picked;
+    }
+
+    /** Item flag first, then the company policies, then the employee's limits: the same order as a normal order. */
+    private Object[] priced(UUID tenant,UUID employee,UUID sessionId,List<Picked> picked) {
+        com.app.shared.Money itemsTotal=com.app.shared.Money.zero(com.app.shared.Money.EGP);
+        int totalQuantity=0;
+        List<com.app.pricing.QuoteLine> quoteLines=new java.util.ArrayList<>();
+        for(Picked p:picked) {
+            com.app.shared.Money lineTotal=com.app.shared.Money.of(p.price(),com.app.shared.Money.EGP).times(BigDecimal.valueOf(p.quantity()));
+            itemsTotal=itemsTotal.plus(lineTotal);
+            totalQuantity+=p.quantity();
+            quoteLines.add(new com.app.pricing.QuoteLine(p.id().toString(), com.app.pricing.ServiceType.INTERNAL_PAID, p.id().toString(),
+                null, sessionId.toString(), lineTotal));
+        }
+        java.time.ZonedDateTime now=java.time.ZonedDateTime.now(zone);
+        var remaining=ledger.remainingAllowance(tenant,employee,now);
+        String departmentId=db.query("select department_id from company.employees where tenant_id=? and id=?",
+            (rs,n)->rs.getString(1),tenant,employee).stream().findFirst().orElse(null);
+        var flags=itemSubsidies.flagsFor(tenant,picked.stream().map(p->p.id().toString()).toList());
+        var quote=pricing.quote(tenant,new com.app.pricing.QuoteRequest(com.app.shared.Money.EGP,departmentId,now,quoteLines,
+            com.app.shared.Money.zero(com.app.shared.Money.EGP),
+            new com.app.pricing.EmployeeLimits(remaining.perOrderCap(),remaining.daily(),remaining.monthly()),flags));
+        var allocated=allocation.allocate(new com.app.costallocation.AllocationRequest(com.app.shared.Money.EGP,
+            List.of(new com.app.costallocation.Participant(employee,itemsTotal,totalQuantity)),null,
+            com.app.costallocation.SharedAmount.of(com.app.shared.Money.zero(com.app.shared.Money.EGP),com.app.costallocation.AllocationRule.EQUAL),null,
+            com.app.costallocation.SharedAmount.of(quote.totalSubsidy(),com.app.costallocation.AllocationRule.EQUAL)));
+        var mine=allocated.lines().get(0);
+        return new Object[]{itemsTotal,allocated,mine.employeePays(),mine.companySubsidy(),now};
     }
 
     @GetMapping("/me/buffet-reservations")
