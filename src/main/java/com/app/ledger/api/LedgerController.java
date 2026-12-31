@@ -58,9 +58,18 @@ class LedgerController {
         this.zone = ZoneId.of(zone);
     }
 
+    /**
+     * The signed-in person's wallet. A kitchen, a finance desk, a buffet operator or a coordinator is on the payroll but
+     * does not order food, so their wallet carries no allowance: the app opens on their own work, not on money they
+     * will never spend. Everyone else sees the allowance exactly as the company set it.
+     */
     @GetMapping("/me/wallet")
-    WalletResponse myWallet(@AuthenticationPrincipal Jwt jwt) {
-        return wallet(currentEmployee(jwt).id());
+    WalletResponse myWallet(@AuthenticationPrincipal Jwt jwt, org.springframework.security.core.Authentication auth) {
+        UUID employeeId = currentEmployee(jwt).id();
+        WalletResponse w = wallet(employeeId);
+        boolean orders = auth.getAuthorities().stream().anyMatch(a -> "ROLE_EMPLOYEE".equals(a.getAuthority()));
+        return orders ? w : new WalletResponse(w.totalSpending(), w.amountPaid(), w.outstanding(), w.companyContributions(),
+                null, null, null, w.paymentMode());
     }
 
     @GetMapping("/me/ledger")
