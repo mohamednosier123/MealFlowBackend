@@ -190,6 +190,30 @@ class DeliveryController {
         return tracking(orderId,jwt);
     }
 
+    record AdminDeliveryView(UUID id,UUID orderId,String orderStatus,String vendorName,String employeeName,String driverName,
+                             String status,OffsetDateTime estimatedAt,OffsetDateTime lastLocationAt,Integer etaMinutes,OffsetDateTime updatedAt){}
+
+    /** The deliveries board: every delivery, whose driver has it, and when it should arrive. */
+    @GetMapping("/deliveries")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','OFFICE_PROVIDER')")
+    List<AdminDeliveryView> deliveries(@RequestParam(required=false) String status){
+        String f=status==null||status.isBlank()?null:status.trim().toUpperCase();
+        return db.query("""
+            select d.id,d.order_id,o.status,coalesce(o.vendor_name,'-'),coalesce(e.full_name,'-'),coalesce(dr.full_name,'-'),
+                   d.status,d.estimated_at,d.last_location_at,
+                   case when d.estimated_at is null then null else greatest(0,ceil(extract(epoch from (d.estimated_at-now()))/60))::int end eta,
+                   d.updated_at
+              from delivery_assignments d
+              join ordering.orders o on o.id=d.order_id and o.tenant_id=d.tenant_id
+              left join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
+              left join company.employees dr on dr.user_id=d.driver_user_id and dr.tenant_id=d.tenant_id
+             where d.tenant_id=? and (?::text is null or d.status=?)
+             order by d.updated_at desc limit 200
+            """,(rs,n)->new AdminDeliveryView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getString(4),
+                rs.getString(5),rs.getString(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class),rs.getObject(9,OffsetDateTime.class),
+                (Integer)rs.getObject(10),rs.getObject(11,OffsetDateTime.class)),TenantContext.require(),f,f);
+    }
+
     @GetMapping("/driver/deliveries")
     @PreAuthorize("hasRole('DRIVER')")
     List<DriverDeliveryView> myDeliveries(@AuthenticationPrincipal Jwt jwt){
