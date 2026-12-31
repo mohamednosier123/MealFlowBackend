@@ -40,6 +40,27 @@ public final class Postings {
     }
 
     /**
+     * A confirmed shared order. The organizer paid the vendor, so the company owes them the whole bill; every member
+     * (the organizer included) owes the company the part their allowance did not cover, and the company carries the
+     * allowance itself. The legs balance to zero: the members' cash plus their allowances add up to the bill.
+     */
+    public static LedgerTransaction groupOrderCharge(UUID tenantId, UUID groupOrderId, UUID organizerId, Money total,
+                                                     java.util.Map<UUID, Money> cashByMember,
+                                                     java.util.Map<UUID, Money> allowanceByMember, UUID actorId,
+                                                     String key, Instant at) {
+        List<Leg> legs = new ArrayList<>();
+        for (var e : cashByMember.entrySet()) {
+            if (e.getValue() != null && e.getValue().isPositive()) legs.add(new Leg(EMPLOYEE_RECEIVABLE, e.getKey(), groupOrderId, e.getValue()));
+        }
+        for (var e : allowanceByMember.entrySet()) {
+            if (e.getValue() != null && e.getValue().isPositive()) legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, e.getKey(), groupOrderId, e.getValue()));
+        }
+        legs.add(new Leg(EMPLOYEE_RECEIVABLE, organizerId, groupOrderId, total.negate()));
+        return build(tenantId, TransactionType.ORDER_CHARGE, key, groupOrderId, actorId, null, at, legs,
+                "Shared order: each member's share, and the bill the organizer paid");
+    }
+
+    /**
      * A shared order the organizer paid for: each member's allowance is the company's expense, and the whole of it is
      * owed to the organizer, who is out of pocket until the company settles with them.
      */

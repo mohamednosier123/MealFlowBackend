@@ -329,9 +329,9 @@ class GroupOrderService implements GroupOrderApi {
 
     /** Re-prices the whole order and, once confirmed, replaces its ledger charge so wallets always match. */
     private GroupOrder reprice(UUID tenantId, GroupOrder order, UUID actorId) {
-        // A shared order takes no cash from a member's wallet: the organizer pays the vendor and each member hands the
-        // organizer their share minus their allowance. What it does use is the allowance itself — the company is paying
-        // that part — so only the subsidy leg is posted, with no receivable against the member.
+        // The organizer pays the vendor the whole bill, so the company owes them that bill. Each member's share is
+        // charged to their own wallet — the allowance covers part of it and the rest is theirs to pay — which is what
+        // makes the ledger add up to the order instead of leaving the food paid by nobody.
         boolean charged = order.status() != GroupOrderStatus.OPEN;
         if (charged && order.ledgerTransactionId() != null) {
             ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CORRECTION, actorId, "grp-" + order.id() + "-rev" + order.chargeVersion());
@@ -354,10 +354,16 @@ class GroupOrderService implements GroupOrderApi {
         if (charged) {
             version++;
             java.util.Map<UUID, Money> allowanceByMember = new java.util.LinkedHashMap<>();
-            for (Share sh : shares) if (sh.companySubsidy().isPositive()) allowanceByMember.put(sh.employeeId(), sh.companySubsidy());
-            if (!allowanceByMember.isEmpty()) {
-                transactionId = ledger.postOrganizerReceivable(tenantId, order.id(), order.organizerId(), allowanceByMember,
-                        actorId, "grp-" + order.id() + "-v" + version).transactionId();
+            java.util.Map<UUID, Money> cashByMember = new java.util.LinkedHashMap<>();
+            Money total = Money.zero(Money.EGP);
+            for (Share sh : shares) {
+                allowanceByMember.put(sh.employeeId(), sh.companySubsidy());
+                cashByMember.put(sh.employeeId(), sh.employeePays());
+                total = total.plus(sh.itemsTotal()).plus(sh.delivery());
+            }
+            if (total.isPositive()) {
+                transactionId = ledger.postGroupOrderCharge(tenantId, order.id(), order.organizerId(), total, cashByMember,
+                        allowanceByMember, actorId, "grp-" + order.id() + "-v" + version).transactionId();
             }
         }
         return order.withShares(shares).withCharge(version, transactionId);
