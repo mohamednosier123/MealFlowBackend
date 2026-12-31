@@ -72,12 +72,38 @@ class TeamCollaborationController {
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0)
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
+        validatePayload(tenant,r.vendorId(),r.orderPayload());
         UUID id=UUID.randomUUID();
         db.update("insert into recurring_orders(id,tenant_id,employee_id,vendor_id,schedule_kind,days_of_week,local_time,order_payload,next_run_at) values(?,?,?,?,?,cast(? as integer[]),?,cast(? as jsonb),?)",
             id,tenant,employee,r.vendorId(),r.scheduleKind(),"{"+r.daysOfWeek().stream().map(String::valueOf).reduce((a,b)->a+","+b).orElse("")+"}",time,r.orderPayload(),nextRun(r.scheduleKind(),r.daysOfWeek(),time));
         audit.record(actor(),"RECURRING_ORDER_CREATED","RECURRING_ORDER",id.toString(),"{}");
         return recurring(id);
     }
+    /** A recurring order is a promise the scheduler keeps later, so its payload has to be a real order today. */
+    private void validatePayload(UUID tenant,UUID vendorId,String payload){
+        tools.jackson.databind.JsonNode root;
+        try{ root=mapper.readTree(payload); }catch(Exception e){ throw new IllegalArgumentException("orderPayload must be valid JSON"); }
+        if(root==null||!root.isObject()) throw new IllegalArgumentException("orderPayload must be a JSON object");
+        tools.jackson.databind.JsonNode lines=root.path("lines");
+        if(!lines.isArray()||lines.size()==0) throw new IllegalArgumentException("orderPayload.lines must be a non-empty array");
+        List<UUID> itemIds=new java.util.ArrayList<>();
+        for(tools.jackson.databind.JsonNode line:lines){
+            if(!line.isObject()) throw new IllegalArgumentException("orderPayload.lines[] must be objects with itemId and quantity");
+            UUID itemId;
+            try{ itemId=UUID.fromString(line.path("itemId").asText("")); }
+            catch(IllegalArgumentException e){ throw new IllegalArgumentException("orderPayload.lines[].itemId must be a UUID"); }
+            int quantity=line.path("quantity").asInt(0);
+            if(quantity<1||quantity>99) throw new IllegalArgumentException("orderPayload.lines[].quantity must be between 1 and 99");
+            itemIds.add(itemId);
+        }
+        if(root.hasNonNull("note")&&root.get("note").asText().length()>300) throw new IllegalArgumentException("orderPayload.note must be at most 300 characters");
+        String in=itemIds.stream().distinct().map(UUID::toString).reduce((a,b)->a+","+b).orElse("");
+        Integer onMenu=db.queryForObject("select count(distinct id) from vendor.menu_items where tenant_id=? and vendor_id=? and id = any(string_to_array(?,',')::uuid[])",
+            Integer.class,tenant,vendorId,in);
+        if(onMenu==null||onMenu!=itemIds.stream().distinct().count())
+            throw new IllegalArgumentException("orderPayload has items that are not on this vendor's menu");
+    }
+
     @GetMapping("/recurring-orders") List<RecurringView> recurringOrders(){
         return db.query("select id,vendor_id,schedule_kind,days_of_week,local_time,order_payload::text,active,next_run_at from recurring_orders where tenant_id=? and employee_id=? order by created_at desc",
             (rs,n)->new RecurringView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),

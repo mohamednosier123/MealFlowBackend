@@ -24,7 +24,7 @@ class ReportingController {
         return db.queryForObject("""
             select count(*) orders,coalesce(sum(items_total+delivery_fee),0)::text amount,
             coalesce(sum(company_subsidy),0)::text subsidy,coalesce(sum(employee_pays),0)::text employee_pays
-            from ordering.orders where tenant_id=?
+            from ordering.orders where tenant_id=? and status <> 'SHARED'
             """,(rs,n)->new Summary(rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),TenantContext.require());
     }
     @GetMapping("/orders/analytics") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
@@ -34,7 +34,7 @@ class ReportingController {
             select count(*) orders,coalesce(sum(o.items_total+o.delivery_fee),0)::text amount,
             coalesce(sum(o.company_subsidy),0)::text subsidy,coalesce(sum(o.employee_pays),0)::text employee_pays
             from ordering.orders o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
-            where o.tenant_id=? and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
+            where o.tenant_id=? and o.status <> 'SHARED' and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
               and (?::uuid is null or e.department_id=?) and (?::uuid is null or o.vendor_id=?)
             """,(rs,n)->new Summary(rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),
             TenantContext.require(),from,from,to,to,departmentId,departmentId,vendorId,vendorId);
@@ -46,7 +46,7 @@ class ReportingController {
             coalesce(sum(o.company_subsidy),0)::text subsidy,coalesce(sum(o.employee_pays),0)::text employee_pays
             from ordering.orders o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
             left join company.departments d on d.id=e.department_id and d.tenant_id=e.tenant_id
-            where o.tenant_id=? and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
+            where o.tenant_id=? and o.status <> 'SHARED' and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
             group by d.name order by sum(o.items_total+o.delivery_fee) desc
             """,(rs,n)->new DimensionSummary(rs.getString("name"),rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),
             TenantContext.require(),from,from,to,to);
@@ -56,7 +56,7 @@ class ReportingController {
         return db.query("""
             select o.vendor_name name,count(*) orders,coalesce(sum(o.items_total+o.delivery_fee),0)::text amount,
             coalesce(sum(o.company_subsidy),0)::text subsidy,coalesce(sum(o.employee_pays),0)::text employee_pays
-            from ordering.orders o where o.tenant_id=? and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
+            from ordering.orders o where o.tenant_id=? and o.status <> 'SHARED' and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
             group by o.vendor_id,o.vendor_name order by sum(o.items_total+o.delivery_fee) desc
             """,(rs,n)->new DimensionSummary(rs.getString("name"),rs.getLong("orders"),rs.getString("amount"),rs.getString("subsidy"),rs.getString("employee_pays")),
             TenantContext.require(),from,from,to,to);
@@ -67,7 +67,7 @@ class ReportingController {
         return db.query("""
             select o.id,o.employee_id,o.vendor_name,o.status,o.payment_status,o.items_total,o.delivery_fee,o.company_subsidy,o.employee_pays,o.created_at
             from ordering.orders o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
-            where o.tenant_id=? and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
+            where o.tenant_id=? and o.status <> 'SHARED' and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
               and (?::uuid is null or e.department_id=?) and (?::uuid is null or o.vendor_id=?) order by o.created_at desc limit 10000
             """,(rs,n)->new String[]{rs.getString("id"),rs.getString("employee_id"),rs.getString("vendor_name"),rs.getString("status"),
             rs.getString("payment_status"),rs.getString("items_total"),rs.getString("delivery_fee"),rs.getString("company_subsidy"),
@@ -110,7 +110,7 @@ class ReportingController {
             coalesce(sum(o.items_total+o.delivery_fee),0)::text total,coalesce(sum(o.company_subsidy),0)::text subsidy,
             coalesce(sum(o.employee_pays),0)::text pays,coalesce(max(o.created_at)::text,'-') last_order
             from company.employees e left join company.departments d on d.id=e.department_id and d.tenant_id=e.tenant_id
-            left join ordering.orders o on o.employee_id=e.id and o.tenant_id=e.tenant_id and o.status not in ('CANCELLED','REJECTED')
+            left join ordering.orders o on o.employee_id=e.id and o.tenant_id=e.tenant_id and o.status not in ('CANCELLED','REJECTED','SHARED')
               and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
             where e.tenant_id=? and e.active and (?::uuid is null or e.department_id=?)
             group by e.full_name,d.name order by coalesce(sum(o.items_total+o.delivery_fee),0) desc,e.full_name

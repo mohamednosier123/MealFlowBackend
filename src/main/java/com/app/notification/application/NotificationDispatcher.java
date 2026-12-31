@@ -21,7 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Creates the in-app notification for each person in their own language, then pushes it to their phones. */
 @Component
-class NotificationDispatcher {
+public class NotificationDispatcher {
 
     private final NotificationRepository notifications;
     private final DeviceRepository devices;
@@ -37,7 +37,7 @@ class NotificationDispatcher {
         this.mapper=mapper;
     }
 
-    void notify(UUID tenantId, Collection<UUID> recipients, NotificationType type, Map<String, String> params, String targetType, String targetId) {
+    public void notify(UUID tenantId, Collection<UUID> recipients, NotificationType type, Map<String, String> params, String targetType, String targetId) {
         List<UUID> people = new LinkedHashSet<>(recipients).stream().filter(id -> id != null).toList();
         if (people.isEmpty()) return;
         Map<UUID, List<Device>> byPerson = devices.findByEmployees(tenantId, people).stream().collect(Collectors.groupingBy(Device::employeeId));

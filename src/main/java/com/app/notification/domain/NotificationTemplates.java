@@ -32,6 +32,8 @@ public final class NotificationTemplates {
             case OFFICE_UPDATE -> new String[] {"", ""};   // the office module already wrote the text in both languages (t_en, t_ar, b_en, b_ar)
             case LOW_STOCK -> ar ? new String[] {"المخزون قرب يخلص", "{title} · المتاح {detail}"}
                     : new String[] {"Low stock alert", "{title} · available {detail}"};
+            case OFFICE_LOCATION_MISSING -> ar ? new String[] {"موقع المكتب مش متحدد", "تتبع المندوب مش هيشتغل غير لما تحدد موقع المكتب من الإعدادات"}
+                    : new String[] {"Office location is not set", "Driver tracking stays empty until you set the office location in settings"};
         };
         if (type == NotificationType.OFFICE_UPDATE) return new Rendered(params.getOrDefault(ar ? "t_ar" : "t_en", ""), params.getOrDefault(ar ? "b_ar" : "b_en", ""));
         String body = text[1];

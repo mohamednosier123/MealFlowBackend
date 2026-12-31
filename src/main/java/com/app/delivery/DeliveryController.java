@@ -1,6 +1,9 @@
 package com.app.delivery;
 
 import com.app.company.CompanyApi;
+import com.app.notification.NotificationType;
+import com.app.notification.application.NotificationDispatcher;
+import java.util.Map;
 import com.app.ordering.OrderView;
 import com.app.ordering.OrderingApi;
 import com.app.shared.TenantContext;
@@ -26,9 +29,11 @@ class DeliveryController {
     private final com.app.audit.AuditService audit;
     private final double speedKmh;
     private final RouteEtaClient routes;
+    private final NotificationDispatcher dispatcher;
     DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit,RouteEtaClient routes,
+                       NotificationDispatcher dispatcher,
                        @org.springframework.beans.factory.annotation.Value("${app.delivery.average-speed-kmh:25}") double speedKmh){
-        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.routes=routes;this.speedKmh=speedKmh;
+        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.routes=routes;this.dispatcher=dispatcher;this.speedKmh=speedKmh;
     }
 
     record DestinationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
@@ -47,6 +52,17 @@ class DeliveryController {
     DestinationView destination(){
         return db.query("select latitude,longitude,label from delivery_destinations where tenant_id=?",(rs,n)->new DestinationView(rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getString(3)),TenantContext.require())
             .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"No delivery destination set"));
+    }
+
+    record DestinationStatus(boolean configured,BigDecimal latitude,BigDecimal longitude,String label,String message){}
+
+    /** Without the office pin the driver's tracking has nowhere to point, so the admin gets a plain answer instead of an empty map. */
+    @GetMapping("/company/delivery-destination/status")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    DestinationStatus destinationStatus(){
+        return db.query("select latitude,longitude,label from delivery_destinations where tenant_id=?",
+                (rs,n)->new DestinationStatus(true,rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getString(3),null),TenantContext.require())
+            .stream().findFirst().orElse(new DestinationStatus(false,null,null,null,"حدد موقع المكتب عشان تتبع المندوب يشتغل"));
     }
 
     record AssignRequest(@NotNull UUID driverUserId,OffsetDateTime estimatedAt){}
@@ -96,7 +112,17 @@ class DeliveryController {
             """,id,tenant,orderId,r.driverUserId(),r.estimatedAt());
         db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,id,"ASSIGNED",UUID.fromString(jwt.getSubject()));
         audit.record(UUID.fromString(jwt.getSubject()),"DELIVERY_ASSIGNED","DELIVERY",id.toString(),"{}");
+        if(db.queryForObject("select count(*) from delivery_destinations where tenant_id=?",Integer.class,tenant)==0) noticeOfficeLocationMissing(tenant);
         return tracking(orderId,jwt);
+    }
+
+    /** One notice a day to the people who can fix it, not a new one on every assignment. */
+    private void noticeOfficeLocationMissing(UUID tenant){
+        Integer recent=db.queryForObject("select count(*) from notification.notifications where tenant_id=? and type='OFFICE_LOCATION_MISSING' and created_at>now()-interval '24 hours'",Integer.class,tenant);
+        if(recent!=null&&recent>0) return;
+        List<UUID> admins=db.query("select e.id from company.employees e join identity.user_roles ur on ur.user_id=e.user_id where e.tenant_id=? and e.active and ur.role='COMPANY_ADMIN'",
+            (rs,n)->rs.getObject(1,UUID.class),tenant);
+        dispatcher.notify(tenant,admins,NotificationType.OFFICE_LOCATION_MISSING,Map.of(),"DELIVERY_DESTINATION",null);
     }
 
     @PostMapping("/driver/deliveries/{deliveryId}/location")
