@@ -47,11 +47,14 @@ class MaintenanceController {
     record RequestView(UUID id, String title, String description, String photoUrl, UUID locationId, String locationName, String locationNote,
                        UUID vendorId, String vendorName, String status, String urgency, BigDecimal quoteAmount, String quoteNote,
                        OffsetDateTime scheduledAt, OffsetDateTime completedAt, String completionPhotoUrl, OffsetDateTime paidAt,
-                       String rejectReason, OffsetDateTime createdAt, boolean mine, List<EventView> events, List<OfferView> offers) {}
+                       String rejectReason, OffsetDateTime createdAt, boolean mine, UUID confirmedBy, String confirmedByName,
+                       OffsetDateTime confirmedAt, List<EventView> events, List<OfferView> offers) {}
 
     private static final String SELECT = "select m.id,m.title,m.description,m.photo_url,m.location_id,l.name,m.location_note,m.vendor_id,"
             + "coalesce(v.name_ar, v.name, m.vendor_name),m.status,m.urgency,m.quote_amount,m.quote_note,m.scheduled_at,m.completed_at,"
-            + "m.completion_photo_url,m.paid_at,m.reject_reason,m.created_at,m.created_by "
+            + "m.completion_photo_url,m.paid_at,m.reject_reason,m.created_at,m.created_by,"
+            + "(select e.full_name from company.employees e where e.user_id=m.confirmed_by and e.tenant_id=m.tenant_id limit 1),"
+            + "m.confirmed_by,m.confirmed_at "
             + "from maintenance.requests m left join office.locations l on l.id=m.location_id "
             + "left join vendor.vendors v on v.id=m.vendor_id ";
 
@@ -257,10 +260,38 @@ class MaintenanceController {
         return load(id);
     }
 
-    /** 7. The administrator confirms the work. */
+    /**
+     * 7. The work is confirmed once, by the administrator or by the person who asked for it.
+     * Whoever confirms, the other side sees his name and the time, and nobody confirms twice.
+     */
     @PostMapping("/requests/{id}/confirm")
     @Transactional
-    RequestView confirm(@PathVariable UUID id) { return transition(id, "DONE", "CONFIRMED", "Accepted by the company", "ADMIN"); }
+    RequestView confirm(@PathVariable UUID id) {
+        UUID tenant = TenantContext.require();
+        UUID me = actor();
+        record Locked(UUID id, String status, UUID createdBy) {}
+        var m = db.query("select id,status,created_by from maintenance.requests where tenant_id=? and id=? for update",
+                (rs, n) -> new Locked(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class)), tenant, id)
+                .stream().findFirst().orElseThrow(() -> new NotFoundException("Maintenance request not found"));
+        if ("CONFIRMED".equals(m.status())) throw new ConflictException("ALREADY_CONFIRMED: the work was already confirmed");
+        if (!"DONE".equals(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> CONFIRMED");
+        boolean admin = role().equals("ADMIN");
+        boolean requester = m.createdBy() != null && m.createdBy().equals(me);
+        if (!admin && !requester) throw new ConflictException("NOT_ALLOWED: only the administrator or the person who asked for this work can confirm it");
+        String who = fullName(tenant, me);
+        db.update("update maintenance.requests set status='CONFIRMED',confirmed_by=?,confirmed_at=now(),updated_at=now() where tenant_id=? and id=?",
+                me, tenant, id);
+        event(tenant, id, "DONE", "CONFIRMED", (admin ? "Confirmed by the administrator" : "Confirmed by the person who asked")
+                + (who == null ? "" : " - " + who));
+        audit.record(me, "MAINTENANCE_CONFIRMED", "MAINTENANCE", id.toString(), "{\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
+        return load(id);
+    }
+
+    private String fullName(UUID tenant, UUID userId) {
+        if (userId == null) return null;
+        return db.query("select full_name from company.employees where tenant_id=? and user_id=?",
+                (rs, n) -> rs.getString(1), tenant, userId).stream().findFirst().orElse(null);
+    }
 
     /** 8. Finance records the payment. */
     @PostMapping("/requests/{id}/paid")
@@ -353,13 +384,15 @@ class MaintenanceController {
                 rs.getString(6), rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10), rs.getString(11),
                 rs.getBigDecimal(12), rs.getString(13), rs.getObject(14, OffsetDateTime.class), rs.getObject(15, OffsetDateTime.class),
                 rs.getString(16), rs.getObject(17, OffsetDateTime.class), rs.getString(18), rs.getObject(19, OffsetDateTime.class),
-                me != null && me.equals(createdBy), List.of(), List.of());
+                me != null && me.equals(createdBy), rs.getObject(22, UUID.class), rs.getString(21), rs.getObject(23, OffsetDateTime.class),
+                List.of(), List.of());
     }
 
     private RequestView attach(RequestView v, List<EventView> events) {
         return new RequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(),
                 v.vendorId(), v.vendorName(), v.status(), v.urgency(), v.quoteAmount(), v.quoteNote(), v.scheduledAt(), v.completedAt(),
-                v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), events, offers(v.id()));
+                v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), v.confirmedBy(), v.confirmedByName(),
+                v.confirmedAt(), events, offers(v.id()));
     }
 
     private RequestView load(UUID id) {

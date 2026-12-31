@@ -52,6 +52,17 @@ class TeamCollaborationController {
     @GetMapping("/team-polls/{id}/results")
     PollView results(@PathVariable UUID id){ return poll(id); }
 
+    /** Closing early is the administrator's call; closing twice is not an error, it is already closed. */
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @PostMapping("/team-polls/{id}/close") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void close(@PathVariable UUID id){
+        UUID tenant=TenantContext.require();
+        Integer exists=db.queryForObject("select count(*) from team_polls where tenant_id=? and id=?",Integer.class,tenant,id);
+        if(exists==null||exists==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        int changed=db.update("update team_polls set status='CLOSED' where tenant_id=? and id=? and status='OPEN'",tenant,id);
+        if(changed>0) audit.record(actor(),"TEAM_POLL_CLOSED","TEAM_POLL",id.toString(),"{}");
+    }
+
     @PostMapping("/team-polls/{id}/vote") @ResponseStatus(HttpStatus.NO_CONTENT)
     void vote(@PathVariable UUID id,@Valid @RequestBody VoteRequest r){
         UUID tenant=TenantContext.require();
