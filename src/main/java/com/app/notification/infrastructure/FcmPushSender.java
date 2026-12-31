@@ -45,6 +45,7 @@ class FcmPushSender implements PushSender {
 
     private static final Logger log = LoggerFactory.getLogger(FcmPushSender.class);
     private static final String SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
+    private static final String OPEN_TARGET = "com.app.mealflow.OPEN_TARGET";
 
     private final DeviceRepository devices;
     private final RestClient http = RestClient.create();
@@ -100,6 +101,9 @@ class FcmPushSender implements PushSender {
             Map<String, Object> androidNotification = new LinkedHashMap<>();
             androidNotification.put("channel_id", "mealflow_orders");
             androidNotification.put("sound", "default");
+            // Where a tap lands: the app routes on this action and reads targetType/targetId from the data payload, so
+            // opening a notification about an order shows that order instead of the home screen.
+            androidNotification.put("click_action", OPEN_TARGET);
             Map<String, Object> message = new LinkedHashMap<>();
             message.put("token", d.token());
             message.put("notification", notification);
