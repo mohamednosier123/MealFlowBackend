@@ -29,24 +29,26 @@ class DevDataSeeder implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(DevDataSeeder.class);
     private static final String PASSWORD = "ChangeMe-123!";
     private static final String ADMIN_EMAIL = "admin@demo.local";
+    private static final String PLATFORM_ADMIN_EMAIL = "root@mealflow.local";
 
     private final org.springframework.jdbc.core.JdbcTemplate db;
     private final IdentityApi identity;
     private final CompanyApi company;
     private final ApplicationEventPublisher events;
+    private final boolean platformAdminWanted;
 
-    DevDataSeeder(IdentityApi identity, CompanyApi company, ApplicationEventPublisher events, org.springframework.jdbc.core.JdbcTemplate db) {
+    DevDataSeeder(IdentityApi identity, CompanyApi company, ApplicationEventPublisher events, org.springframework.jdbc.core.JdbcTemplate db,
+                  @org.springframework.beans.factory.annotation.Value("${app.demo.platform-admin:false}") boolean platformAdminWanted) {
         this.db = db;
         this.identity = identity;
         this.company = company;
         this.events = events;
+        this.platformAdminWanted = platformAdminWanted;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        if (identity.findByEmail("root@mealflow.local").isEmpty()) {
-            identity.registerUser(new RegisterUserCommand(new UUID(0, 0), "root@mealflow.local", PASSWORD, Set.of(Role.SUPER_ADMIN)));
-        }
+        seedPlatformAdmin();
         UserView admin = identity.findByEmail(ADMIN_EMAIL).orElse(null);
         UUID tenant = admin != null
                 ? admin.tenantId()
@@ -84,6 +86,47 @@ class DevDataSeeder implements ApplicationRunner {
         // Other modules add their own demo data when it is missing (each listener checks first).
         events.publishEvent(new DemoTenantSeeded(tenant));
         log.info("Dev data ready: root@mealflow.local, admin@demo.local, vendor@demo.local, employee@demo.local (password {})", PASSWORD);
+    }
+
+    /**
+     * The platform administrator (a super administrator, outside every company). Its address and password are published
+     * in this repository, so it is only created when app.demo.platform-admin=true, and one that still carries the
+     * published password is switched off as soon as the database holds real (non-demo) accounts. The demo server is
+     * reachable from the internet: on it, this account could read across companies.
+     */
+    private void seedPlatformAdmin() {
+        var existing = identity.findByEmail(PLATFORM_ADMIN_EMAIL);
+        if (existing.isEmpty()) {
+            if (!platformAdminWanted) {
+                log.info("Platform administrator {} not created: app.demo.platform-admin is false", PLATFORM_ADMIN_EMAIL);
+                return;
+            }
+            identity.registerUser(new RegisterUserCommand(new UUID(0, 0), PLATFORM_ADMIN_EMAIL, PASSWORD, Set.of(Role.SUPER_ADMIN)));
+            return;
+        }
+        if (!hasPublishedPassword(PLATFORM_ADMIN_EMAIL)) return;
+        if (!hasRealAccounts()) {
+            log.warn("Platform administrator {} still uses the demo password published in this repository. It is switched off "
+                    + "as soon as a real company is on this database; set app.demo.platform-admin=false and give it a real password.",
+                    PLATFORM_ADMIN_EMAIL);
+            return;
+        }
+        db.update("update identity.users set active=false where email=?", PLATFORM_ADMIN_EMAIL);
+        log.warn("Platform administrator {} used the demo password published in this repository and has been switched off "
+                + "because this database holds real accounts. Set a real password before using it again.", PLATFORM_ADMIN_EMAIL);
+    }
+
+    private boolean hasPublishedPassword(String email) {
+        String hash = db.query("select password_hash from identity.users where email=?", (rs, n) -> rs.getString(1), email)
+                .stream().findFirst().orElse(null);
+        return hash != null && new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder().matches(PASSWORD, hash);
+    }
+
+    /** True when somebody other than a seeded demo account has signed up: the demo accounts all live on the demo domains. */
+    private boolean hasRealAccounts() {
+        Integer n = db.queryForObject("select count(*) from identity.users where email <> ? "
+                + "and email not like '%@demo.local' and email not like '%@demo150.mealflow.local'", Integer.class, PLATFORM_ADMIN_EMAIL);
+        return n != null && n > 0;
     }
 
     /**

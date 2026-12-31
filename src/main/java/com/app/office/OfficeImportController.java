@@ -47,6 +47,16 @@ class OfficeImportController {
     private final OfficeSupport s;
     private final com.app.company.CompanyApi company;
 
+    /** A bigger file is not an onboarding sheet. The bytes arrive base64 in a JSON body, so the size is checked first. */
+    private static final int MAX_BASE64_CHARS = 8 * 1024 * 1024;
+    private static final int MAX_ROWS = 2000;
+    private static final int MAX_COLUMNS = 20;
+
+    static {
+        // A small .xlsx can expand into gigabytes; refuse a file whose compression ratio is not a real spreadsheet's.
+        org.apache.poi.openxml4j.util.ZipSecureFile.setMinInflateRatio(0.01);
+    }
+
     OfficeImportController(JdbcTemplate db, OfficeSupport s, com.app.company.CompanyApi company) {
         this.db = db;
         this.s = s;
@@ -116,6 +126,7 @@ class OfficeImportController {
     }
 
     private EmployeePreview employees(FileRequest file, boolean unused) {
+        requireReadableSize(file);
         List<EmployeeRow> rows = new ArrayList<>();
         List<List<String>> sheet = sheet(file);
         for (int i = 0; i < sheet.size(); i++) {
@@ -154,6 +165,7 @@ class OfficeImportController {
     }
 
     private ProductPreview products(FileRequest file, boolean unused) {
+        requireReadableSize(file);
         List<ProductRow> rows = new ArrayList<>();
         List<List<String>> sheet = sheet(file);
         for (int i = 0; i < sheet.size(); i++) {
@@ -196,6 +208,10 @@ class OfficeImportController {
                 });
     }
 
+    private static void requireReadableSize(FileRequest file) {
+        if (file.contentBase64().length() > MAX_BASE64_CHARS) throw new ConflictException("FILE_TOO_LARGE: the spreadsheet is larger than 6 MB");
+    }
+
     /** Reads the first sheet of an .xlsx, or the text of a .csv, as rows of cells. */
     private List<List<String>> sheet(FileRequest file) {
         try {
@@ -204,8 +220,12 @@ class OfficeImportController {
             if (file.filename().toLowerCase().endsWith(".csv")) {
                 String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
                 for (String line : text.split("\\R")) {
+                    if (rows.size() >= MAX_ROWS) break;
                     List<String> cells = new ArrayList<>();
-                    for (String c : line.split(",", -1)) cells.add(c.trim());
+                    for (String c : line.split(",", -1)) {
+                        cells.add(c.trim());
+                        if (cells.size() >= MAX_COLUMNS) break;
+                    }
                     rows.add(cells);
                 }
                 return rows;
@@ -213,8 +233,10 @@ class OfficeImportController {
             Workbook workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes));
             Sheet sheet = workbook.getSheetAt(0);
             for (Row row : sheet) {
+                if (rows.size() >= MAX_ROWS) break;
                 List<String> cells = new ArrayList<>();
-                for (int c = 0; c < Math.max(5, row.getLastCellNum()); c++) cells.add(cellText(row.getCell(c)));
+                int columns = Math.min(MAX_COLUMNS, Math.max(5, row.getLastCellNum()));
+                for (int c = 0; c < columns; c++) cells.add(cellText(row.getCell(c)));
                 rows.add(cells);
             }
             return rows;

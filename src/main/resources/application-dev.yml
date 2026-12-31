@@ -1,4 +1,7 @@
 app:
   security:
     jwt:
-      secret: ${JWT_SECRET:dev-only-secret-dev-only-secret-0123456789}
+      # No fixed default: without JWT_SECRET the signing key is generated fresh on every start, so a token can never be
+      # forged from a string that is published in this repository. A restart costs nothing: the app refreshes its
+      # session with the refresh token it already holds (that token lives in the database and survives the restart).
+      secret: ${JWT_SECRET:${random.uuid}${random.uuid}}
