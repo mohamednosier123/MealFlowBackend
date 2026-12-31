@@ -38,7 +38,8 @@ class BuffetController {
 
     record CreateSession(@NotNull UUID vendorId,@NotBlank @Size(max=160) String name,String nameEn,@Size(max=1000) String description,String descriptionEn,
         @NotNull OffsetDateTime startsAt,@NotNull OffsetDateTime endsAt,@Positive int capacity) {}
-    record SessionView(UUID id,UUID vendorId,String name,String nameEn,String description,String descriptionEn,OffsetDateTime startsAt,OffsetDateTime endsAt,int capacity,String status) {}
+    /** bookedSeats and seatsLeft are what a supervisor reads at the door: how many people have a place, out of how many. */
+    record SessionView(UUID id,UUID vendorId,String name,String nameEn,String description,String descriptionEn,OffsetDateTime startsAt,OffsetDateTime endsAt,int capacity,String status,int bookedSeats,int seatsLeft) {}
     record CreateItem(@NotBlank @Size(max=160) String name,String nameEn,@Size(max=1000) String description,String descriptionEn,
         @NotNull @DecimalMin("0.00") BigDecimal price,@PositiveOrZero int quantity,UUID stockItemId,
         @DecimalMin("0.0001") BigDecimal perPersonQuantity) {}
@@ -68,7 +69,9 @@ class BuffetController {
         UUID tenant = TenantContext.require();
         UUID mine = isOperator() ? myBuffetVendor(tenant) : null;
         if (isOperator() && mine == null) return List.of();
-        return db.query("select id,vendor_id,name,name_en,description,description_en,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and (?::uuid is null or vendor_id=?) order by starts_at desc",
+        return db.query("select s.id,s.vendor_id,s.name,s.name_en,s.description,s.description_en,s.starts_at,s.ends_at,s.capacity,s.status,"
+            + "coalesce((select sum(r.head_count) from buffet_reservations r where r.session_id=s.id and r.status in ('CONFIRMED','DELIVERED')),0) booked "
+            + "from buffet_sessions s where s.tenant_id=? and (?::uuid is null or s.vendor_id=?) order by s.starts_at desc",
             (rs,n)->session(rs),tenant,mine,mine);
     }
     @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')")
@@ -86,7 +89,9 @@ class BuffetController {
         return get(id);
     }
     @GetMapping("/{id}") SessionView get(@PathVariable UUID id) {
-        return db.query("select id,vendor_id,name,name_en,description,description_en,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and id=?",
+        return db.query("select s.id,s.vendor_id,s.name,s.name_en,s.description,s.description_en,s.starts_at,s.ends_at,s.capacity,s.status,"
+            + "coalesce((select sum(r.head_count) from buffet_reservations r where r.session_id=s.id and r.status in ('CONFIRMED','DELIVERED')),0) booked "
+            + "from buffet_sessions s where s.tenant_id=? and s.id=?",
             (rs,n)->session(rs),TenantContext.require(),id).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
     }
@@ -402,7 +407,8 @@ class BuffetController {
 
     private SessionView session(java.sql.ResultSet rs)throws java.sql.SQLException {
         return new SessionView(rs.getObject("id",UUID.class),rs.getObject("vendor_id",UUID.class),rs.getString("name"),rs.getString("name_en"),rs.getString("description"),rs.getString("description_en"),
-            rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getInt("capacity"),rs.getString("status"));
+            rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getInt("capacity"),rs.getString("status"),
+            rs.getInt("booked"),rs.getInt("capacity")-rs.getInt("booked"));
     }
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
 

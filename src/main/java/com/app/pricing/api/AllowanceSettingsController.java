@@ -36,7 +36,7 @@ class AllowanceSettingsController {
 
     /** Percentages are 0-100; a cap of null means no cap. */
     record Settings(BigDecimal mealPercent, BigDecimal deliveryPercent, BigDecimal dailyCap, BigDecimal monthlyCap,
-                    BigDecimal perOrderCap) {}
+                    BigDecimal perOrderCap, Boolean blockWhenExceeded) {}
 
     private final PricingApi pricing;
     private final LedgerApi ledger;
@@ -52,7 +52,8 @@ class AllowanceSettingsController {
         List<SubsidyPolicy> policies = pricing.listPolicies(tenant);
         AllowancePolicy allowance = ledger.companyAllowance(tenant).orElse(new AllowancePolicy(null, null, null, null));
         return new Settings(percent(policies, SubsidyKind.PERCENTAGE), percent(policies, SubsidyKind.DELIVERY_FEE_PERCENTAGE),
-                amount(allowance.dailyAmount()), amount(allowance.monthlyAmount()), amount(allowance.perOrderCap()));
+                amount(allowance.dailyAmount()), amount(allowance.monthlyAmount()), amount(allowance.perOrderCap()),
+                blocks(policies));
     }
 
     // PUT is the right verb for "this is the whole setting now". POST and PATCH are the same call, declared
@@ -78,8 +79,10 @@ class AllowanceSettingsController {
                 && daily.amount().compareTo(monthly.amount()) > 0) {
             throw new DomainException("The daily cap cannot be larger than the monthly cap");
         }
-        applyPercentage(tenant, SubsidyKind.PERCENTAGE, MEAL_POLICY_NAME, "الشركة تدفع نسبة من الأصناف", meal);
-        applyPercentage(tenant, SubsidyKind.DELIVERY_FEE_PERCENTAGE, DELIVERY_POLICY_NAME, "الشركة تدفع نسبة من التوصيل", delivery);
+        // Left out means "keep what is there": a client that does not know the switch must not turn it off.
+        Boolean block = r.blockWhenExceeded() == null ? blocks(pricing.listPolicies(tenant)) : r.blockWhenExceeded();
+        applyPercentage(tenant, SubsidyKind.PERCENTAGE, MEAL_POLICY_NAME, "الشركة تدفع نسبة من الأصناف", meal, block);
+        applyPercentage(tenant, SubsidyKind.DELIVERY_FEE_PERCENTAGE, DELIVERY_POLICY_NAME, "الشركة تدفع نسبة من التوصيل", delivery, block);
         ledger.setAllowance(tenant, new AllowancePolicy(null, monthly, daily, perOrder));
         return read();
     }
@@ -88,7 +91,7 @@ class AllowanceSettingsController {
      * A percentage of zero is a real answer ("the company pays nothing here"), but a policy value has to be positive,
      * so zero switches the company-wide policy off instead of storing a zero.
      */
-    private void applyPercentage(UUID tenant, SubsidyKind kind, String name, String nameAr, BigDecimal percent) {
+    private void applyPercentage(UUID tenant, SubsidyKind kind, String name, String nameAr, BigDecimal percent, boolean block) {
         SubsidyPolicy existing = pricing.listPolicies(tenant).stream()
                 .filter(p -> p.scope() == PolicyScope.COMPANY && p.kind() == kind && p.active())
                 .findFirst().orElse(null);
@@ -101,11 +104,24 @@ class AllowanceSettingsController {
             pricing.createPolicy(tenant, new SubsidyPolicy(existing.id(), name, nameAr, existing.scope(),
                     existing.scopeRef(), existing.kind(), percent, existing.maxPerOrder(), existing.serviceType(),
                     existing.effectiveFrom(), existing.effectiveTo(), existing.days(), existing.timeFrom(), existing.timeTo(),
-                    existing.minOrderValue(), existing.blockWhenExceeded(), true));
+                    existing.minOrderValue(), block, true));
             return;
         }
         pricing.createPolicy(tenant, new SubsidyPolicy(UUID.randomUUID(), name, nameAr, PolicyScope.COMPANY, null, kind, percent,
-                null, null, null, null, java.util.Set.of(), null, null, null, false, true));
+                null, null, null, null, java.util.Set.of(), null, null, null, block, true));
+    }
+
+    /**
+     * What happens when the employee's cap cuts the company's share: true refuses the order, false lets the employee
+     * pay the difference. The default is to let them pay, which is what a person ordering lunch expects.
+     */
+    private static Boolean blocks(List<SubsidyPolicy> policies) {
+        return policies.stream()
+                .filter(p -> p.scope() == PolicyScope.COMPANY && p.active()
+                        && (p.kind() == SubsidyKind.PERCENTAGE || p.kind() == SubsidyKind.DELIVERY_FEE_PERCENTAGE))
+                .map(SubsidyPolicy::blockWhenExceeded)
+                .filter(Boolean::booleanValue)
+                .findFirst().orElse(false);
     }
 
     private static BigDecimal percent(List<SubsidyPolicy> policies, SubsidyKind kind) {
