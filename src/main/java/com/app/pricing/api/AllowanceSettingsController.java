@@ -84,7 +84,8 @@ class AllowanceSettingsController {
             return;
         }
         if (existing != null) {
-            pricing.createPolicy(tenant, new SubsidyPolicy(existing.id(), existing.name(), existing.nameAr(), existing.scope(),
+            // The name carries no number any more: a policy called "20%" that pays 30 would lie to whoever reads it.
+            pricing.createPolicy(tenant, new SubsidyPolicy(existing.id(), name, nameAr, existing.scope(),
                     existing.scopeRef(), existing.kind(), percent, existing.maxPerOrder(), existing.serviceType(),
                     existing.effectiveFrom(), existing.effectiveTo(), existing.days(), existing.timeFrom(), existing.timeTo(),
                     existing.minOrderValue(), existing.blockWhenExceeded(), true));
