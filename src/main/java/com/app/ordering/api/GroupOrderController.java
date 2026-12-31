@@ -54,7 +54,8 @@ class GroupOrderController {
 
     record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options, List<UUID> optionIds) {}
     record MemberResponse(UUID employeeId, String employeeName, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryShare,
-                          MoneyDto companySubsidy, MoneyDto employeePays) {}
+                          MoneyDto companySubsidy, MoneyDto employeePays, MoneyDto allowanceApplied, MoneyDto amountDueToOwner,
+                          Instant paidToOwnerAt, MoneyDto paidToOwnerAmount) {}
     record GroupResponse(UUID me, UUID id, String title, String shareCode, UUID organizerId, String organizerName, UUID vendorId,
                          String vendorName, GroupOrderStatus status, boolean canAddItems, boolean canReduceItems, MoneyDto deliveryFee,
                          List<LineResponse> consolidated, List<MemberResponse> members, MoneyDto itemsTotal, MoneyDto companySubsidy,
@@ -189,7 +190,9 @@ class GroupOrderController {
 
     private static MemberResponse member(GroupMemberView m) {
         return new MemberResponse(m.employeeId(), m.employeeName(), m.lines().stream().map(GroupOrderController::line).toList(),
-                MoneyDto.of(m.itemsTotal()), MoneyDto.of(m.deliveryShare()), MoneyDto.of(m.companySubsidy()), MoneyDto.of(m.employeePays()));
+                MoneyDto.of(m.itemsTotal()), MoneyDto.of(m.deliveryShare()), MoneyDto.of(m.companySubsidy()), MoneyDto.of(m.employeePays()),
+                MoneyDto.of(m.allowanceApplied()), MoneyDto.of(m.amountDueToOwner()), m.paidToOwnerAt(),
+                m.paidToOwnerAmount() == null ? null : MoneyDto.of(m.paidToOwnerAmount()));
     }
 
     private static LineResponse line(OrderLineView l) {
