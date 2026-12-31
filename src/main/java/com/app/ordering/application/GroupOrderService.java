@@ -542,8 +542,8 @@ class GroupOrderService implements GroupOrderApi {
                 update ordering.group_order_members
                    set paid_to_owner_at = coalesce(paid_to_owner_at, now()),
                        paid_to_owner_amount = coalesce(paid_to_owner_amount, ?)
-                 where tenant_id = ? and group_order_id = ? and employee_id = ?
-                """, due.amount(), tenantId, groupOrderId, memberEmployeeId);
+                 where group_order_id = ? and employee_id = ?
+                """, due.amount(), groupOrderId, memberEmployeeId);
         return view(tenantId, orders.findById(tenantId, groupOrderId).orElseThrow());
     }
 }
