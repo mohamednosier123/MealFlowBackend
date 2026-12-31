@@ -116,11 +116,10 @@ class VendorController {
     @ResponseStatus(HttpStatus.CREATED)
     VendorResponse create(@Valid @RequestBody CreateVendorRequest r) {
         UUID tenant = TenantContext.require();
+        // Checked before anything is written: a refused number must not leave a supplier behind without one.
+        if (r.phone() != null && !r.phone().isBlank()) requireFreePhone(tenant, r.phone(), null);
         VendorView created = vendors.createVendor(tenant, r.name(), r.nameAr(), r.nameEn(), r.type(), r.description(), r.descriptionAr(), r.descriptionEn(), Money.of(r.deliveryFee() == null ? BigDecimal.ZERO : r.deliveryFee(), Money.EGP));
-        if (r.phone() != null && !r.phone().isBlank()) {
-            requireFreePhone(tenant, r.phone(), created.id());
-            vendors.setPhone(tenant, created.id(), r.phone());
-        }
+        if (r.phone() != null && !r.phone().isBlank()) vendors.setPhone(tenant, created.id(), r.phone());
         return vendor(vendors.findVendor(tenant, created.id()).orElse(created));
     }
 
@@ -138,8 +137,8 @@ class VendorController {
      */
     private void requireFreePhone(UUID tenant, String phone, UUID selfId) {
         if (phone == null || phone.isBlank()) return;
-        Integer used = db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and phone=? and id<>?",
-                Integer.class, tenant, phone.trim(), selfId);
+        Integer used = db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and phone=? and (?::uuid is null or id<>?::uuid)",
+                Integer.class, tenant, phone.trim(), selfId, selfId);
         if (used != null && used > 0) throw new com.app.shared.DomainException("PHONE_ALREADY_USED: " + phone.trim() + " belongs to another supplier");
     }
 
