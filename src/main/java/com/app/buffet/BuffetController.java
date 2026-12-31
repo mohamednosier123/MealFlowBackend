@@ -48,8 +48,17 @@ class BuffetController {
     /** lines is what the person actually chose; when it is empty the whole open menu is taken for every attendee. */
     record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey,List<ReserveLine> lines) {}
     record ReservationView(UUID id,UUID sessionId,int headCount,String status,OffsetDateTime createdAt,BigDecimal chargeAmount,
-                           BigDecimal companySubsidy,BigDecimal employeePays) {}
-    record MyReservationView(UUID id,UUID sessionId,String sessionName,String sessionNameEn,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount) {}
+                           BigDecimal companySubsidy,BigDecimal employeePays,OffsetDateTime deliveredAt,String deliveredBy) {}
+    record MyReservationView(UUID id,UUID sessionId,String sessionName,String sessionNameEn,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount,OffsetDateTime deliveredAt,String deliveredBy) {}
+    /** One reservation as the person handing the food over sees it. */
+    record StaffReservationView(UUID id,UUID sessionId,UUID employeeId,String employeeName,int headCount,String status,
+                                OffsetDateTime createdAt,OffsetDateTime deliveredAt,String deliveredBy,
+                                BigDecimal chargeAmount,BigDecimal companySubsidy,BigDecimal employeePays) {}
+    record ConsumptionLine(String name,int quantity,BigDecimal amount) {}
+    record ConsumptionRow(UUID reservationId,String employeeName,int headCount,OffsetDateTime deliveredAt,String deliveredBy,
+                          BigDecimal itemsTotal,List<ConsumptionLine> lines) {}
+    record ConsumptionView(UUID sessionId,OffsetDateTime from,OffsetDateTime to,int reservations,int headCount,
+                           BigDecimal itemsTotal,List<ConsumptionRow> rows) {}
     record StatusRequest(@NotBlank String status) {}
     record QuoteLinesRequest(@Positive int headCount,List<ReserveLine> lines) {}
     record PriceView(BigDecimal itemsTotal,BigDecimal companySubsidy,BigDecimal employeePays) {}
@@ -134,7 +143,7 @@ class BuffetController {
         if(!previous.isEmpty()) {
             Object[] x=previous.get(0);
             if(!employee.equals(x[2]) || !id.equals(x[1]) || ((Integer)x[3])!=r.headCount()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key already used for a different reservation");
-            return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8]);
+            return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8],null,null);
         }
         Integer capacity=db.query("select capacity from buffet_sessions where tenant_id=? and id=? and status='OPEN' and ends_at>now() for update",
             (rs,n)->rs.getInt(1),tenant,id).stream().findFirst()
@@ -177,7 +186,7 @@ class BuffetController {
             db.update("update buffet_reservations set inventory_reservation_id=? where tenant_id=? and id=?",stockReservation.id(),tenant,rid);
         }
         audit.record(user,"BUFFET_RESERVED","BUFFET_SESSION",id.toString(),"{\"headCount\":"+r.headCount()+"}");
-        return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount());
+        return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),null,null);
     }
 
     /** The price the person sees before confirming: same engine, same order, nothing booked. */
@@ -240,11 +249,106 @@ class BuffetController {
     List<MyReservationView> myReservations(){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
         return db.query("""
-            select r.id,r.session_id,s.name,s.name_en,r.head_count,r.status,s.starts_at,s.ends_at,r.charge_amount
+            select r.id,r.session_id,s.name,s.name_en,r.head_count,r.status,s.starts_at,s.ends_at,r.charge_amount,
+                   r.delivered_at,(select e.full_name from company.employees e where e.id=r.delivered_by) as delivered_by_name
             from buffet_reservations r join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
             where r.tenant_id=? and r.employee_id=? order by r.created_at desc
             """,(rs,n)->new MyReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getString(4),
-                rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),rs.getBigDecimal(9)),tenant,employee);
+                rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),rs.getBigDecimal(9),
+                rs.getObject(10,OffsetDateTime.class),rs.getString(11)),tenant,employee);
+    }
+
+    /**
+     * The reservations of one buffet, for the people who hand the food over: the buffet operator of that vendor, the
+     * office, the coordinator and the administrator. The employee's own view is /me/buffet-reservations.
+     */
+    @GetMapping("/{sessionId}/reservations")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
+    List<StaffReservationView> sessionReservations(@PathVariable UUID sessionId,@RequestParam(required=false) String status) {
+        UUID tenant=TenantContext.require();
+        requireOwnBuffet(tenant,sessionId);
+        get(sessionId);
+        return db.query("""
+            select r.id,r.session_id,r.employee_id,e.full_name,r.head_count,r.status,r.created_at,r.delivered_at,
+                   (select d.full_name from company.employees d where d.id=r.delivered_by) as delivered_by_name,
+                   r.charge_amount,r.company_subsidy,r.employee_pays
+            from buffet_reservations r
+            join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
+            where r.tenant_id=? and r.session_id=? and (?::text is null or r.status=?)
+            order by r.created_at
+            """,(rs,n)->new StaffReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getObject(3,UUID.class),
+                rs.getString(4),rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),
+                rs.getString(9),rs.getBigDecimal(10),rs.getBigDecimal(11),rs.getBigDecimal(12)),tenant,sessionId,status,status);
+    }
+
+    /**
+     * Handing one reservation over. Pressing it twice does not deliver twice: the second press returns the same
+     * reservation with the same time and the same person, which is what the person pressing it needs to see.
+     */
+    @PostMapping("/{sessionId}/reservations/{reservationId}/deliver")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
+    @Transactional
+    StaffReservationView deliver(@PathVariable UUID sessionId,@PathVariable UUID reservationId) {
+        UUID tenant=TenantContext.require(), user=actor();
+        requireOwnBuffet(tenant,sessionId);
+        var rows=db.query("""
+            select r.status,r.delivered_at,r.delivered_by from buffet_reservations r
+            where r.tenant_id=? and r.session_id=? and r.id=? for update
+            """,(rs,n)->new Object[]{rs.getString(1),rs.getObject(2,OffsetDateTime.class),rs.getObject(3,UUID.class)},tenant,sessionId,reservationId);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        Object[] row=rows.get(0);
+        String status=(String)row[0];
+        if("DELIVERED".equals(status)) return oneReservation(tenant,sessionId,reservationId);   // already handed over
+        if(!"CONFIRMED".equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "RESERVATION_NOT_DELIVERABLE: the reservation is "+status);
+        UUID me=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst().orElse(null);
+        db.update("update buffet_reservations set status='DELIVERED',delivered_at=coalesce(delivered_at,now()),delivered_by=coalesce(delivered_by,?) where tenant_id=? and id=?",
+            me,tenant,reservationId);
+        audit.record(user,"BUFFET_RESERVATION_DELIVERED","BUFFET_RESERVATION",reservationId.toString(),"{}");
+        return oneReservation(tenant,sessionId,reservationId);
+    }
+
+    private StaffReservationView oneReservation(UUID tenant,UUID sessionId,UUID reservationId) {
+        return sessionReservations(sessionId,null).stream().filter(r->r.id().equals(reservationId)).findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    /**
+     * What was actually taken from the buffet: the reservations that were handed over, with their lines. A reservation
+     * that was cancelled or never handed over is not consumption, so it is not in here.
+     */
+    @GetMapping("/{sessionId}/consumption")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
+    ConsumptionView consumption(@PathVariable UUID sessionId,@RequestParam(required=false) OffsetDateTime from,
+                                @RequestParam(required=false) OffsetDateTime to) {
+        UUID tenant=TenantContext.require();
+        requireOwnBuffet(tenant,sessionId);
+        get(sessionId);
+        List<Object[]> head=db.query("""
+            select r.id,e.full_name,r.head_count,r.delivered_at,
+                   (select d.full_name from company.employees d where d.id=r.delivered_by) as delivered_by_name,
+                   r.charge_amount
+            from buffet_reservations r join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
+            where r.tenant_id=? and r.session_id=? and r.status='DELIVERED'
+              and (?::timestamptz is null or r.delivered_at>=?) and (?::timestamptz is null or r.delivered_at<=?)
+            order by r.delivered_at
+            """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getInt(3),rs.getObject(4,OffsetDateTime.class),
+                rs.getString(5),rs.getBigDecimal(6)},tenant,sessionId,from,from,to,to);
+        List<ConsumptionRow> rows=new java.util.ArrayList<>();
+        int headCount=0; BigDecimal total=BigDecimal.ZERO;
+        for(Object[] h:head){
+            UUID rid=(UUID)h[0];
+            List<ConsumptionLine> lines=db.query("""
+                select i.name,ri.quantity,coalesce(i.price,0)*ri.quantity
+                from buffet_reservation_items ri join buffet_items i on i.id=ri.buffet_item_id and i.tenant_id=ri.tenant_id
+                where ri.tenant_id=? and ri.reservation_id=? order by i.name
+                """,(rs,n)->new ConsumptionLine(rs.getString(1),rs.getInt(2),rs.getBigDecimal(3)),tenant,rid);
+            rows.add(new ConsumptionRow(rid,(String)h[1],(Integer)h[2],(OffsetDateTime)h[3],(String)h[4],(BigDecimal)h[5],lines));
+            headCount+=(Integer)h[2];
+            total=total.add((BigDecimal)h[5]);
+        }
+        return new ConsumptionView(sessionId,from,to,rows.size(),headCount,total,rows);
     }
 
     @PostMapping("/{sessionId}/reservations/{reservationId}/cancel")
