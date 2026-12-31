@@ -171,7 +171,14 @@ class OrderController {
     OrderResponse staffAction(@PathVariable UUID id, @PathVariable String action, @AuthenticationPrincipal Jwt jwt) {
         OrderAction a = ACTIONS.get(action);
         if (a == null) throw new NotFoundException("Unknown action");
-        return response(ordering.transition(TenantContext.require(), id, a, employee(jwt).id()));
+        UUID tenant = TenantContext.require();
+        UUID me = employee(jwt).id();
+        // A vendor manager acts only inside their own kitchens: reading someone else's order is refused, so is moving it.
+        OrderView o = ordering.findOrder(tenant, id).orElseThrow(() -> new NotFoundException("Order not found"));
+        boolean companyAdmin = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
+                .getAuthorities().stream().anyMatch(x -> x.getAuthority().equals("ROLE_COMPANY_ADMIN"));
+        if (!companyAdmin && !managedVendorIds(tenant, me).contains(o.vendorId())) throw new NotFoundException("Order not found");
+        return response(ordering.transition(tenant, id, a, me));
     }
 
     private EmployeeView employee(Jwt jwt) {

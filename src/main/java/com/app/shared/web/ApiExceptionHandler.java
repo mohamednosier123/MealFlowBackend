@@ -29,6 +29,19 @@ class ApiExceptionHandler {
     @ExceptionHandler(UnauthorizedException.class)
     ProblemDetail unauthorized(UnauthorizedException e) { return problem(HttpStatus.UNAUTHORIZED, e); }
 
+    /**
+     * The status the code chose, with the reason it wrote. Without this the framework answered a rate-limited login
+     * with a bare 401 and no body, so the app told the person their password was wrong when it was only too many tries.
+     */
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    org.springframework.http.ResponseEntity<ProblemDetail> status(org.springframework.web.server.ResponseStatusException e) {
+        String reason = e.getReason() == null || e.getReason().isBlank() ? "Request refused" : e.getReason();
+        var body = ProblemDetail.forStatusAndDetail(e.getStatusCode(), reason);
+        var response = org.springframework.http.ResponseEntity.status(e.getStatusCode()).body(body);
+        if (e.getStatusCode().value() == 429) response.getHeaders().add("Retry-After", "900");
+        return response;
+    }
+
     /** Typically a concurrent request that used the same idempotency key; the client should retry and will get the original result. */
     @ExceptionHandler(DataIntegrityViolationException.class)
     ProblemDetail integrity(DataIntegrityViolationException e) {
