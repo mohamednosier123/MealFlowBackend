@@ -54,7 +54,7 @@ class DriverPoolController {
                 where a.tenant_id = ? and o.status = 'READY'
                   and (a.status = 'AVAILABLE'
                        or (a.status = 'OFFERED' and (a.driver_user_id = ? or a.offered_until < now())))
-                order by a.offered_until nulls first, o.updated_at
+                order by a.offered_until nulls first, o.created_at
                 """, (rs, n) -> new PoolOrder(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
                 rs.getBigDecimal(5), rs.getObject(6, OffsetDateTime.class), rs.getObject(7, OffsetDateTime.class),
                 me.equals(rs.getObject(8, UUID.class))), tenant, me);
