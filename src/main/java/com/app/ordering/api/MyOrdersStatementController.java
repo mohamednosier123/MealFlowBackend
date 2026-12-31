@@ -67,7 +67,7 @@ class MyOrdersStatementController {
                  order by o.created_at desc
                 """, (rs, n) -> new Row(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, OffsetDateTime.class),
                 rs.getString(4), rs.getBigDecimal(5), rs.getBigDecimal(6), rs.getBigDecimal(7), rs.getBigDecimal(8),
-                rs.getString(10), rs.getString(9), rs.getString(11)), tenant, employee, fromTs, toTs);
+                rs.getString(9), rs.getString(10), rs.getString(11)), tenant, employee, fromTs, toTs);
         // The totals are the money that stands: a cancelled or rejected order is listed, but it is not spending.
         BigDecimal orders = BigDecimal.ZERO, company = BigDecimal.ZERO, mine = BigDecimal.ZERO;
         for (Row r : rows) {
