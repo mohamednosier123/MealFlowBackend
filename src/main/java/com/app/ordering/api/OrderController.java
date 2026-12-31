@@ -29,6 +29,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -51,12 +52,15 @@ class OrderController {
                              @jakarta.validation.constraints.Size(max = 200) String deliveryLabel,
                              @jakarta.validation.constraints.Size(max = 300) String deliveryNote,
                              java.time.Instant scheduledFor) {}
+    record EditOrderRequest(@NotEmpty List<@Valid LineRequest> lines, String note) {}
+
     record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options) {}
     record OrderResponse(UUID id, UUID employeeId, String employeeName, UUID vendorId, String vendorName, OrderStatus status,
                          PaymentStatus paymentStatus, List<LineResponse> lines, MoneyDto itemsTotal, MoneyDto deliveryFee,
                          MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt,
                          java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
-                         String deliveryLabel, String deliveryNote, Instant scheduledFor) {}
+                         String deliveryLabel, String deliveryNote, Instant scheduledFor, Integer prepMinutes,
+                         Instant cancellationCutoffAt, boolean canCancel, boolean canEdit) {}
 
     record NoteResponse(UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
 
@@ -138,6 +142,14 @@ class OrderController {
         return response(ordering.cancelOwn(TenantContext.require(), employee(jwt).id(), id));
     }
 
+    /** The signed-in employee changes the items or the note of their own order, until the order's cutoff. */
+    @PutMapping("/{id}/mine")
+    OrderResponse editMine(@PathVariable UUID id, @Valid @RequestBody EditOrderRequest r, @AuthenticationPrincipal Jwt jwt) {
+        PlaceOrderCommand cmd = new PlaceOrderCommand(null, r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(),
+                r.note(), null, null, null, null, null);
+        return response(ordering.editOwn(TenantContext.require(), employee(jwt).id(), id, cmd));
+    }
+
     /** Staff actions: accept, reject, prepare, ready, deliver, cancel. */
     @PostMapping("/{id}/{action}")
     @PreAuthorize(STAFF)
@@ -158,7 +170,8 @@ class OrderController {
         return new OrderResponse(o.id(), o.employeeId(), o.employeeName(), o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(),
                 o.lines().stream().map(OrderController::line).toList(), MoneyDto.of(o.itemsTotal()), MoneyDto.of(o.deliveryFee()),
                 MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt(),
-                o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor());
+                o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
+                o.prepMinutes(), o.cancellationCutoffAt(), o.canCancel(), o.canEdit());
     }
 
     private static LineResponse line(OrderLineView l) {

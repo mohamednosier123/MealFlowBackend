@@ -23,6 +23,9 @@ public interface OrderingApi {
     /** The employee cancels their own order (only while it is still SUBMITTED). */
     OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId);
 
+    /** The employee changes their own order's items or note, up to the order's cutoff. Prices are recomputed by the backend. */
+    OrderView editOwn(UUID tenantId, UUID employeeId, UUID orderId, PlaceOrderCommand command);
+
     /** Vendor manager or administrator moves an order forward, rejects it, or cancels it. */
     OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId);
 }

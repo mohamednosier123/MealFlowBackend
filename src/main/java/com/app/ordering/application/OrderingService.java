@@ -177,7 +177,7 @@ class OrderingService implements OrderingApi {
         Order order = orders.save(new Order(orderId, tenantId, employeeId, c.vendor().id(), c.vendor().name(), OrderStatus.SUBMITTED,
                 PaymentStatus.UNPAID, c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),
                 cmd.note(), idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey, charge.transactionId(), Instant.now(), null,
-                cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor()));
+                cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor(), c.vendor().prepMinutes()));
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED));
         return view(tenantId, order);
     }
@@ -211,7 +211,45 @@ class OrderingService implements OrderingApi {
     public OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId) {
         Order order = load(tenantId, orderId);
         if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        // The cutoff is the order's own: the kitchen's prep time as it was when the order was placed, counted back from
+        // the pickup time. Starting early does not close the door — only the clock does.
+        if (!order.canChange(java.time.Instant.now())) {
+            throw new ConflictException("ORDER_CUTOFF_PASSED: this order can no longer be cancelled; its cutoff was "
+                    + order.cancellationCutoff());
+        }
         return move(tenantId, order, OrderAction.CANCEL, Actor.EMPLOYEE, employeeId);
+    }
+
+    /**
+     * The employee changes what is in their own order. Same cutoff as cancelling, same pricing path as placing: the money
+     * already charged is reversed and the new total is charged, so the ledger always matches what the order says.
+     */
+    @Override
+    public OrderView editOwn(UUID tenantId, UUID employeeId, UUID orderId, PlaceOrderCommand cmd) {
+        Order order = load(tenantId, orderId);
+        if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        if (!order.canChange(java.time.Instant.now())) {
+            throw new ConflictException("ORDER_CUTOFF_PASSED: this order can no longer be edited; its cutoff was "
+                    + order.cancellationCutoff());
+        }
+        // The vendor cannot change on an edit: the food is already that kitchen's job.
+        PlaceOrderCommand same = new PlaceOrderCommand(order.vendorId(), cmd.lines(), cmd.note(),
+                order.deliveryLatitude(), order.deliveryLongitude(), order.deliveryLabel(), order.deliveryNote(), order.scheduledFor());
+        Computed c = compute(tenantId, employeeId, same);
+        ParticipantAllocation mine = c.allocated().lines().get(0);
+        if (order.ledgerTransactionId() != null) {
+            ledger.reverse(tenantId, order.ledgerTransactionId(), com.app.ledger.TransactionType.CORRECTION, employeeId,
+                    "edit-" + orderId + "-" + java.util.UUID.randomUUID());
+        }
+        PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), employeeId,
+                "edit-" + orderId + "-" + java.util.UUID.randomUUID());
+        Order saved = orders.save(new Order(order.id(), tenantId, employeeId, order.vendorId(), order.vendorName(), order.status(),
+                order.paymentStatus(), c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),
+                same.note(), order.idempotencyKey(), charge.transactionId(), order.createdAt(), order.deliveredAt(),
+                order.deliveryLatitude(), order.deliveryLongitude(), order.deliveryLabel(), order.deliveryNote(),
+                order.scheduledFor(), order.prepMinutes()));
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, order.status()));
+        return view(tenantId, saved);
     }
 
     @Override
@@ -253,8 +291,10 @@ class OrderingService implements OrderingApi {
 
     private OrderView view(UUID tenantId, Order o) {
         String name = company.findEmployee(tenantId, o.employeeId()).map(EmployeeView::fullName).orElse("");
+        java.time.Instant now = java.time.Instant.now();
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
-                o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor());
+                o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
+                o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now));
     }
 }

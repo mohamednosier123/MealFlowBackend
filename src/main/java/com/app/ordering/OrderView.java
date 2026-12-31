@@ -9,4 +9,5 @@ public record OrderView(UUID id, UUID employeeId, String employeeName, UUID vend
                         PaymentStatus paymentStatus, List<OrderLineView> lines, Money itemsTotal, Money deliveryFee,
                         Money companySubsidy, Money employeePays, String note, Instant createdAt,
                         java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
-                        String deliveryLabel, String deliveryNote, Instant scheduledFor) {}
+                        String deliveryLabel, String deliveryNote, Instant scheduledFor, Integer prepMinutes,
+                        Instant cancellationCutoffAt, boolean canCancel, boolean canEdit) {}

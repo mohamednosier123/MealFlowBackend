@@ -46,6 +46,7 @@ class OrderEntity {
     @Column(name = "delivery_label") String deliveryLabel;
     @Column(name = "delivery_note") String deliveryNote;
     @Column(name = "scheduled_for") java.time.Instant scheduledFor;
+    @Column(name = "prep_minutes") Integer prepMinutes;
     @Column(name = "idempotency_key") String idempotencyKey;
     @Column(name = "ledger_transaction_id", nullable = false) UUID ledgerTransactionId;
     @Version Long version;
@@ -60,7 +61,7 @@ class OrderEntity {
         e.status = o.status(); e.paymentStatus = o.paymentStatus(); e.itemsTotal = o.itemsTotal().amount(); e.deliveryFee = o.deliveryFee().amount();
         e.companySubsidy = o.companySubsidy().amount(); e.employeePays = o.employeePays().amount(); e.note = o.note();
         e.deliveryLatitude = o.deliveryLatitude(); e.deliveryLongitude = o.deliveryLongitude();
-        e.deliveryLabel = o.deliveryLabel(); e.deliveryNote = o.deliveryNote(); e.scheduledFor = o.scheduledFor();
+        e.deliveryLabel = o.deliveryLabel(); e.deliveryNote = o.deliveryNote(); e.scheduledFor = o.scheduledFor(); e.prepMinutes = o.prepMinutes();
         e.idempotencyKey = o.idempotencyKey(); e.ledgerTransactionId = o.ledgerTransactionId(); e.createdAt = o.createdAt(); e.deliveredAt=o.deliveredAt();
         return e;
     }
@@ -68,7 +69,7 @@ class OrderEntity {
     Order toDomain(List<OrderLineView> lines) {
         return new Order(id, tenantId, employeeId, vendorId, vendorName, status, paymentStatus, lines, money(itemsTotal), money(deliveryFee),
                 money(companySubsidy), money(employeePays), note, idempotencyKey, ledgerTransactionId, createdAt, deliveredAt,
-                deliveryLatitude, deliveryLongitude, deliveryLabel, deliveryNote, scheduledFor);
+                deliveryLatitude, deliveryLongitude, deliveryLabel, deliveryNote, scheduledFor, prepMinutes);
     }
 
     private static Money money(BigDecimal v) { return Money.of(v, Money.EGP); }
