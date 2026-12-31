@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 class ApiExceptionHandler {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ApiExceptionHandler.class);
+
     @ExceptionHandler(NotFoundException.class)
     ProblemDetail notFound(NotFoundException e) { return problem(HttpStatus.NOT_FOUND, e); }
 
@@ -30,7 +32,15 @@ class ApiExceptionHandler {
     /** Typically a concurrent request that used the same idempotency key; the client should retry and will get the original result. */
     @ExceptionHandler(DataIntegrityViolationException.class)
     ProblemDetail integrity(DataIntegrityViolationException e) {
+        // A conflict with no reason in the log is a conflict nobody can fix: name the constraint that refused the write.
+        log.warn("Data integrity violation: {}", mostSpecific(e).getMessage());
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Conflicting concurrent update, retry the request");
+    }
+
+    private static Throwable mostSpecific(Throwable e) {
+        Throwable cause = e;
+        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+        return cause;
     }
 
     @ExceptionHandler(OptimisticLockingFailureException.class)
