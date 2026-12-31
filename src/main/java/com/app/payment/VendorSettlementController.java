@@ -60,11 +60,11 @@ class VendorSettlementController {
     private record Source(String type, UUID id, BigDecimal amount) {}
 
     private static final String CANDIDATES = """
-            select 'ORDER' t, o.id, (o.items_total + o.delivery_fee) amt from ordering.orders o
+            select 'ORDER' t, o.id, (o.items_total + case when exists (select 1 from delivery_assignments d where d.tenant_id=o.tenant_id and d.order_id=o.id and d.status='DELIVERED') then 0 else o.delivery_fee end) amt from ordering.orders o
              where o.tenant_id=? and o.vendor_id=? and o.status='DELIVERED' and o.delivered_at >= ? and o.delivered_at < ?
                and not exists (select 1 from vendor_settlement_orders s where s.source_type='ORDER' and s.source_id=o.id)
             union all
-            select 'GROUP' t, g.id, (coalesce((select sum(l.unit_price*l.quantity) from ordering.group_order_lines l where l.group_order_id=g.id),0) + g.delivery_fee) amt
+            select 'GROUP' t, g.id, (coalesce((select sum(l.unit_price*l.quantity) from ordering.group_order_lines l where l.group_order_id=g.id),0) + case when exists (select 1 from delivery_assignments d where d.tenant_id=g.tenant_id and d.order_id=g.id and d.status='DELIVERED') then 0 else g.delivery_fee end) amt
               from ordering.group_orders g
              where g.tenant_id=? and g.vendor_id=? and g.status='DELIVERED' and g.confirmed_at >= ? and g.confirmed_at < ?
                and not exists (select 1 from vendor_settlement_orders s where s.source_type='GROUP' and s.source_id=g.id)
