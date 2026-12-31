@@ -496,7 +496,9 @@ class GroupOrderService implements GroupOrderApi {
         for (Share s : o.shares()) shareOf.put(s.employeeId(), s);
         Map<UUID, Object[]> paidOf = new HashMap<>();
         db.query("select employee_id, paid_to_owner_at, paid_to_owner_amount from ordering.group_order_members where group_order_id=?",
-                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, java.time.Instant.class), rs.getBigDecimal(3)})
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class),
+                        rs.getObject(2, java.time.OffsetDateTime.class) == null ? null : rs.getObject(2, java.time.OffsetDateTime.class).toInstant(),
+                        rs.getBigDecimal(3)}, o.id())
                 .forEach(r -> paidOf.put((UUID) r[0], new Object[]{r[1], r[2]}));
         Money zero = Money.zero(Money.EGP);
         List<GroupMemberView> members = new ArrayList<>();
