@@ -55,12 +55,19 @@ class AllowanceSettingsController {
                 amount(allowance.dailyAmount()), amount(allowance.monthlyAmount()), amount(allowance.perOrderCap()));
     }
 
-    // PUT is the right verb for "this is the whole setting now", and POST and PATCH do the same thing so a client that
-    // reaches for either one gets the update instead of a 405.
+    // PUT is the right verb for "this is the whole setting now". POST and PATCH are the same call, declared
+    // separately because Spring takes one mapping annotation per method, so a client reaching for either one saves
+    // instead of getting a 405.
     @PutMapping
+    Settings put(@RequestBody Settings r) { return update(r); }
+
     @PostMapping
+    Settings post(@RequestBody Settings r) { return update(r); }
+
     @PatchMapping
-    Settings update(@RequestBody Settings r) {
+    Settings patch(@RequestBody Settings r) { return update(r); }
+
+    private Settings update(Settings r) {
         UUID tenant = TenantContext.require();
         BigDecimal meal = requirePercent(r.mealPercent(), "mealPercent");
         BigDecimal delivery = requirePercent(r.deliveryPercent(), "deliveryPercent");
