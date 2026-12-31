@@ -353,15 +353,11 @@ class GroupOrderService implements GroupOrderApi {
         UUID transactionId = null;
         if (charged) {
             version++;
-            List<Share> allowanceOnly = shares.stream().filter(sh -> sh.companySubsidy().isPositive()).toList();
-            if (!allowanceOnly.isEmpty()) {
-                Money zero = Money.zero(Money.EGP);
-                List<com.app.costallocation.ParticipantAllocation> legs = allowanceOnly.stream()
-                        .map(sh -> new com.app.costallocation.ParticipantAllocation(sh.employeeId(), sh.companySubsidy(), zero, zero, zero,
-                                sh.companySubsidy(), sh.companySubsidy(), zero)).toList();
-                Money used = allowanceOnly.stream().map(Share::companySubsidy).reduce(zero, Money::plus);
-                var allocation = new com.app.costallocation.AllocationResult(result.allocation().request(), legs, used, used, zero);
-                transactionId = ledger.postOrderCharge(tenantId, order.id(), allocation, actorId, "grp-" + order.id() + "-v" + version).transactionId();
+            java.util.Map<UUID, Money> allowanceByMember = new java.util.LinkedHashMap<>();
+            for (Share sh : shares) if (sh.companySubsidy().isPositive()) allowanceByMember.put(sh.employeeId(), sh.companySubsidy());
+            if (!allowanceByMember.isEmpty()) {
+                transactionId = ledger.postOrganizerReceivable(tenantId, order.id(), order.organizerId(), allowanceByMember,
+                        actorId, "grp-" + order.id() + "-v" + version).transactionId();
             }
         }
         return order.withShares(shares).withCharge(version, transactionId);

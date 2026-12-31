@@ -39,6 +39,27 @@ public final class Postings {
         return build(tenantId, TransactionType.ORDER_CHARGE, key, orderId, actorId, null, at, legs, "Order charge");
     }
 
+    /**
+     * A shared order the organizer paid for: each member's allowance is the company's expense, and the whole of it is
+     * owed to the organizer, who is out of pocket until the company settles with them.
+     */
+    public static LedgerTransaction organizerReceivable(UUID tenantId, UUID groupOrderId, UUID organizerId,
+                                                        java.util.Map<UUID, Money> allowanceByMember, UUID actorId,
+                                                        String key, Instant at) {
+        List<Leg> legs = new ArrayList<>();
+        Money total = Money.zero(Money.EGP);
+        for (var e : allowanceByMember.entrySet()) {
+            if (!e.getValue().isPositive()) continue;
+            legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, e.getKey(), groupOrderId, e.getValue()));
+            total = total.plus(e.getValue());
+        }
+        if (legs.isEmpty()) return build(tenantId, TransactionType.ORDER_CHARGE, key, groupOrderId, actorId, null, at,
+                List.of(), "Shared order: no allowance used");
+        legs.add(new Leg(EMPLOYEE_RECEIVABLE, organizerId, groupOrderId, total.negate()));
+        return build(tenantId, TransactionType.ORDER_CHARGE, key, groupOrderId, actorId, null, at, legs,
+                "Shared order: allowance owed to the organizer");
+    }
+
     /** Buffet reservation charge: employee receivable increases and the vendor payable is credited. */
     public static LedgerTransaction buffetCharge(UUID tenantId, UUID employeeId, UUID sessionId, Money amount,
                                                  UUID actorId, String key, Instant at) {

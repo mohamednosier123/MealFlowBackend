@@ -48,6 +48,13 @@ class LedgerService implements LedgerApi {
     }
 
     @Override
+    public PostedTransaction postOrganizerReceivable(UUID tenantId, UUID groupOrderId, UUID organizerId,
+                                                    java.util.Map<UUID, com.app.shared.Money> allowanceByMember, UUID actorId, String key) {
+        return post(tenantId, key, () -> com.app.ledger.domain.Postings.organizerReceivable(tenantId, groupOrderId, organizerId,
+                allowanceByMember, actorId, key, Instant.now()));
+    }
+
+    @Override
     public PostedTransaction postBuffetCharge(UUID tenantId, UUID employeeId, UUID buffetSessionId, Money amount,
                                                UUID actorId, String key) {
         return post(tenantId, key, () -> Postings.buffetCharge(tenantId, employeeId, buffetSessionId, amount, actorId, key, Instant.now()));

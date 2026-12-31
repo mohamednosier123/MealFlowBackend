@@ -14,6 +14,14 @@ import java.util.UUID;
 public interface LedgerApi {
     PostedTransaction postOrderCharge(UUID tenantId, UUID orderId, AllocationResult allocation, UUID actorId, String idempotencyKey);
 
+    /**
+     * A confirmed shared order: the members' allowances are the company's expense and the company owes that total to the
+     * organizer, who paid the vendor. Recorded as a negative receivable on the organizer, so it shows as money owed to them.
+     */
+    PostedTransaction postOrganizerReceivable(UUID tenantId, UUID groupOrderId, UUID organizerId,
+                                              java.util.Map<UUID, com.app.shared.Money> allowanceByMember, UUID actorId,
+                                              String idempotencyKey);
+
     /** Charges an employee for a buffet reservation without applying a meal subsidy. */
     PostedTransaction postBuffetCharge(UUID tenantId, UUID employeeId, UUID buffetSessionId, Money amount, UUID actorId, String idempotencyKey);
 
