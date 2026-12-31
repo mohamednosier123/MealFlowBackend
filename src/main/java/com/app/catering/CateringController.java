@@ -157,8 +157,8 @@ class CateringController {
                     OfferView chosen = offers.stream().filter(OfferView::selected).findFirst().orElse(null);
                     return new EventView(eventId, rs.getString(2), rs.getObject(3, LocalDate.class), rs.getInt(4),
                             money(rs.getBigDecimal(5)), rs.getString(6), chosen == null ? null : chosen.vendorName(), offerId,
-                            chosen == null ? null : chosen.total(), rs.getString(8), rs.getString(9),
-                            rs.getObject(10, OffsetDateTime.class), rs.getObject(11, OffsetDateTime.class), offers);
+                            chosen == null ? null : chosen.total(), rs.getString(8), rs.getString(11),
+                            rs.getObject(9, OffsetDateTime.class), rs.getObject(10, OffsetDateTime.class), offers);
                 }, tenant, id).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Catering event not found"));
     }
