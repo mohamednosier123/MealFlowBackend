@@ -62,7 +62,8 @@ class GroupOrderController {
     record SendRequest(@NotBlank String text) {}
     record MessageResponse(UUID id, GroupMessageKind kind, UUID senderId, String senderName, String text, String payload, String status, Instant createdAt) {}
     record SummaryResponse(UUID id, String title, String vendorName, GroupOrderStatus status, String organizerName, int memberCount,
-                           int itemCount, MoneyDto myPays, Instant createdAt, Instant closesAt) {}
+                           int itemCount, MoneyDto myPays, Instant createdAt, Instant closesAt, MoneyDto itemsTotal,
+                           MoneyDto companySubsidy, MoneyDto employeesPay) {}
 
     private final GroupOrderApi groups;
     private final CompanyApi company;
@@ -144,6 +145,12 @@ class GroupOrderController {
         return response(me, groups.confirm(TenantContext.require(), me, id));
     }
 
+    /** The organizer records that a member handed over their share. Safe to press twice. */
+    @PostMapping("/{id}/members/{employeeId}/paid")
+    GroupResponse memberPaid(@PathVariable UUID id, @PathVariable UUID employeeId, @AuthenticationPrincipal Jwt jwt) {
+        return response(TenantContext.require(), groups.markPaidToOwner(TenantContext.require(), employee(jwt).id(), id, employeeId));
+    }
+
     @PostMapping("/{id}/cancel-mine")
     GroupResponse cancel(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         UUID me = employee(jwt).id();
@@ -195,6 +202,7 @@ class GroupOrderController {
 
     private static SummaryResponse summary(GroupOrderSummary s) {
         return new SummaryResponse(s.id(), s.title(), s.vendorName(), s.status(), s.organizerName(), s.memberCount(), s.itemCount(),
-                MoneyDto.of(s.myPays()), s.createdAt(),s.closesAt());
+                MoneyDto.of(s.myPays()), s.createdAt(),s.closesAt(), MoneyDto.of(s.itemsTotal()), MoneyDto.of(s.companySubsidy()),
+                MoneyDto.of(s.employeesPay()));
     }
 }

@@ -19,6 +19,7 @@ import com.app.ordering.OrderLineView;
 import com.app.ordering.OrderStatus;
 import com.app.ordering.OrderQuoteView;
 import com.app.ordering.OrderStatusChanged;
+import com.app.ordering.OrderHistoryView;
 import com.app.ordering.OrderView;
 import com.app.ordering.OrderingApi;
 import com.app.ordering.PaymentStatus;
@@ -78,11 +79,13 @@ class OrderingService implements OrderingApi {
     private final com.app.vendor.application.ItemSubsidyService itemSubsidies;
     private final ApplicationEventPublisher events;
     private final ZoneId zone;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
     OrderingService(OrderRepository orders, VendorApi vendors, ModifierApi modifiers, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
                     CompanyApi company, com.app.ledger.application.PaymentModeService paymentModes,
                     com.app.vendor.application.ItemSubsidyService itemSubsidies,
-                    ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+                    ApplicationEventPublisher events, org.springframework.jdbc.core.JdbcTemplate db,
+                    @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.orders = orders;
         this.vendors = vendors;
         this.modifiers = modifiers;
@@ -93,6 +96,7 @@ class OrderingService implements OrderingApi {
         this.paymentModes = paymentModes;
         this.itemSubsidies = itemSubsidies;
         this.events = events;
+        this.db = db;
         this.zone = ZoneId.of(zone);
     }
 
@@ -178,6 +182,7 @@ class OrderingService implements OrderingApi {
                 PaymentStatus.UNPAID, c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),
                 cmd.note(), idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey, charge.transactionId(), Instant.now(), null,
                 cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor(), c.vendor().prepMinutes()));
+        recordHistory(tenantId, orderId, OrderStatus.SUBMITTED, employeeId, null);
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED));
         return view(tenantId, order);
     }
@@ -263,6 +268,7 @@ class OrderingService implements OrderingApi {
             ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CANCELLATION_ADJUSTMENT, actorId, "reverse-" + order.id());
         }
         Order saved = orders.save(order.withStatus(next));
+        recordHistory(tenantId, order.id(), next, actorId, null);
         events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), next));
         return view(tenantId, saved);
     }
@@ -295,6 +301,23 @@ class OrderingService implements OrderingApi {
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
-                o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now));
+                o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now), history(tenantId, o.id()));
+    }
+
+    /** Writes one step of the order's life. Nothing else in the system may rewrite it. */
+    private void recordHistory(UUID tenantId, UUID orderId, OrderStatus status, UUID byEmployeeId, String reason) {
+        db.update("insert into ordering.order_status_history(id,tenant_id,order_id,status,at,by_employee_id,reason) values(?,?,?,?,now(),?,?)",
+                UUID.randomUUID(), tenantId, orderId, status.name(), byEmployeeId, reason);
+    }
+
+    private java.util.List<OrderHistoryView> history(UUID tenantId, UUID orderId) {
+        return db.query("""
+                select h.at, h.status, e.full_name, h.reason
+                  from ordering.order_status_history h
+                  left join company.employees e on e.id = h.by_employee_id
+                 where h.tenant_id = ? and h.order_id = ?
+                 order by h.at, h.status
+                """, (rs, n) -> new OrderHistoryView(rs.getObject(1, java.time.Instant.class),
+                OrderStatus.valueOf(rs.getString(2)), rs.getString(3), rs.getString(4)), tenantId, orderId);
     }
 }

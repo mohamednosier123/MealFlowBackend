@@ -88,9 +88,11 @@ class GroupOrderService implements GroupOrderApi {
     private final OrderRepository individualOrders;
     private final ApplicationEventPublisher events;
     private final ZoneId zone;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
     GroupOrderService(GroupOrderRepository orders, VendorApi vendors, com.app.vendor.ModifierApi modifiers, PricingApi pricing, CostAllocationApi allocation, LedgerApi ledger,
-                      CompanyApi company, GroupMessageRepository messages, OrderRepository individualOrders, ApplicationEventPublisher events, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+                      CompanyApi company, GroupMessageRepository messages, OrderRepository individualOrders, ApplicationEventPublisher events,
+                      org.springframework.jdbc.core.JdbcTemplate db, @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.orders = orders;
         this.vendors = vendors;
         this.modifiers = modifiers;
@@ -101,6 +103,7 @@ class GroupOrderService implements GroupOrderApi {
         this.messages = messages;
         this.individualOrders = individualOrders;
         this.events = events;
+        this.db = db;
         this.zone = ZoneId.of(zone);
     }
 
@@ -309,8 +312,10 @@ class GroupOrderService implements GroupOrderApi {
     public List<GroupOrderSummary> mine(UUID tenantId, UUID employeeId, int page, int size) {
         return orders.findByMember(tenantId, employeeId, page, size).stream().map(o -> {
             Money mine = o.shares().stream().filter(s -> s.employeeId().equals(employeeId)).map(Share::employeePays).findFirst().orElse(Money.zero(Money.EGP));
+            Money zero = Money.zero(Money.EGP), items = zero, subsidy = zero, pay = zero;
+            for (Share sh : o.shares()) { items = items.plus(sh.itemsTotal()); subsidy = subsidy.plus(sh.companySubsidy()); pay = pay.plus(sh.employeePays()); }
             return new GroupOrderSummary(o.id(), o.title(), o.vendorName(), o.status(), name(tenantId, o.organizerId()), o.members().size(),
-                    o.totalQuantity(), mine, o.createdAt(),o.closesAt());
+                    o.totalQuantity(), mine, o.createdAt(),o.closesAt(), items, subsidy, pay);
         }).toList();
     }
 
@@ -489,6 +494,10 @@ class GroupOrderService implements GroupOrderApi {
     private GroupOrderView view(UUID tenantId, GroupOrder o) {
         Map<UUID, Share> shareOf = new HashMap<>();
         for (Share s : o.shares()) shareOf.put(s.employeeId(), s);
+        Map<UUID, Object[]> paidOf = new HashMap<>();
+        db.query("select employee_id, paid_to_owner_at, paid_to_owner_amount from ordering.group_order_members where group_order_id=?",
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, java.time.Instant.class), rs.getBigDecimal(3)})
+                .forEach(r -> paidOf.put((UUID) r[0], new Object[]{r[1], r[2]}));
         Money zero = Money.zero(Money.EGP);
         List<GroupMemberView> members = new ArrayList<>();
         for (Member m : o.members()) {
@@ -496,9 +505,16 @@ class GroupOrderService implements GroupOrderApi {
                     .map(l -> new OrderLineView(l.itemId(), l.name(), l.unitPrice(), l.quantity(),
                             l.unitPrice().times(java.math.BigDecimal.valueOf(l.quantity())), l.options(), GroupOrder.idsOf(l.optionIds()))).toList();
             Share s = shareOf.get(m.employeeId());
+            Money pays = s == null ? zero : s.employeePays();
+            Object[] paid = paidOf.get(m.employeeId());
+            java.time.Instant paidAt = paid == null ? null : (java.time.Instant) paid[0];
+            Money paidAmount = paid == null || paid[1] == null ? zero : Money.of((java.math.BigDecimal) paid[1], Money.EGP);
+            // what is still in the member's hand: their share minus what they already handed the organizer
+            Money due = pays.minus(paidAmount);
+            if (due.amount().signum() < 0) due = zero;
             members.add(new GroupMemberView(m.employeeId(), name(tenantId, m.employeeId()), lines,
                     s == null ? zero : s.itemsTotal(), s == null ? zero : s.delivery(), s == null ? zero : s.companySubsidy(),
-                    s == null ? zero : s.employeePays()));
+                    pays, s == null ? zero : s.companySubsidy(), due, paidAt, paidAmount));
         }
         List<CartLine> all = o.lines().stream().map(l -> new CartLine(l.itemId(), l.categoryId(), l.name(), l.unitPrice(), l.quantity(), l.optionIds(), l.options())).toList();
         Money items = zero, subsidy = zero, pay = zero;
@@ -507,5 +523,25 @@ class GroupOrderService implements GroupOrderApi {
         return new GroupOrderView(o.id(), o.title(), o.shareCode(), o.organizerId(), name(tenantId, o.organizerId()), o.vendorId(), o.vendorName(),
                 o.status(), deadlineOpen&&GroupOrderRules.canAddItems(o.status()), deadlineOpen&&GroupOrderRules.canReduceItems(o.status()), o.deliveryFee(),
                 GroupCosting.consolidate(all), members, items, subsidy, pay, o.createdAt(),o.closesAt(), o.confirmedAt());
+    }
+
+    /**
+     * The organizer says a member handed over their share. Recorded once: a second press keeps the first time and
+     * amount, so nobody can collect the same money twice by tapping twice.
+     */
+    @Override
+    @Transactional
+    public GroupOrderView markPaidToOwner(UUID tenantId, UUID actorId, UUID groupOrderId, UUID memberEmployeeId) {
+        GroupOrder order = orders.findById(tenantId, groupOrderId).orElseThrow(() -> new NotFoundException("Shared order not found"));
+        if (!order.organizerId().equals(actorId)) throw new ConflictException("ONLY_ORGANIZER: only the organizer confirms who paid them");
+        Money due = order.shares().stream().filter(s -> s.employeeId().equals(memberEmployeeId))
+                .map(Share::employeePays).findFirst().orElseThrow(() -> new NotFoundException("That person is not in this shared order"));
+        db.update("""
+                update ordering.group_order_members
+                   set paid_to_owner_at = coalesce(paid_to_owner_at, now()),
+                       paid_to_owner_amount = coalesce(paid_to_owner_amount, ?)
+                 where tenant_id = ? and group_order_id = ? and employee_id = ?
+                """, due.amount(), tenantId, groupOrderId, memberEmployeeId);
+        return view(tenantId, orders.findById(tenantId, groupOrderId).orElseThrow());
     }
 }

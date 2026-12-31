@@ -60,7 +60,8 @@ class OrderController {
                          MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt,
                          java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
                          String deliveryLabel, String deliveryNote, Instant scheduledFor, Integer prepMinutes,
-                         Instant cancellationCutoffAt, boolean canCancel, boolean canEdit) {}
+                         Instant cancellationCutoffAt, boolean canCancel, boolean canEdit, List<HistoryResponse> history) {}
+    record HistoryResponse(Instant at, OrderStatus status, String by, String reason) {}
 
     record NoteResponse(UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
 
@@ -171,7 +172,8 @@ class OrderController {
                 o.lines().stream().map(OrderController::line).toList(), MoneyDto.of(o.itemsTotal()), MoneyDto.of(o.deliveryFee()),
                 MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
-                o.prepMinutes(), o.cancellationCutoffAt(), o.canCancel(), o.canEdit());
+                o.prepMinutes(), o.cancellationCutoffAt(), o.canCancel(), o.canEdit(),
+                o.history().stream().map(h -> new HistoryResponse(h.at(), h.status(), h.by(), h.reason())).toList());
     }
 
     private static LineResponse line(OrderLineView l) {

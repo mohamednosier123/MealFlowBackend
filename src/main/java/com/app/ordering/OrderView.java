@@ -10,4 +10,4 @@ public record OrderView(UUID id, UUID employeeId, String employeeName, UUID vend
                         Money companySubsidy, Money employeePays, String note, Instant createdAt,
                         java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
                         String deliveryLabel, String deliveryNote, Instant scheduledFor, Integer prepMinutes,
-                        Instant cancellationCutoffAt, boolean canCancel, boolean canEdit) {}
+                        Instant cancellationCutoffAt, boolean canCancel, boolean canEdit, List<OrderHistoryView> history) {}
