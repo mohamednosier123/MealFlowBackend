@@ -329,9 +329,13 @@ class GroupOrderService implements GroupOrderApi {
 
     /** Re-prices the whole order and, once confirmed, replaces its ledger charge so wallets always match. */
     private GroupOrder reprice(UUID tenantId, GroupOrder order, UUID actorId) {
-        // A shared order charges nobody's wallet. The organizer pays the vendor, each member owes the organizer their
-        // share minus their allowance, and the company settles its share with the organizer at the end of the month.
-        boolean charged = false;
+        // A shared order takes no cash from a member's wallet: the organizer pays the vendor and each member hands the
+        // organizer their share minus their allowance. What it does use is the allowance itself — the company is paying
+        // that part — so only the subsidy leg is posted, with no receivable against the member.
+        boolean charged = order.status() != GroupOrderStatus.OPEN;
+        if (charged && order.ledgerTransactionId() != null) {
+            ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CORRECTION, actorId, "grp-" + order.id() + "-rev" + order.chargeVersion());
+        }
 
         ZonedDateTime now = ZonedDateTime.now(zone);
         Map<UUID, List<CartLine>> byEmployee = new LinkedHashMap<>();
@@ -349,8 +353,15 @@ class GroupOrderService implements GroupOrderApi {
         UUID transactionId = null;
         if (charged) {
             version++;
-            if (result.allocation() != null) {
-                transactionId = ledger.postOrderCharge(tenantId, order.id(), result.allocation(), actorId, "grp-" + order.id() + "-v" + version).transactionId();
+            List<Share> allowanceOnly = shares.stream().filter(sh -> sh.companySubsidy().isPositive()).toList();
+            if (!allowanceOnly.isEmpty()) {
+                Money zero = Money.zero(Money.EGP);
+                List<com.app.costallocation.ParticipantAllocation> legs = allowanceOnly.stream()
+                        .map(sh -> new com.app.costallocation.ParticipantAllocation(sh.employeeId(), sh.companySubsidy(), zero, zero, zero,
+                                sh.companySubsidy(), sh.companySubsidy(), zero)).toList();
+                Money used = allowanceOnly.stream().map(Share::companySubsidy).reduce(zero, Money::plus);
+                var allocation = new com.app.costallocation.AllocationResult(result.allocation().request(), legs, used, used, zero);
+                transactionId = ledger.postOrderCharge(tenantId, order.id(), allocation, actorId, "grp-" + order.id() + "-v" + version).transactionId();
             }
         }
         return order.withShares(shares).withCharge(version, transactionId);
