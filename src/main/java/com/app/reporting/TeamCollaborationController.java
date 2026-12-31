@@ -21,8 +21,13 @@ class TeamCollaborationController {
     private final ObjectMapper mapper;
     TeamCollaborationController(JdbcTemplate db, com.app.audit.AuditService audit,ObjectMapper mapper){this.db=db;this.audit=audit;this.mapper=mapper;}
     record CreatePoll(@NotNull UUID vendorId,@NotBlank @Size(max=180) String title,@NotEmpty List<@NotBlank String> options,@NotNull OffsetDateTime closesAt){}
-    record PollView(UUID id,UUID vendorId,String title,List<String> options,OffsetDateTime closesAt,String status){}
+    record OptionView(String id,String text){}
+    record VoterView(UUID employeeId,String name,OffsetDateTime at){}
+    record OptionResult(String optionId,String text,long votes,double percent,List<VoterView> voters){}
+    record PollView(UUID id,UUID vendorId,String title,List<OptionView> options,OffsetDateTime closesAt,String status,
+                    long totalVotes,List<OptionResult> results,String myVoteOptionId){}
     record VoteRequest(@NotBlank String optionId){}
+
     @PostMapping("/team-polls") @ResponseStatus(HttpStatus.CREATED)
     PollView create(@Valid @RequestBody CreatePoll r){
         UUID tenant=TenantContext.require(); UUID actor=actor(); UUID id=UUID.randomUUID();
@@ -31,31 +36,71 @@ class TeamCollaborationController {
         // One open poll per person: a poll notifies the whole company, so nobody gets to flood it.
         Integer open=db.queryForObject("select count(*) from team_polls where tenant_id=? and created_by=? and closes_at>now() and status='OPEN'",Integer.class,tenant,actor);
         if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"POLL_ALREADY_OPEN: close or wait for your open poll first");
-        List<String> opts=r.options().stream().distinct().limit(20).toList();
+        List<OptionView> opts=new ArrayList<>();
+        for(String text:r.options().stream().filter(t->t!=null&&!t.isBlank()).map(String::trim).distinct().limit(20).toList())
+            opts.add(new OptionView(UUID.randomUUID().toString(),text));
         if(opts.size()<2) throw new IllegalArgumentException("At least two distinct options are required");
-        String json=writeOptions(opts);
         db.update("insert into team_polls(id,tenant_id,created_by,vendor_id,title,options,closes_at) values(?,?,?,?,?,cast(? as jsonb),?)",
-            id,tenant,actor,r.vendorId(),r.title(),json,r.closesAt());
+            id,tenant,actor,r.vendorId(),r.title(),writeOptions(opts),r.closesAt());
         audit.record(actor, "TEAM_POLL_CREATED", "TEAM_POLL", id.toString(), "{}");
-        return new PollView(id,r.vendorId(),r.title(),opts,r.closesAt(),"OPEN");
+        return poll(id);
     }
-    @GetMapping("/team-polls") List<PollView> list(){
-        return db.query("select id,vendor_id,title,options::text,closes_at,case when closes_at<=now() then 'CLOSED' else status end status from team_polls where tenant_id=? order by created_at desc",
-            (rs,n)->new PollView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),parse(rs.getString(4)),rs.getObject(5,OffsetDateTime.class),rs.getString(6)),TenantContext.require());
-    }
+
+    /** Every poll with its running result: a poll nobody can see the score of is a poll nobody answers. */
+    @GetMapping("/team-polls") List<PollView> list(){ return polls(); }
+
+    @GetMapping("/team-polls/{id}/results")
+    PollView results(@PathVariable UUID id){ return poll(id); }
+
     @PostMapping("/team-polls/{id}/vote") @ResponseStatus(HttpStatus.NO_CONTENT)
     void vote(@PathVariable UUID id,@Valid @RequestBody VoteRequest r){
         UUID tenant=TenantContext.require();
-        PollView poll=list().stream().filter(p->p.id().equals(id)).findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
-        if(!"OPEN".equals(poll.status())||!poll.closesAt().isAfter(OffsetDateTime.now())) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Poll is closed");
-        if(!poll.options().contains(r.optionId())) throw new IllegalArgumentException("Unknown poll option");
+        PollView poll=poll(id);
+        if(!"OPEN".equals(poll.status())||!poll.closesAt().isAfter(OffsetDateTime.now()))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"POLL_CLOSED: voting is closed");
+        OptionView chosen=poll.options().stream().filter(o->o.id().equals(r.optionId())).findFirst()
+            .orElseThrow(()->new IllegalArgumentException("Unknown poll option"));
         UUID user=actor();
         UUID employee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
             (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Employee profile required"));
         db.update("insert into team_poll_votes(id,tenant_id,poll_id,employee_id,option_id) values(?,?,?,?,?) on conflict(tenant_id,poll_id,employee_id) do update set option_id=excluded.option_id,created_at=now()",
-            UUID.randomUUID(),tenant, id,employee,r.optionId());
-        audit.record(user, "TEAM_POLL_VOTED", "TEAM_POLL", id.toString(), "{}");
+            UUID.randomUUID(),tenant, id,employee,chosen.id());
+        audit.record(user,"TEAM_POLL_VOTED","TEAM_POLL",id.toString(),"{}");
+    }
+
+    private List<PollView> polls(){
+        UUID tenant=TenantContext.require();
+        return db.query("select id from team_polls where tenant_id=? order by created_at desc",(rs,n)->rs.getObject(1,UUID.class),tenant)
+            .stream().map(this::poll).toList();
+    }
+
+    private PollView poll(UUID id){
+        UUID tenant=TenantContext.require();
+        record Row(UUID id,UUID vendorId,String title,String options,OffsetDateTime closesAt,String status){}
+        Row row=db.query("select id,vendor_id,title,options::text,closes_at,case when closes_at<=now() then 'CLOSED' else status end "
+            + "from team_polls where tenant_id=? and id=?",(rs,n)->new Row(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                rs.getString(4),rs.getObject(5,OffsetDateTime.class),rs.getString(6)),tenant,id).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+        List<OptionView> options=parse(row.options());
+        record Ballot(UUID pollId,String optionId,UUID employeeId,String name,OffsetDateTime at){}
+        List<Ballot> ballots=db.query("select v.poll_id,v.option_id,v.employee_id,coalesce(e.full_name,'-'),v.created_at "
+            + "from team_poll_votes v left join company.employees e on e.id=v.employee_id and e.tenant_id=v.tenant_id where v.tenant_id=? and v.poll_id=?",
+            (rs,n)->new Ballot(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),rs.getString(4),rs.getObject(5,OffsetDateTime.class)),tenant,id);
+        boolean showVoters=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+            .anyMatch(a->a.getAuthority().equals("ROLE_COMPANY_ADMIN")||a.getAuthority().equals("ROLE_SUPER_ADMIN"));
+        long total=ballots.size();
+        List<OptionResult> results=new ArrayList<>();
+        for(OptionView o:options){
+            List<Ballot> mine=ballots.stream().filter(b->o.id().equals(b.optionId())).toList();
+            double percent=total==0?0:Math.round(mine.size()*1000.0/total)/10.0;
+            results.add(new OptionResult(o.id(),o.text(),mine.size(),percent,
+                showVoters?mine.stream().map(b->new VoterView(b.employeeId(),b.name(),b.at())).toList():List.of()));
+        }
+        UUID employee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,actor()).stream().findFirst().orElse(null);
+        String myVote=ballots.stream().filter(b->b.employeeId()!=null&&b.employeeId().equals(employee)).map(Ballot::optionId).findFirst().orElse(null);
+        return new PollView(row.id(),row.vendorId(),row.title(),options,row.closesAt(),row.status(),total,results,myVote);
     }
 
     record CreateRecurring(@NotNull UUID vendorId,@NotBlank String scheduleKind,@NotEmpty List<Integer> daysOfWeek,
@@ -143,11 +188,11 @@ class TeamCollaborationController {
     }
 
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
-    private String writeOptions(List<String> options){
+    private String writeOptions(List<OptionView> options){
         try{return mapper.writeValueAsString(options);}catch(JacksonException ex){throw new IllegalArgumentException("Invalid poll options",ex);}
     }
-    private List<String> parse(String json){
-        try{return mapper.readValue(json,new TypeReference<List<String>>(){});}
+    private List<OptionView> parse(String json){
+        try{return mapper.readValue(json,new TypeReference<List<OptionView>>(){});}
         catch(JacksonException ex){throw new IllegalStateException("Stored poll options are invalid",ex);}
     }
 }
