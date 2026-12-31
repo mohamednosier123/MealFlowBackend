@@ -3,6 +3,7 @@ package com.app.ledger.api;
 import com.app.company.CompanyApi;
 import com.app.company.EmployeeView;
 import com.app.ledger.AllowancePolicy;
+import com.app.ledger.LedgerAccount;
 import com.app.ledger.LedgerApi;
 import com.app.ledger.LedgerEntryView;
 import com.app.ledger.WalletView;
@@ -41,7 +42,13 @@ class LedgerController {
     /** The company's payment mode, and the only two values it can take. */
     record PaymentModeRequest(String paymentMode) {}
 
-    record EntryResponse(UUID transactionId, String type, UUID orderId, MoneyDto amount, String memo, Instant createdAt) {}
+    /**
+     * One line of the employee's own ledger. {@code account} says which account the line touched, and {@code type} is
+     * what the app labels it with: the allowance a meal used is its own kind of line, because it is not a debt — the
+     * company paid that part — and showing it as an order charge would read like money the employee still owes.
+     */
+    record EntryResponse(UUID transactionId, String type, String account, UUID orderId, MoneyDto amount, String memo,
+                         Instant createdAt) {}
 
     record AllowanceRequest(@PositiveOrZero BigDecimal monthlyAmount, @PositiveOrZero BigDecimal dailyAmount, @PositiveOrZero BigDecimal perOrderCap) {}
 
@@ -137,7 +144,8 @@ class LedgerController {
     }
 
     private static EntryResponse entry(LedgerEntryView e) {
-        return new EntryResponse(e.transactionId(), e.type().name(), e.orderId(), MoneyDto.of(e.amount()), e.memo(), e.createdAt());
+        String type = e.account() == LedgerAccount.COMPANY_SUBSIDY_EXPENSE ? "ALLOWANCE_APPLIED" : e.type().name();
+        return new EntryResponse(e.transactionId(), type, e.account().name(), e.orderId(), MoneyDto.of(e.amount()), e.memo(), e.createdAt());
     }
 
     private static AllowancePolicy policy(UUID employeeId, AllowanceRequest r) {

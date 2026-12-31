@@ -105,7 +105,10 @@ class GroupOrderController {
     GroupResponse get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         UUID me = employee(jwt).id();
         GroupOrderView g = groups.find(TenantContext.require(), id).orElseThrow(() -> new NotFoundException("Shared order not found"));
-        boolean staff = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN") || a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
+        // Finance reads a shared order it has to settle: the allowance the company owes the organizer lives in that
+        // order, and nobody should sign off a number they cannot open. Read only — every action stays with staff.
+        boolean staff = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN")
+                || a.getAuthority().equals("ROLE_VENDOR_MANAGER") || a.getAuthority().equals("ROLE_FINANCE_ADMIN"));
         if (!staff && g.members().stream().noneMatch(m -> m.employeeId().equals(me))) throw new NotFoundException("Shared order not found");
         return response(me, g);
     }

@@ -116,8 +116,9 @@ interface SpringDataTransactionRepository extends JpaRepository<TransactionEntit
 interface SpringDataEntryRepository extends JpaRepository<EntryEntity, UUID> {
     List<EntryEntity> findAllByTransactionId(UUID transactionId);
     List<EntryEntity> findAllByTenantIdAndEmployeeIdAndAccountInOrderByCreatedAtAsc(UUID tenantId, UUID employeeId, List<LedgerAccount> accounts);
-    List<EntryEntity> findByTenantIdAndEmployeeIdAndAccountOrderByCreatedAtDesc(UUID tenantId, UUID employeeId, LedgerAccount account,
-                                                                                org.springframework.data.domain.Pageable pageable);
+    List<EntryEntity> findByTenantIdAndEmployeeIdAndAccountInOrderByCreatedAtDesc(UUID tenantId, UUID employeeId,
+                                                                                 List<LedgerAccount> accounts,
+                                                                                 org.springframework.data.domain.Pageable pageable);
 }
 
 interface SpringDataAllowanceRepository extends JpaRepository<AllowanceEntity, UUID> {
@@ -166,8 +167,11 @@ class JpaLedgerRepository implements LedgerRepository {
 
     @Override
     public List<LedgerEntry> findEmployeeHistory(UUID tenantId, UUID employeeId, int page, int size) {
-        return entries.findByTenantIdAndEmployeeIdAndAccountOrderByCreatedAtDesc(
-                tenantId, employeeId, LedgerAccount.EMPLOYEE_RECEIVABLE, PageRequest.of(page, size))
+        // What the employee owes and what their allowance paid for: a wallet whose allowance went down has to say
+        // where it went, or the drop is unexplained money.
+        return entries.findByTenantIdAndEmployeeIdAndAccountInOrderByCreatedAtDesc(
+                tenantId, employeeId, List.of(LedgerAccount.EMPLOYEE_RECEIVABLE, LedgerAccount.COMPANY_SUBSIDY_EXPENSE),
+                PageRequest.of(page, size))
                 .stream().map(EntryEntity::toDomain).toList();
     }
 
