@@ -46,7 +46,7 @@ class DriverPoolController {
         UUID tenant = TenantContext.require();
         UUID me = caller();
         return db.query("""
-                select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.updated_at,
+                select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.created_at,
                        a.offered_until, a.driver_user_id
                 from delivery_assignments a
                 join ordering.orders o on o.id = a.order_id and o.tenant_id = a.tenant_id
@@ -79,7 +79,7 @@ class DriverPoolController {
                 UUID.randomUUID(), tenant, me, tenant, orderId);
         audit.record(me, "DELIVERY_CLAIMED", "DELIVERY", orderId.toString(), "{}");
         return db.query("""
-                select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.updated_at,
+                select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.created_at,
                        a.offered_until, a.driver_user_id
                 from delivery_assignments a
                 join ordering.orders o on o.id = a.order_id and o.tenant_id = a.tenant_id
