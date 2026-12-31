@@ -329,11 +329,9 @@ class GroupOrderService implements GroupOrderApi {
 
     /** Re-prices the whole order and, once confirmed, replaces its ledger charge so wallets always match. */
     private GroupOrder reprice(UUID tenantId, GroupOrder order, UUID actorId) {
-        boolean charged = order.status() != GroupOrderStatus.OPEN;
-        if (charged && order.ledgerTransactionId() != null) {
-            // Undo the previous charge first: the employees' remaining allowances are then correct for the new calculation.
-            ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CORRECTION, actorId, "grp-" + order.id() + "-rev" + order.chargeVersion());
-        }
+        // A shared order charges nobody's wallet. The organizer pays the vendor, each member owes the organizer their
+        // share minus their allowance, and the company settles its share with the organizer at the end of the month.
+        boolean charged = false;
 
         ZonedDateTime now = ZonedDateTime.now(zone);
         Map<UUID, List<CartLine>> byEmployee = new LinkedHashMap<>();
