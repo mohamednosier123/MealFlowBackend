@@ -59,9 +59,38 @@ class VendorController {
      * The suppliers an employee may order from. A gift shop is a supplier for an occasion campaign, not a restaurant, so it is only
      * listed when the caller asks for that type (or for all of them).
      */
+    /**
+     * A manager sees only the vendors they run. A restaurant manager seeing another restaurant's menu and prices is not
+     * a view we offer; the company admin sees the whole company.
+     */
+    private java.util.Set<UUID> myVendorsOrNull(UUID tenant) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities().stream().noneMatch(a -> "ROLE_VENDOR_MANAGER".equals(a.getAuthority()))) return null;
+        if (auth.getAuthorities().stream().anyMatch(a -> "ROLE_COMPANY_ADMIN".equals(a.getAuthority()))) return null;
+        UUID employee = db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, UUID.fromString(auth.getName())).stream().findFirst().orElse(null);
+        if (employee == null) return java.util.Set.of();
+        return new java.util.HashSet<>(db.query("select vendor_id from vendor.vendor_managers where tenant_id=? and employee_id=?",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, employee));
+    }
+
     @GetMapping("/vendors")
     List<VendorResponse> list(@org.springframework.web.bind.annotation.RequestParam(required = false) String type) {
-        List<VendorView> all = vendors.listVendors(TenantContext.require());
+        UUID tenant = TenantContext.require();
+        List<VendorView> all = vendors.listVendors(tenant);
+        java.util.Set<UUID> mine = myVendorsOrNull(tenant);
+        if (mine != null) {
+            List<VendorView> restricted = all.stream().filter(v -> mine.contains(v.id())).toList();
+            if (type != null && !type.isBlank() && !type.equalsIgnoreCase("ALL")) {
+                try {
+                    VendorType wanted = VendorType.valueOf(type.trim().toUpperCase());
+                    return restricted.stream().filter(v -> v.type() == wanted).map(VendorController::vendor).toList();
+                } catch (IllegalArgumentException e) {
+                    throw new com.app.shared.DomainException("VENDOR_TYPE_INVALID: " + type);
+                }
+            }
+            return restricted.stream().map(VendorController::vendor).toList();
+        }
         if (type != null && !type.isBlank()) {
             if (type.equalsIgnoreCase("ALL")) return all.stream().map(VendorController::vendor).toList();
             VendorType wanted;
@@ -77,6 +106,7 @@ class VendorController {
 
     @GetMapping("/vendors/{id}/menu")
     MenuResponse menu(@PathVariable UUID id) {
+        requireMine(TenantContext.require(), id);
         MenuView m = vendors.getMenu(TenantContext.require(), id);
         return new MenuResponse(vendor(m.vendor()), m.categories().stream().map(VendorController::category).toList());
     }
@@ -174,5 +204,13 @@ class VendorController {
 
     private static CategoryResponse category(MenuCategoryView c) {
         return new CategoryResponse(c.category().id(), c.category().name(), c.category().nameAr(), c.category().nameEn(), c.items().stream().map(VendorController::item).toList());
+    }
+
+    /** A vendor manager may only open their own vendors; everyone else is unaffected. */
+    private void requireMine(UUID tenant, UUID vendorId) {
+        java.util.Set<UUID> mine = myVendorsOrNull(tenant);
+        if (mine != null && !mine.contains(vendorId)) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Vendor not found");
+        }
     }
 }
