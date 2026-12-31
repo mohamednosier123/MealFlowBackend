@@ -87,8 +87,8 @@ class DeliveryPoolScheduler {
                 select u.id from identity.users u
                 join identity.user_roles r on r.user_id = u.id and r.role = 'DRIVER'
                 where u.tenant_id = ? and u.active = true
-                  and u.id <> coalesce((select a.last_offered_driver from delivery_assignments a
-                                         where a.tenant_id = ? and a.order_id = ?), u.id)
+                  and u.id is distinct from (select a.last_offered_driver from delivery_assignments a
+                                              where a.tenant_id = ? and a.order_id = ?)
                   and not exists (select 1 from delivery_assignments busy
                                    where busy.tenant_id = u.tenant_id and busy.driver_user_id = u.id
                                      and busy.status in ('ASSIGNED','PICKED_UP','EN_ROUTE','ARRIVED'))
