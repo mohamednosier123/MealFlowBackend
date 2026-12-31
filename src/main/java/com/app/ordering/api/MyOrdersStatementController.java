@@ -54,13 +54,14 @@ class MyOrdersStatementController {
         OffsetDateTime toTs = end.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
         List<Row> rows = db.query("""
                 select o.id, o.vendor_name, o.created_at, o.status, o.items_total, o.delivery_fee, o.company_subsidy,
-                       o.employee_pays, o.payment_status, o.cancellation_reason,
+                       o.employee_pays,
                        coalesce((select pi.provider from public.payment_intents pi
                                   where pi.order_id = o.id and pi.tenant_id = o.tenant_id
                                   order by pi.created_at desc limit 1),
                                 -- no card was involved: money the person already paid at the door is cash, and
                                 -- anything still unpaid sits on the allowance
-                                case when o.payment_status = 'PAID' then 'CASH' else 'ALLOWANCE' end) as payment_method
+                                case when o.payment_status = 'PAID' then 'CASH' else 'ALLOWANCE' end) as payment_method,
+                       o.payment_status, o.cancellation_reason
                   from ordering.orders o
                  where o.tenant_id = ? and o.employee_id = ? and o.created_at >= ? and o.created_at < ?
                  order by o.created_at desc
