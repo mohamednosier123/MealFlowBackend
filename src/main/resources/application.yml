@@ -38,7 +38,7 @@ spring:
 app:
   push:
     fcm:
-      enabled: ${FCM_ENABLED:false}  # true + service-account-file turns on real push messages
+      enabled: ${FCM_ENABLED:false}  # true turns on real push; the key comes from FCM_SERVICE_ACCOUNT_JSON (whole file, one line) or FCM_SERVICE_ACCOUNT_FILE
       service-account-file: ${FCM_SERVICE_ACCOUNT_FILE:}
   mail:
     enabled: ${MAIL_ENABLED:false}
