@@ -43,7 +43,9 @@ class NotificationDispatcher {
         Map<UUID, List<Device>> byPerson = devices.findByEmployees(tenantId, people).stream().collect(Collectors.groupingBy(Device::employeeId));
         for (UUID person : people) {
             List<Device> phones = byPerson.getOrDefault(person, List.of());
-            String language = phones.isEmpty() ? "en" : phones.get(0).language();
+            // The person's own language, remembered from the app, not the language of whichever phone happens to be
+            // registered: someone who reads Arabic should not get English because their phone is not registered yet.
+            String language = phones.isEmpty() ? languageOf(tenantId, person) : phones.get(0).language();
             var text = NotificationTemplates.render(type, language, params);
             var preferences=db.query("select push_enabled,in_app_enabled from notification_preferences where tenant_id=? and employee_id=? and category=?",
                     (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2)},tenantId,person,type.name());
@@ -62,5 +64,10 @@ class NotificationDispatcher {
                     UUID.randomUUID(),tenantId,person,text.title(),text.body(),payload);
             }
         }
+    }
+
+    private String languageOf(UUID tenantId, UUID person) {
+        return db.query("select language from notification.employee_language where tenant_id=? and employee_id=?",
+                (rs, n) -> rs.getString(1), tenantId, person).stream().findFirst().orElse("en");
     }
 }
