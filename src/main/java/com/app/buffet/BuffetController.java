@@ -36,20 +36,20 @@ class BuffetController {
         this.pricing=pricing; this.allocation=allocation; this.itemSubsidies=itemSubsidies; this.paymentModes=paymentModes;
     }
 
-    record CreateSession(@NotNull UUID vendorId,@NotBlank @Size(max=160) String name,@Size(max=1000) String description,
+    record CreateSession(@NotNull UUID vendorId,@NotBlank @Size(max=160) String name,String nameEn,@Size(max=1000) String description,
         @NotNull OffsetDateTime startsAt,@NotNull OffsetDateTime endsAt,@Positive int capacity) {}
-    record SessionView(UUID id,UUID vendorId,String name,String description,OffsetDateTime startsAt,OffsetDateTime endsAt,int capacity,String status) {}
-    record CreateItem(@NotBlank @Size(max=160) String name,@Size(max=1000) String description,
+    record SessionView(UUID id,UUID vendorId,String name,String nameEn,String description,OffsetDateTime startsAt,OffsetDateTime endsAt,int capacity,String status) {}
+    record CreateItem(@NotBlank @Size(max=160) String name,String nameEn,@Size(max=1000) String description,
         @NotNull @DecimalMin("0.00") BigDecimal price,@PositiveOrZero int quantity,UUID stockItemId,
         @DecimalMin("0.0001") BigDecimal perPersonQuantity) {}
-    record ItemView(UUID id,UUID sessionId,String name,String description,BigDecimal price,int quantity,boolean active,
+    record ItemView(UUID id,UUID sessionId,String name,String nameEn,String description,BigDecimal price,int quantity,boolean active,
         UUID stockItemId,BigDecimal perPersonQuantity) {}
     record ReserveLine(@NotNull UUID buffetItemId,@Positive int quantity) {}
     /** lines is what the person actually chose; when it is empty the whole open menu is taken for every attendee. */
     record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey,List<ReserveLine> lines) {}
     record ReservationView(UUID id,UUID sessionId,int headCount,String status,OffsetDateTime createdAt,BigDecimal chargeAmount,
                            BigDecimal companySubsidy,BigDecimal employeePays) {}
-    record MyReservationView(UUID id,UUID sessionId,String sessionName,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount) {}
+    record MyReservationView(UUID id,UUID sessionId,String sessionName,String sessionNameEn,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount) {}
     record StatusRequest(@NotBlank String status) {}
     record QuoteLinesRequest(@Positive int headCount,List<ReserveLine> lines) {}
     record PriceView(BigDecimal itemsTotal,BigDecimal companySubsidy,BigDecimal employeePays) {}
@@ -59,7 +59,7 @@ class BuffetController {
         UUID tenant = TenantContext.require();
         UUID mine = isOperator() ? myBuffetVendor(tenant) : null;
         if (isOperator() && mine == null) return List.of();
-        return db.query("select id,vendor_id,name,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and (?::uuid is null or vendor_id=?) order by starts_at desc",
+        return db.query("select id,vendor_id,name,name_en,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and (?::uuid is null or vendor_id=?) order by starts_at desc",
             (rs,n)->session(rs),tenant,mine,mine);
     }
     @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')")
@@ -70,13 +70,13 @@ class BuffetController {
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0)
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
         UUID id=UUID.randomUUID();
-        db.update("insert into buffet_sessions(id,tenant_id,vendor_id,name,description,starts_at,ends_at,capacity) values(?,?,?,?,?,?,?,?)",
-            id,tenant,r.vendorId(),r.name().trim(),r.description(),r.startsAt(),r.endsAt(),r.capacity());
+        db.update("insert into buffet_sessions(id,tenant_id,vendor_id,name,name_ar,name_en,description,starts_at,ends_at,capacity) values(?,?,?,?,?,?,?,?,?,?)",
+            id,tenant,r.vendorId(),r.name().trim(),r.name().trim(),r.nameEn()==null?null:r.nameEn().trim(),r.description(),r.startsAt(),r.endsAt(),r.capacity());
         audit.record(actor(), "BUFFET_CREATED","BUFFET_SESSION",id.toString(),"{}");
         return get(id);
     }
     @GetMapping("/{id}") SessionView get(@PathVariable UUID id) {
-        return db.query("select id,vendor_id,name,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and id=?",
+        return db.query("select id,vendor_id,name,name_en,description,starts_at,ends_at,capacity,status from buffet_sessions where tenant_id=? and id=?",
             (rs,n)->session(rs),TenantContext.require(),id).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
     }
@@ -108,15 +108,15 @@ class BuffetController {
                 Integer.class,tenant,session.vendorId(),r.stockItemId());
             if(stockExists==null||stockExists==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Stock item does not belong to this buffet vendor");
         }else if(r.perPersonQuantity()!=null) throw new IllegalArgumentException("Stock item is required when setting per-person stock quantity");
-        db.update("insert into buffet_items(id,tenant_id,session_id,name,description,price,quantity,stock_item_id,per_person_quantity) values(?,?,?,?,?,?,?,?,?)",
-            item,tenant,id,r.name().trim(),r.description(),r.price(),r.quantity(),r.stockItemId(),r.perPersonQuantity());
+        db.update("insert into buffet_items(id,tenant_id,session_id,name,name_ar,name_en,description,price,quantity,stock_item_id,per_person_quantity) values(?,?,?,?,?,?,?,?,?,?,?)",
+            item,tenant,id,r.name().trim(),r.name().trim(),r.nameEn()==null?null:r.nameEn().trim(),r.description(),r.price(),r.quantity(),r.stockItemId(),r.perPersonQuantity());
         return items(id).stream().filter(x->x.id().equals(item)).findFirst().orElseThrow();
     }
     @GetMapping("/{id}/items") List<ItemView> items(@PathVariable UUID id) {
         UUID tenant=TenantContext.require(); get(id);
-        return db.query("select id,session_id,name,description,price,quantity,active,stock_item_id,per_person_quantity from buffet_items where tenant_id=? and session_id=? order by name",
+        return db.query("select id,session_id,name,name_en,description,price,quantity,active,stock_item_id,per_person_quantity from buffet_items where tenant_id=? and session_id=? order by name",
             (rs,n)->new ItemView(rs.getObject("id",UUID.class),rs.getObject("session_id",UUID.class),rs.getString("name"),
-                rs.getString("description"),rs.getBigDecimal("price"),rs.getInt("quantity"),rs.getBoolean("active"),
+                rs.getString("name_en"),rs.getString("description"),rs.getBigDecimal("price"),rs.getInt("quantity"),rs.getBoolean("active"),
                 rs.getObject("stock_item_id",UUID.class),rs.getBigDecimal("per_person_quantity")),tenant,id);
     }
     @PostMapping("/{id}/reserve") @ResponseStatus(HttpStatus.CREATED) @Transactional
@@ -238,11 +238,11 @@ class BuffetController {
     List<MyReservationView> myReservations(){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
         return db.query("""
-            select r.id,r.session_id,s.name,r.head_count,r.status,s.starts_at,s.ends_at,r.charge_amount
+            select r.id,r.session_id,s.name,s.name_en,r.head_count,r.status,s.starts_at,s.ends_at,r.charge_amount
             from buffet_reservations r join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
             where r.tenant_id=? and r.employee_id=? order by r.created_at desc
-            """,(rs,n)->new MyReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
-                rs.getInt(4),rs.getString(5),rs.getObject(6,OffsetDateTime.class),rs.getObject(7,OffsetDateTime.class),rs.getBigDecimal(8)),tenant,employee);
+            """,(rs,n)->new MyReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getString(4),
+                rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),rs.getBigDecimal(9)),tenant,employee);
     }
 
     @PostMapping("/{sessionId}/reservations/{reservationId}/cancel")
@@ -295,7 +295,7 @@ class BuffetController {
     }
 
     private SessionView session(java.sql.ResultSet rs)throws java.sql.SQLException {
-        return new SessionView(rs.getObject("id",UUID.class),rs.getObject("vendor_id",UUID.class),rs.getString("name"),rs.getString("description"),
+        return new SessionView(rs.getObject("id",UUID.class),rs.getObject("vendor_id",UUID.class),rs.getString("name"),rs.getString("name_en"),rs.getString("description"),
             rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getInt("capacity"),rs.getString("status"));
     }
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
