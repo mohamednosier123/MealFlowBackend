@@ -82,7 +82,7 @@ class CompanyService implements CompanyApi {
             departments.findByTenantAndId(tenantId, c.departmentId())
                     .orElseThrow(() -> new NotFoundException("Department not found"));
         }
-        Set<Role> roles = new HashSet<>(Set.of(Role.EMPLOYEE));
+        Set<Role> roles = c.staffOnly() ? new HashSet<>() : new HashSet<>(Set.of(Role.EMPLOYEE));
         if (c.roles() != null) {
             if (c.roles().contains(Role.SUPER_ADMIN)) throw new DomainException("SUPER_ADMIN cannot be assigned to an employee");
             roles.addAll(c.roles());

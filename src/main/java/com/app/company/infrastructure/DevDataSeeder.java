@@ -53,15 +53,15 @@ class DevDataSeeder implements ApplicationRunner {
                 : company.registerCompany(new RegisterCompanyCommand("Demo Co", "Demo Admin", ADMIN_EMAIL, PASSWORD)).id();
 
         ensureEmployee(tenant, "Demo Employee", "employee@demo.local", Set.of());
-        ensureEmployee(tenant, "Demo Vendor Manager", "vendor@demo.local", Set.of(Role.VENDOR_MANAGER));
+        ensureEmployee(tenant, "Demo Vendor Manager", "vendor@demo.local", Set.of(Role.VENDOR_MANAGER), true);
         // one account for every role, so each part of the app can be tried with the right person (all use the demo password)
         ensureEmployee(tenant, "Demo Employee 2", "employee2@demo.local", Set.of());
         ensureEmployee(tenant, "Demo Driver", "driver@demo.local", Set.of(Role.DRIVER));
-        ensureEmployee(tenant, "Demo Buffet Operator", "buffet@demo.local", Set.of(Role.BUFFET_OPERATOR));
-        ensureEmployee(tenant, "Demo Finance", "finance@demo.local", Set.of(Role.FINANCE_ADMIN));
+        ensureEmployee(tenant, "Demo Buffet Operator", "buffet@demo.local", Set.of(Role.BUFFET_OPERATOR), true);
+        ensureEmployee(tenant, "Demo Finance", "finance@demo.local", Set.of(Role.FINANCE_ADMIN), true);
         ensureEmployee(tenant, "Demo Office Boy", "office@demo.local", Set.of(Role.OFFICE_PROVIDER));
         // the service coordinator: raises maintenance requests and assigns the vendor, with no reports and no budget
-        ensureEmployee(tenant, "Demo Service Coordinator", "coordinator@demo.local", Set.of(Role.SERVICE_COORDINATOR));
+        ensureEmployee(tenant, "Demo Service Coordinator", "coordinator@demo.local", Set.of(Role.SERVICE_COORDINATOR), true);
 
         seedDepartments(tenant);
         db.update("insert into office.service_coordinators(tenant_id, employee_id, service) "
@@ -101,8 +101,13 @@ class DevDataSeeder implements ApplicationRunner {
     }
 
     private void ensureEmployee(UUID tenant, String name, String email, Set<Role> roles) {
+        ensureEmployee(tenant, name, email, roles, false);
+    }
+
+    /** A staff account is created with its own role only: no employee role means no ordering allowance on its home. */
+    private void ensureEmployee(UUID tenant, String name, String email, Set<Role> roles, boolean staffOnly) {
         if (identity.findByEmail(email).isEmpty()) {
-            company.addEmployee(tenant, new AddEmployeeCommand(name, email, PASSWORD, null, roles));
+            company.addEmployee(tenant, new AddEmployeeCommand(name, email, PASSWORD, null, roles, staffOnly));
         }
     }
 }
