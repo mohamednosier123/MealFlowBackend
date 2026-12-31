@@ -53,7 +53,7 @@ class OrderingApiTests {
         UUID cat = vendorApi.addCategory(company.id(), vendor.id(), "Breakfast").id();
         MenuItemView foul = vendorApi.addItem(company.id(), vendor.id(), cat, "Foul", null, Money.egp("40"));
         MenuItemView tea = vendorApi.addItem(company.id(), vendor.id(), cat, "Tea", null, Money.egp("10"));
-        pricingApi.createPolicy(company.id(), new SubsidyPolicy(UUID.randomUUID(), "20%", PolicyScope.COMPANY, null, SubsidyKind.PERCENTAGE,
+        pricingApi.createPolicy(company.id(), new SubsidyPolicy(UUID.randomUUID(), "20%", null, PolicyScope.COMPANY, null, SubsidyKind.PERCENTAGE,
                 new BigDecimal("20"), null, null, null, null, Set.of(), null, null, null, false, true));
         return new Fixture(company, eve, manager, vendor, foul, tea);
     }

@@ -47,7 +47,7 @@ class GroupPricingCompositionTests {
         Money deliveryFee = Money.egp("50");
         List<Money> deliveryShares = deliveryFee.allocateEvenly(5);
 
-        SubsidyPolicy twentyPercent = new SubsidyPolicy(UUID.randomUUID(), "Breakfast 20%", PolicyScope.COMPANY, null,
+        SubsidyPolicy twentyPercent = new SubsidyPolicy(UUID.randomUUID(), "Breakfast 20%", null, PolicyScope.COMPANY, null,
                 SubsidyKind.PERCENTAGE, new BigDecimal("20"), null, null, null, null, Set.of(), null, null, null, false, true);
         ZonedDateTime at = ZonedDateTime.of(2026, 11, 18, 9, 0, 0, 0, ZoneId.of("Africa/Cairo"));
 

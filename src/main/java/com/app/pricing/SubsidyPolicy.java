@@ -29,6 +29,7 @@ import java.util.UUID;
 public record SubsidyPolicy(
         UUID id,
         String name,
+        String nameAr,
         PolicyScope scope,
         String scopeRef,
         SubsidyKind kind,
@@ -65,7 +66,7 @@ public record SubsidyPolicy(
     }
 
     public SubsidyPolicy withActive(boolean newActive) {
-        return new SubsidyPolicy(id, name, scope, scopeRef, kind, value, maxPerOrder, serviceType, effectiveFrom, effectiveTo,
+        return new SubsidyPolicy(id, name, nameAr, scope, scopeRef, kind, value, maxPerOrder, serviceType, effectiveFrom, effectiveTo,
                 days, timeFrom, timeTo, minOrderValue, blockWhenExceeded, newActive);
     }
 

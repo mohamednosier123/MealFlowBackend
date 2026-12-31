@@ -76,7 +76,7 @@ public final class SubsidyEngine {
                 case EMPLOYEE -> Money.zero(c);
                 case PARTIAL -> total.times(flag.percent().divide(HUNDRED));
             };
-            notes.add(new com.app.pricing.SubsidyNote(null, "item flag " + flag.owner(), "ITEM", "ITEM_FLAG",
+            notes.add(new com.app.pricing.SubsidyNote(null, "item flag " + flag.owner(), null, "ITEM", "ITEM_FLAG",
                     flag.percent(), lineSubsidy[i]));
         }
         Map<UUID, List<Integer>> groups = new LinkedHashMap<>();
@@ -133,7 +133,7 @@ public final class SubsidyEngine {
                     || (deliveryPolicy.isPresent() && deliveryPolicy.get().blockWhenExceeded());
             if (block) throw new LimitExceededException("subsidy " + total + " exceeds the remaining limit " + allowed);
             components = allowed.allocate(components.stream().map(Money::amount).toList());
-            notes.add(new com.app.pricing.SubsidyNote(null, null, "COMPANY", "LIMIT_CAP", null, allowed));
+            notes.add(new com.app.pricing.SubsidyNote(null, null, null, "COMPANY", "LIMIT_CAP", null, allowed));
             for (int i = 0; i < n; i++) lineSubsidy[i] = components.get(i);
             deliverySubsidy = components.get(n);
             total = allowed;
@@ -170,6 +170,6 @@ public final class SubsidyEngine {
     }
 
     private static com.app.pricing.SubsidyNote note(SubsidyPolicy p, Money amount) {
-        return new com.app.pricing.SubsidyNote(p.id(), p.name(), p.scope().name(), p.kind().name(), p.value(), amount);
+        return new com.app.pricing.SubsidyNote(p.id(), p.name(), p.nameAr(), p.scope().name(), p.kind().name(), p.value(), amount);
     }
 }

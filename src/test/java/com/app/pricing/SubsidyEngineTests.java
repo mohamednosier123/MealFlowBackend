@@ -37,13 +37,13 @@ class SubsidyEngineTests {
     }
 
     private static SubsidyPolicy policy(String name, PolicyScope scope, String ref, SubsidyKind kind, String value) {
-        return new SubsidyPolicy(UUID.randomUUID(), name, scope, ref, kind, new BigDecimal(value), null, null,
+        return new SubsidyPolicy(UUID.randomUUID(), name, null, scope, ref, kind, new BigDecimal(value), null, null,
                 null, null, Set.of(), null, null, null, false, true);
     }
 
     private static SubsidyPolicy with(SubsidyPolicy p, Money maxPerOrder, ServiceType type, Instant from, Instant to,
                                       Set<DayOfWeek> days, LocalTime tf, LocalTime tt, Money minOrder, boolean block) {
-        return new SubsidyPolicy(p.id(), p.name(), p.scope(), p.scopeRef(), p.kind(), p.value(), maxPerOrder, type,
+        return new SubsidyPolicy(p.id(), p.name(), p.nameAr(), p.scope(), p.scopeRef(), p.kind(), p.value(), maxPerOrder, type,
                 from, to, days, tf, tt, minOrder, block, true);
     }
 
@@ -187,7 +187,7 @@ class SubsidyEngineTests {
     @Test
     void inactivePoliciesAreIgnored() {
         SubsidyPolicy p = policy("Off", PolicyScope.COMPANY, null, SubsidyKind.PERCENTAGE, "20");
-        SubsidyPolicy off = new SubsidyPolicy(p.id(), p.name(), p.scope(), null, p.kind(), p.value(), null, null, null, null, Set.of(), null, null, null, false, false);
+        SubsidyPolicy off = new SubsidyPolicy(p.id(), p.name(), p.nameAr(), p.scope(), null, p.kind(), p.value(), null, null, null, null, Set.of(), null, null, null, false, false);
         assertEquals(egp("0"), engine.quote(request(WEDNESDAY_9AM, "0", null, line("a", ServiceType.EXTERNAL_ORDER, "i", "c", "s", "100")), List.of(off)).totalSubsidy());
     }
 

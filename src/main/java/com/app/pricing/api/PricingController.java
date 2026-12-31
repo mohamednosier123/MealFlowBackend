@@ -50,7 +50,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 class PricingController {
 
-    record CreatePolicyRequest(@NotBlank String name, @NotNull PolicyScope scope, String scopeRef, @NotNull SubsidyKind kind,
+    record CreatePolicyRequest(@NotBlank String name, String nameAr, @NotNull PolicyScope scope, String scopeRef, @NotNull SubsidyKind kind,
                                @NotNull @Positive BigDecimal value, @PositiveOrZero BigDecimal maxPerOrder, ServiceType serviceType,
                                Instant effectiveFrom, Instant effectiveTo, Set<DayOfWeek> days, LocalTime timeFrom, LocalTime timeTo,
                                @PositiveOrZero BigDecimal minOrderValue, boolean blockWhenExceeded) {}
@@ -81,7 +81,7 @@ class PricingController {
     @PreAuthorize("hasRole('COMPANY_ADMIN')")
     @ResponseStatus(HttpStatus.CREATED)
     SubsidyPolicy createPolicy(@Valid @RequestBody CreatePolicyRequest r) {
-        SubsidyPolicy policy = new SubsidyPolicy(UUID.randomUUID(), r.name(), r.scope(), r.scopeRef(), r.kind(), r.value(),
+        SubsidyPolicy policy = new SubsidyPolicy(UUID.randomUUID(), r.name(), r.nameAr(), r.scope(), r.scopeRef(), r.kind(), r.value(),
                 r.maxPerOrder() == null ? null : Money.of(r.maxPerOrder(), Money.EGP), r.serviceType(), r.effectiveFrom(),
                 r.effectiveTo(), r.days(), r.timeFrom(), r.timeTo(),
                 r.minOrderValue() == null ? null : Money.of(r.minOrderValue(), Money.EGP), r.blockWhenExceeded(), true);
@@ -121,10 +121,10 @@ class PricingController {
         return new QuoteResponse(
                 q.lines().stream().map(PricingController::line).toList(), MoneyDto.of(q.itemsTotal()), MoneyDto.of(q.deliveryFee()),
                 MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.totalSubsidy()), MoneyDto.of(q.employeePays()),
-                q.notes().stream().map(n -> new NoteView(n.policyId(), n.policyName(), n.scope(), n.kind(), n.value(), MoneyDto.of(n.amount()))).toList());
+                q.notes().stream().map(n -> new NoteView(n.policyId(), n.policyName(), n.policyNameAr(), n.scope(), n.kind(), n.value(), MoneyDto.of(n.amount()))).toList());
     }
 
-    record NoteView(java.util.UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
+    record NoteView(java.util.UUID policyId, String policyName, String policyNameAr, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
 
     private static LineResponse line(LineQuote l) {
         return new LineResponse(l.lineId(), MoneyDto.of(l.total()), MoneyDto.of(l.subsidy()), MoneyDto.of(l.employeePays()), l.policyId());

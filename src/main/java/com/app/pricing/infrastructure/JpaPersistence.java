@@ -33,6 +33,7 @@ class SubsidyPolicyEntity {
     @Id UUID id;
     @Column(name = "tenant_id", nullable = false) UUID tenantId;
     @Column(nullable = false) String name;
+    @Column(name = "name_ar") String nameAr;
     @Enumerated(EnumType.STRING) @Column(nullable = false) PolicyScope scope;
     @Column(name = "scope_ref") String scopeRef;
     @Enumerated(EnumType.STRING) @Column(nullable = false) SubsidyKind kind;
@@ -56,6 +57,7 @@ class SubsidyPolicyEntity {
         e.id = p.id();
         e.tenantId = tenantId;
         e.name = p.name();
+        e.nameAr = p.nameAr();
         e.scope = p.scope();
         e.scopeRef = p.scopeRef();
         e.kind = p.kind();
@@ -79,7 +81,7 @@ class SubsidyPolicyEntity {
         Set<DayOfWeek> daySet = days.isBlank()
                 ? Set.of()
                 : Arrays.stream(days.split(",")).map(DayOfWeek::valueOf).collect(Collectors.toCollection(() -> EnumSet.noneOf(DayOfWeek.class)));
-        return new SubsidyPolicy(id, name, scope, scopeRef, kind, value,
+        return new SubsidyPolicy(id, name, nameAr, scope, scopeRef, kind, value,
                 maxPerOrder == null ? null : Money.of(maxPerOrder, c), serviceType, effectiveFrom, effectiveTo,
                 daySet, timeFrom, timeTo, minOrderValue == null ? null : Money.of(minOrderValue, c), blockWhenExceeded, active);
     }

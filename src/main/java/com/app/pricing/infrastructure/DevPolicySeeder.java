@@ -24,9 +24,9 @@ class DevPolicySeeder {
     @EventListener
     void on(DemoTenantSeeded event) {
         if (!pricing.listPolicies(event.tenantId()).isEmpty()) return;
-        pricing.createPolicy(event.tenantId(), new SubsidyPolicy(UUID.randomUUID(), "Company pays 20% of meals", PolicyScope.COMPANY, null,
+        pricing.createPolicy(event.tenantId(), new SubsidyPolicy(UUID.randomUUID(), "Company pays 20% of meals", "الشركة تدفع 20% من الأصناف", PolicyScope.COMPANY, null,
                 SubsidyKind.PERCENTAGE, new BigDecimal("20"), null, null, null, null, Set.of(), null, null, null, false, true));
-        pricing.createPolicy(event.tenantId(), new SubsidyPolicy(UUID.randomUUID(), "Company pays half of delivery", PolicyScope.COMPANY, null,
+        pricing.createPolicy(event.tenantId(), new SubsidyPolicy(UUID.randomUUID(), "Company pays half of delivery", "الشركة تدفع نص التوصيل", PolicyScope.COMPANY, null,
                 SubsidyKind.DELIVERY_FEE_PERCENTAGE, new BigDecimal("50"), null, null, null, null, Set.of(), null, null, null, false, true));
     }
 }
