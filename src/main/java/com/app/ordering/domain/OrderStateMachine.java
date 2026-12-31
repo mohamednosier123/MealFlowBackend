@@ -21,9 +21,9 @@ public final class OrderStateMachine {
             case MARK_READY -> staff(actor, action, current, Set.of(OrderStatus.PREPARING), OrderStatus.READY);
             case DELIVER -> staff(actor, action, current, Set.of(OrderStatus.READY), OrderStatus.DELIVERED);
             case CANCEL -> {
-                Set<OrderStatus> allowed = actor == Actor.EMPLOYEE
-                        ? Set.of(OrderStatus.SUBMITTED)
-                        : Set.of(OrderStatus.SUBMITTED, OrderStatus.ACCEPTED, OrderStatus.PREPARING);
+                // the employee may pull back an order the kitchen has started, for as long as its own cutoff allows;
+                // the service checks that cutoff before it gets here
+                Set<OrderStatus> allowed = Set.of(OrderStatus.SUBMITTED, OrderStatus.ACCEPTED, OrderStatus.PREPARING);
                 if (!allowed.contains(current)) throw new DomainException("ORDER_NOT_CANCELLABLE: the order is " + current);
                 yield OrderStatus.CANCELLED;
             }
