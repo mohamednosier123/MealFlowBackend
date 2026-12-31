@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -53,7 +55,11 @@ class AllowanceSettingsController {
                 amount(allowance.dailyAmount()), amount(allowance.monthlyAmount()), amount(allowance.perOrderCap()));
     }
 
+    // PUT is the right verb for "this is the whole setting now", and POST and PATCH do the same thing so a client that
+    // reaches for either one gets the update instead of a 405.
     @PutMapping
+    @PostMapping
+    @PatchMapping
     Settings update(@RequestBody Settings r) {
         UUID tenant = TenantContext.require();
         BigDecimal meal = requirePercent(r.mealPercent(), "mealPercent");
