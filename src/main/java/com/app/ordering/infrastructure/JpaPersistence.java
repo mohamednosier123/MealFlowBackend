@@ -132,12 +132,23 @@ class JpaOrderRepository implements OrderRepository {
     @Override
     public Order save(Order o) {
         Optional<OrderEntity> existing = orders.findByTenantIdAndId(o.tenantId(), o.id());
-        if (existing.isPresent()) {            // only status and payment status ever change after placement
+        if (existing.isPresent()) {            // status, and whatever an edit before the cutoff changed
             OrderEntity e = existing.get();
             e.status = o.status();
             e.paymentStatus = o.paymentStatus();
             e.deliveredAt = o.deliveredAt();
+            e.itemsTotal = o.itemsTotal().amount();
+            e.deliveryFee = o.deliveryFee().amount();
+            e.companySubsidy = o.companySubsidy().amount();
+            e.employeePays = o.employeePays().amount();
+            e.note = o.note();
+            e.scheduledFor = o.scheduledFor();
+            e.prepMinutes = o.prepMinutes();
+            e.ledgerTransactionId = o.ledgerTransactionId();
             orders.save(e);
+            // the lines are the order's content: an edit replaces them, it does not add to them
+            items.deleteAll(items.findAllByOrderIdIn(List.of(o.id())));
+            items.saveAll(o.lines().stream().map(l -> OrderItemEntity.from(o.id(), l)).toList());
         } else {
             orders.saveAndFlush(OrderEntity.from(o));
             items.saveAll(o.lines().stream().map(l -> OrderItemEntity.from(o.id(), l)).toList());
