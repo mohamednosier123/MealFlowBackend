@@ -97,29 +97,32 @@ class CompanyService implements CompanyApi {
     @Override
     @Transactional(readOnly = true)
     public List<EmployeeView> listEmployees(UUID tenantId) {
-        return employees.findAllByTenant(tenantId).stream().map(CompanyService::toView).toList();
+        return employees.findAllByTenant(tenantId).stream().map(this::toView).toList();
     }
 
     @Override
     @Transactional(readOnly = true)
     public Optional<EmployeeView> findEmployee(UUID tenantId, UUID employeeId) {
-        return employees.findByTenantAndId(tenantId, employeeId).map(CompanyService::toView);
+        return employees.findByTenantAndId(tenantId, employeeId).map(this::toView);
     }
 
     @Override
     @Transactional(readOnly = true)
     public Optional<EmployeeView> findEmployeeByUser(UUID tenantId, UUID userId) {
-        return employees.findByTenantAndUser(tenantId, userId).map(CompanyService::toView);
+        return employees.findByTenantAndUser(tenantId, userId).map(this::toView);
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<EmployeeView> employeesWithRole(UUID tenantId, Role role) {
         return identity.usersWithRole(tenantId, role).stream()
-                .map(u -> employees.findByTenantAndUser(tenantId, u.id())).flatMap(Optional::stream).map(CompanyService::toView).toList();
+                .map(u -> employees.findByTenantAndUser(tenantId, u.id())).flatMap(Optional::stream).map(this::toView).toList();
     }
 
-    private static EmployeeView toView(Employee e) {
-        return new EmployeeView(e.id(), e.userId(), e.departmentId(), e.fullName(), e.email(), e.active());
+    private EmployeeView toView(Employee e) {
+        java.util.Set<Role> roles = identity.findUser(e.userId()).map(com.app.identity.UserView::roles).orElseGet(java.util.Set::of);
+        List<String> names = roles.stream().map(Enum::name).sorted().toList();
+        boolean serviceRole = roles.stream().anyMatch(r -> r != Role.EMPLOYEE);
+        return new EmployeeView(e.id(), e.userId(), e.departmentId(), e.fullName(), e.email(), e.active(), names, serviceRole);
     }
 }
