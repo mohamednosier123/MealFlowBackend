@@ -151,6 +151,20 @@ class OrderController {
         return response(ordering.editOwn(TenantContext.require(), employee(jwt).id(), id, cmd));
     }
 
+    record VendorCancelRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max = 300) String reason) {}
+
+    /** The kitchen calls off an order it has already started. The reason is required and stays on the order. */
+    @PostMapping("/{id}/vendor-cancel")
+    OrderResponse vendorCancel(@PathVariable UUID id, @Valid @RequestBody VendorCancelRequest r, @AuthenticationPrincipal Jwt jwt) {
+        UUID tenant = TenantContext.require();
+        UUID me = employee(jwt).id();
+        OrderView o = ordering.findOrder(tenant, id).orElseThrow(() -> new NotFoundException("Order not found"));
+        boolean companyAdmin = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
+                .getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN"));
+        if (!companyAdmin && !managedVendorIds(tenant, me).contains(o.vendorId())) throw new NotFoundException("Order not found");
+        return response(ordering.vendorCancel(tenant, id, me, r.reason()));
+    }
+
     /** Staff actions: accept, reject, prepare, ready, deliver, cancel. */
     @PostMapping("/{id}/{action}")
     @PreAuthorize(STAFF)

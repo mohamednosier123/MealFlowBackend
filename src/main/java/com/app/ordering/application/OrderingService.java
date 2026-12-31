@@ -257,6 +257,33 @@ class OrderingService implements OrderingApi {
         return view(tenantId, saved);
     }
 
+    /**
+     * A kitchen that has already started an order can still call it off, and it must cost the employee nothing: the
+     * charge is reversed (the employee's money back, the company's share released), anything still waiting to be paid is
+     * cancelled so no cash is ever collected for it, and the reason stays on the order.
+     */
+    @Override
+    public OrderView vendorCancel(UUID tenantId, UUID orderId, UUID actorEmployeeId, String reason) {
+        if (reason == null || reason.isBlank()) throw new DomainException("CANCELLATION_REASON_REQUIRED: say why the order was called off");
+        Order order = load(tenantId, orderId);
+        if (order.status() != OrderStatus.PREPARING && order.status() != OrderStatus.READY) {
+            throw new ConflictException("ORDER_NOT_CANCELLABLE: the order is " + order.status());
+        }
+        if (order.ledgerTransactionId() != null) {
+            ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CANCELLATION_ADJUSTMENT, actorEmployeeId,
+                    "vendor-cancel-" + orderId);
+        }
+        db.update("""
+                update public.payment_intents set status = 'CANCELLED', updated_at = now()
+                 where tenant_id = ? and order_id = ? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')
+                """, tenantId, orderId);
+        Order saved = orders.save(order.withStatus(OrderStatus.CANCELLED));
+        db.update("update ordering.orders set cancellation_reason = ? where tenant_id = ? and id = ?", reason.trim(), tenantId, orderId);
+        recordHistory(tenantId, orderId, OrderStatus.CANCELLED, actorEmployeeId, reason.trim());
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), OrderStatus.CANCELLED));
+        return view(tenantId, saved);
+    }
+
     @Override
     public OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId) {
         return move(tenantId, load(tenantId, orderId), action, Actor.STAFF, actorEmployeeId);

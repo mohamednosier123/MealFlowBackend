@@ -144,7 +144,7 @@ class CateringController {
         return db.query("""
                 select e.id, e.title, e.event_date, e.headcount, e.per_person_budget, e.status, e.selected_offer_id,
                        e.invoice_number, e.approved_at, e.received_at,
-                       (select a.full_name from company.employees a where a.id = e.approved_by) as approved_by_name
+                       (select a.full_name from company.employees a where a.user_id = e.approved_by) as approved_by_name
                   from catering.events e where e.tenant_id=? and e.id=?
                 """, (rs, n) -> {
                     UUID eventId = rs.getObject(1, UUID.class);

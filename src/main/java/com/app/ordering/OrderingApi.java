@@ -26,6 +26,12 @@ public interface OrderingApi {
     /** The employee changes their own order's items or note, up to the order's cutoff. Prices are recomputed by the backend. */
     OrderView editOwn(UUID tenantId, UUID employeeId, UUID orderId, PlaceOrderCommand command);
 
+    /**
+     * The kitchen calls an order off after it has started. The employee gets their money back, the company's share is
+     * released, any pending payment is cancelled, and the reason is kept with the order and its history.
+     */
+    OrderView vendorCancel(UUID tenantId, UUID orderId, UUID actorEmployeeId, String reason);
+
     /** Vendor manager or administrator moves an order forward, rejects it, or cancels it. */
     OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId);
 }
