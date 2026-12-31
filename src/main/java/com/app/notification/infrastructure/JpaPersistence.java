@@ -118,5 +118,8 @@ class JpaDeviceRepository implements DeviceRepository {
                 .map(d -> new Device(d.employeeId, d.token, d.platform, d.language)).toList();
     }
 
-    @Override public void deleteByToken(String token) { jpa.deleteByToken(token); }
+    // Called from the outbox worker, which runs outside a transaction: a delete needs one of its own, or a token
+    // Firebase has already retired would fail the whole batch instead of just leaving the list.
+    @Override @org.springframework.transaction.annotation.Transactional
+    public void deleteByToken(String token) { jpa.deleteByToken(token); }
 }
