@@ -11,7 +11,9 @@ import java.sql.*;
 public class DemoReset {
     public static void main(String[] args) throws Exception {
         String url = env("DB_URL"), user = env("DB_USER"), pass = env("DB_PASSWORD");
-        String sql = new String(Files.readAllBytes(Paths.get("scripts/demo-reset.sql")), java.nio.charset.StandardCharsets.UTF_8);
+        String source = new String(Files.readAllBytes(Paths.get("scripts/demo-reset.sql")), java.nio.charset.StandardCharsets.UTF_8);
+        // strip block comments first: a ';' inside one would otherwise split the file in the middle of the comment
+        String sql = source.replaceAll("(?s)/\\*.*?\\*/", "");
         try (Connection c = DriverManager.getConnection(url, user, pass)) {
             c.setAutoCommit(true);
             int done = 0;
