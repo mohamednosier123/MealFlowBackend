@@ -317,7 +317,7 @@ class OrderingService implements OrderingApi {
                   left join company.employees e on e.id = h.by_employee_id
                  where h.tenant_id = ? and h.order_id = ?
                  order by h.at, h.status
-                """, (rs, n) -> new OrderHistoryView(rs.getObject(1, java.time.Instant.class),
+                """, (rs, n) -> new OrderHistoryView(rs.getObject(1, java.time.OffsetDateTime.class).toInstant(),
                 OrderStatus.valueOf(rs.getString(2)), rs.getString(3), rs.getString(4)), tenantId, orderId);
     }
 }
