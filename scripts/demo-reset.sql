@@ -74,12 +74,12 @@ update buffet_sessions set status = 'OPEN', starts_at = now() - interval '1 day'
        updated_at = now()
  where id = (select b.id from buffet_sessions b
               where b.tenant_id = (select e.tenant_id from company.employees e join identity.users u on u.id = e.user_id where u.email = 'admin@demo.local')
-              order by b.created_at limit 1);
+              order by b.created_at desc limit 1);
 update buffet_sessions set status = 'CLOSED'
  where status = 'OPEN'
    and id <> (select b.id from buffet_sessions b
                where b.tenant_id = (select e.tenant_id from company.employees e join identity.users u on u.id = e.user_id where u.email = 'admin@demo.local')
-               order by b.created_at limit 1);
+               order by b.created_at desc limit 1);
 update buffet_items set quantity = 40 where tenant_id = (select e.tenant_id from company.employees e join identity.users u on u.id = e.user_id where u.email = 'admin@demo.local');
 update buffet_items set quantity = 20 where tenant_id = (select e.tenant_id from company.employees e join identity.users u on u.id = e.user_id where u.email = 'admin@demo.local') and quantity = 0;
 
