@@ -17,6 +17,12 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/mealflow}
     username: ${DB_USER:mealflow}
     password: ${DB_PASSWORD:mealflow}
+    # The demo database allows a small number of connections in total. A pool that takes all of them leaves no room
+    # for anyone else (an operator, a migration, a second pod during a rollout), and the new pod then never starts.
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:5}
+      minimum-idle: 1
+      connection-timeout: 15000
   jpa:
     open-in-view: false
     hibernate:
