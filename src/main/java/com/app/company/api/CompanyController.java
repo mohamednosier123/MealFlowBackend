@@ -73,7 +73,7 @@ class CompanyController {
     }
 
     @GetMapping("/employees")
-    @PreAuthorize("hasRole('COMPANY_ADMIN')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
     List<EmployeeView> employees() {
         return company.listEmployees(TenantContext.require());
     }

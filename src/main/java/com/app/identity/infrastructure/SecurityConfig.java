@@ -41,7 +41,10 @@ class SecurityConfig {
                         .requestMatchers(org.springframework.http.HttpMethod.HEAD, "/media/**").permitAll()
                         .requestMatchers("/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password", "/actuator/health/**", "/actuator/prometheus", "/api/v1/payments/webhooks/**").permitAll()
                         .anyRequest().authenticated())
-                .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
+                .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter()))
+                        .authenticationEntryPoint((request, response, ex) -> problem(response, 401, "Authentication required")))
+                .exceptionHandling(e -> e.accessDeniedHandler((request, response, ex) ->
+                        problem(response, 403, "Your role is not allowed to do this")))
                 .addFilterAfter(new TenantContextFilter(), BearerTokenAuthenticationFilter.class);
         return http.build();
     }
@@ -70,5 +73,14 @@ class SecurityConfig {
         List<String> roles = jwt.getClaimAsStringList("roles");
         if (roles == null) return List.of();
         return roles.stream().<GrantedAuthority>map(r -> new SimpleGrantedAuthority("ROLE_" + r)).toList();
+    }
+
+    /** A refusal nobody can read is a refusal nobody can act on: the status and the reason, as JSON. */
+    private static void problem(jakarta.servlet.http.HttpServletResponse response, int status, String detail) throws java.io.IOException {
+        response.setStatus(status);
+        response.setContentType("application/problem+json");
+        response.setCharacterEncoding("UTF-8");
+        response.getWriter().write("{\"type\":\"about:blank\",\"title\":\"" + (status == 401 ? "Unauthorized" : "Forbidden")
+                + "\",\"status\":" + status + ",\"detail\":\"" + detail + "\"}");
     }
 }

@@ -78,7 +78,7 @@ class ReportingController {
         if(!v.isEmpty() && "=+-@\t\r".indexOf(v.charAt(0))>=0) v="'"+v;
         return "\""+v.replace("\"","\"\"")+"\"";
     }
-    @GetMapping(value="/orders.xlsx",produces="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    @GetMapping("/orders.xlsx")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> exportXlsx(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                       @RequestParam(required=false) java.util.UUID departmentId,@RequestParam(required=false) java.util.UUID vendorId) throws IOException {
@@ -100,7 +100,7 @@ class ReportingController {
     }
     /** One row per active employee: what the company spent on them, what they paid themselves, and when they last ate. */
     private static final String[] CONSUMPTION_HEADERS={"employee","department","orders","total","company_subsidy","employee_pays","last_order"};
-    @GetMapping(value="/consumption.xlsx",produces="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    @GetMapping("/consumption.xlsx")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> consumptionXlsx(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                            @RequestParam(required=false) java.util.UUID departmentId) throws IOException {
@@ -183,7 +183,7 @@ class ReportingController {
         return result.length()>max?result.substring(0,max):result;
     }
 
-    @GetMapping(value="/orders.csv",produces="text/csv") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
+    @GetMapping("/orders.csv") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
     ResponseEntity<byte[]> exportOrders(@RequestParam(required=false) java.time.LocalDate from,@RequestParam(required=false) java.time.LocalDate to,
                                         @RequestParam(required=false) java.util.UUID departmentId,@RequestParam(required=false) java.util.UUID vendorId){
         if(from!=null&&to!=null&&to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");

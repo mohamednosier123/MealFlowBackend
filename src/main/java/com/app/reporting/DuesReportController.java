@@ -64,7 +64,7 @@ class DuesReportController {
     }
 
     /** The same table as a spreadsheet, with the totals row finance signs. */
-    @GetMapping(value = "/dues.xlsx", produces = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    @GetMapping("/dues.xlsx")
     @PreAuthorize(ACCOUNTS)
     ResponseEntity<byte[]> duesXlsx(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to)
             throws IOException {
@@ -84,7 +84,7 @@ class DuesReportController {
                 "mealflow-dues.xlsx");
     }
 
-    @GetMapping(value = "/by-vendor.xlsx", produces = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    @GetMapping("/by-vendor.xlsx")
     @PreAuthorize(ACCOUNTS)
     ResponseEntity<byte[]> byVendorXlsx(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to)
             throws IOException {
@@ -102,7 +102,7 @@ class DuesReportController {
                 "mealflow-by-vendor.xlsx");
     }
 
-    @GetMapping(value = "/by-department.xlsx", produces = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    @GetMapping("/by-department.xlsx")
     @PreAuthorize(ACCOUNTS)
     ResponseEntity<byte[]> byDepartmentXlsx(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to)
             throws IOException {

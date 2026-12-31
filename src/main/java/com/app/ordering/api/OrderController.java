@@ -46,13 +46,15 @@ class OrderController {
             "prepare", OrderAction.PREPARE, "ready", OrderAction.MARK_READY, "deliver", OrderAction.DELIVER, "cancel", OrderAction.CANCEL);
 
     record LineRequest(@NotNull UUID itemId, @Positive int quantity, List<UUID> optionIds) {}
-    record PlaceOrderRequest(@NotNull UUID vendorId, @NotEmpty List<@Valid LineRequest> lines, String note,
+    /** The note is a note: a few words for the kitchen, not a document. */
+    record PlaceOrderRequest(@NotNull UUID vendorId, @NotEmpty List<@Valid LineRequest> lines,
+                             @jakarta.validation.constraints.Size(max = 300) String note,
                              @jakarta.validation.constraints.DecimalMin("-90.0") @jakarta.validation.constraints.DecimalMax("90.0") java.math.BigDecimal deliveryLatitude,
                              @jakarta.validation.constraints.DecimalMin("-180.0") @jakarta.validation.constraints.DecimalMax("180.0") java.math.BigDecimal deliveryLongitude,
                              @jakarta.validation.constraints.Size(max = 200) String deliveryLabel,
                              @jakarta.validation.constraints.Size(max = 300) String deliveryNote,
                              java.time.Instant scheduledFor) {}
-    record EditOrderRequest(@NotEmpty List<@Valid LineRequest> lines, String note) {}
+    record EditOrderRequest(@NotEmpty List<@Valid LineRequest> lines, @jakarta.validation.constraints.Size(max = 300) String note) {}
 
     record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options) {}
     record OrderResponse(UUID id, UUID employeeId, String employeeName, UUID vendorId, String vendorName, OrderStatus status,

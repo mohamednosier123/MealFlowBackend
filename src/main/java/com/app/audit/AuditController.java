@@ -35,7 +35,7 @@ class AuditController {
             rs.getString("resource_type"),rs.getString("resource_id"),rs.getString("details"),rs.getObject("created_at",OffsetDateTime.class)),
             TenantContext.require(),action,action,resourceType,resourceType,from,from,to,to,safe);
     }
-    @GetMapping(value="/export.csv",produces="text/csv") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @GetMapping("/export.csv") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
     ResponseEntity<byte[]> export(@RequestParam(required=false) String action,@RequestParam(required=false) String resourceType,
                                   @RequestParam(required=false) OffsetDateTime from,@RequestParam(required=false) OffsetDateTime to){
         List<AuditView> rows=list(5000,action,resourceType,from,to);

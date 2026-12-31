@@ -146,7 +146,7 @@ class PaymentController {
                 rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class)),TenantContext.require());
     }
 
-    @GetMapping(value="/payroll/export.csv",produces="text/csv")
+    @GetMapping("/payroll/export.csv")
     @PreAuthorize("hasAnyRole('FINANCE_ADMIN','COMPANY_ADMIN')")
     ResponseEntity<byte[]> payrollExport(){
         List<String[]> rows=db.query("""
