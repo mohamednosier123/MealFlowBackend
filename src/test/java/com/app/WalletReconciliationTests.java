@@ -64,11 +64,14 @@ class WalletReconciliationTests {
 
         var owed = ledger.owedByEmployee(company.id(), null, null).get(eve.id());
         assertThat(owed).as("the report reads the same account").isNotNull();
-        Money reported = owed.orders().plus(owed.buffet()).plus(owed.group()).plus(owed.other());
+        Money reported = com.app.shared.Money.of(owed.orders(), com.app.shared.Money.EGP)
+                .plus(com.app.shared.Money.of(owed.buffet(), com.app.shared.Money.EGP))
+                .plus(com.app.shared.Money.of(owed.group(), com.app.shared.Money.EGP))
+                .plus(com.app.shared.Money.of(owed.other(), com.app.shared.Money.EGP));
         assertThat(reported).as("the report's parts are the wallet's outstanding")
                 .isEqualTo(wallet.outstanding().minus(wallet.officeOwed()));
-        assertThat(owed.orders()).isEqualTo(wallet.ordersOwed());
-        assertThat(owed.buffet()).isEqualTo(wallet.buffetOwed());
+        assertThat(com.app.shared.Money.of(owed.orders(), com.app.shared.Money.EGP)).isEqualTo(wallet.ordersOwed());
+        assertThat(com.app.shared.Money.of(owed.buffet(), com.app.shared.Money.EGP)).isEqualTo(wallet.buffetOwed());
     }
 
     private static String uniq() { return UUID.randomUUID().toString().substring(0, 8); }
