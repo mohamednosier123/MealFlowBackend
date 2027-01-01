@@ -240,9 +240,13 @@ class OfficeOrderController {
         }
         if (to.equals("DELIVERED") && total.signum() > 0 && (method.equals("CASH") || method.equals("CREDIT_WEEK"))) {
             // the office boy is the payee here, so this never touches the company tab
-            UUID provider = db.query("select provider_employee_id from office.orders where tenant_id=? and id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), id).stream().findFirst().orElse(null);
+            // A cash order has no due date, and a stream of one null is not an Optional: read the row as a list, not as
+            // a stream of values, or a null due date throws instead of meaning "due today".
+            List<Object[]> owed = db.query("select provider_employee_id,due_date from office.orders where tenant_id=? and id=?",
+                    (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, java.time.LocalDate.class)}, c.tenant(), id);
+            UUID provider = owed.isEmpty() ? null : (UUID) owed.get(0)[0];
             if (provider != null) {
-                java.time.LocalDate due = db.query("select due_date from office.orders where tenant_id=? and id=?", (rs, n) -> rs.getObject(1, java.time.LocalDate.class), c.tenant(), id).stream().findFirst().orElse(null);
+                java.time.LocalDate due = owed.isEmpty() ? null : (java.time.LocalDate) owed.get(0)[1];
                 s.providerCredit(c.tenant(), owner, provider, id, total, method, due == null ? java.time.LocalDate.now() : due, c.userId());
                 s.recordPlatformFee(c.tenant(), "PROVIDER", "ORDER", id, total, s.settings(c.tenant()).platformRateProvider());
                 s.notify(c.tenant(), List.of(owner), method.equals("CASH") ? "Cash recorded for your order" : "Your order is on credit with the office boy",

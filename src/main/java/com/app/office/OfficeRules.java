@@ -28,7 +28,9 @@ final class OfficeRules {
             "ACCEPTED", Map.of("PREPARING", P, "CANCELLED", EPA),
             "PREPARING", Map.of("READY_FOR_DELIVERY", P, "CANCELLED", P),
             "READY_FOR_DELIVERY", Map.of("OUT_FOR_DELIVERY", P, "DELIVERED", EPA, "CANCELLED", P),
-            "OUT_FOR_DELIVERY", Map.of("DELIVERED", EPA));
+            // Out for delivery is not a dead end: the office boy can still cancel it (the goods came back, the person
+            // was not there), and the administrator can too. A state with no way out strands the order for good.
+            "OUT_FOR_DELIVERY", Map.of("DELIVERED", EPA, "CANCELLED", P));
 
     /**
      * On-demand request lifecycle. PRICE_PROPOSED is "awaiting the employee's approval". Only the employee moves a request to APPROVED,
