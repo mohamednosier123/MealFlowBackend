@@ -353,12 +353,18 @@ class MaintenanceController {
         return load(id);
     }
 
-    /** 5. The administrator accepts the price. */
-    @PreAuthorize(COORDINATOR_STEPS)
+    /**
+     * 5. The person who asked for the work accepts the price. The money is his, so the decision is his: an administrator
+     * and the coordinator read the queue and its paperwork, and neither approves a price the company is not paying for
+     * him. The check is who raised the request, not which role is asking.
+     */
+    @PreAuthorize("!hasRole('DRIVER')")
     @PostMapping("/requests/{id}/approve-price")
     @Transactional
     MaintenanceRequestView approvePrice(@PathVariable UUID id) {
-        MaintenanceRequestView v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "ADMIN");
+        MaintenanceRequestView v = load(id);
+        if (!v.mine()) throw new ConflictException("NOT_ALLOWED: only the person who asked for this work approves its price");
+        v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "REQUESTER");
         db.update("update maintenance.requests set price_approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
         notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
                 "The price was approved, the work can start", "السعر اتعمد، ابدأ الشغل",
