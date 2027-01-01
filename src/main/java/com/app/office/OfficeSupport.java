@@ -74,9 +74,19 @@ class OfficeSupport {
      * without gaining any of the buttons that move an order.
      */
     Caller staffRead(Jwt jwt, Authentication auth) {
-        Caller c = caller(jwt, auth);
-        if (!c.admin() && !c.provider() && !c.coordinator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
-        return c;
+        UUID tenant = TenantContext.require(), user = UUID.fromString(jwt.getSubject());
+        Set<String> roles = auth.getAuthorities().stream().map(a -> a.getAuthority().replaceFirst("^ROLE_", "")).collect(Collectors.toSet());
+        boolean readsTheQueue = roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN")
+                || roles.contains("OFFICE_PROVIDER") || roles.contains("SERVICE_COORDINATOR");
+        // Nobody else reads it: a kitchen and an ordinary employee stay refused, as they were.
+        if (!readsTheQueue) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        UUID employee = company.findEmployeeByUser(tenant, user).map(e -> e.id()).orElse(null);
+        // A coordinator or an administrator reads the company's queue and needs no pantry profile of his own to do it. An
+        // office boy does: the queue is scoped to him and to the locations he serves, so without him there is nothing to
+        // scope to.
+        boolean readsWithoutProfile = roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN") || roles.contains("SERVICE_COORDINATOR");
+        if (employee == null && !readsWithoutProfile) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No employee profile for this account");
+        return new Caller(tenant, user, employee, roles);
     }
 
     Caller admin(Jwt jwt, Authentication auth) {
