@@ -21,5 +21,7 @@ public record WalletView(
         Money ordersOwed,
         Money buffetOwed,
         Money groupOwed,
+        /** What was paid and refunded outside any one order: it reduces the total and belongs to no bucket. */
+        Money settled,
         Money ordersLedgerTotal,
         Money ordersPaidCash) {}

@@ -140,11 +140,12 @@ class LedgerService implements LedgerApi {
         AllowancePolicy policy = policyFor(tenantId, employeeId);
         RemainingAllowance remaining = AllowanceCalculator.remaining(policy, entries, at);
         // What the one number is made of: food orders, buffet reservations, and the members' shares of group orders.
-        record Split(Money orders, Money buffet, Money group, Money ordersTotal, Money ordersPaidCash) {}
-        // Every receivable entry lands in exactly one bucket: a charge by the thing it was for, and a reversal by the
-        // bucket of the entry it reverses. Classifying each one separately let some entries fall between the buckets
-        // (a cash collection on an order, a reversal whose original was itself an adjustment), so the three numbers did
-        // not add up to what the person owes. They do now, by construction.
+        // Every receivable entry lands in exactly one bucket, and the four buckets are the whole account: charges by the
+        // thing they were for, and payments or reversals by the bucket of what they settle. Summing only the charges left
+        // the payments out of every number on the screen, so the buckets did not add up to what the person owed.
+        record Split(Money charged, Money settled, Money orders, Money buffet, Money group, Money other, Money ordersTotal, Money ordersPaidCash) {
+            Money outstanding() { return orders.add(buffet).add(group).add(other); }
+        }
         Split split = db.query("""
                 with classified as (
                     select en.amount,
@@ -157,7 +158,7 @@ class LedgerService implements LedgerApi {
                                            else 'OTHER' end
                                     from ledger.ledger_transactions t
                                     join ledger.ledger_entries orig on orig.transaction_id=t.reverses_transaction_id
-                                   where t.id=en.transaction_id
+                                   where t.id=en.transaction_id and orig.order_id = en.order_id
                                    limit 1), 'OTHER')
                              when en.transaction_type='BUFFET_CHARGE' then 'BUFFET'
                              when exists (select 1 from buffet_reservations r where r.id=en.order_id and r.tenant_id=en.tenant_id) then 'BUFFET'
@@ -169,21 +170,28 @@ class LedgerService implements LedgerApi {
                      where en.tenant_id=? and en.employee_id=? and en.account='EMPLOYEE_RECEIVABLE'
                 )
                 select
+                  coalesce(sum(amount) filter (where amount > 0),0),
+                  coalesce(-sum(amount) filter (where amount < 0),0),
                   coalesce(sum(amount) filter (where bucket='ORDERS'),0),
                   coalesce(sum(amount) filter (where bucket='BUFFET'),0),
                   coalesce(sum(amount) filter (where bucket='GROUP'),0),
+                  coalesce(sum(amount) filter (where bucket='OTHER'),0),
                   coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
                               and o.status not in ('CANCELLED','REJECTED','SHARED')),0),
                   coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
                               and o.status not in ('CANCELLED','REJECTED','SHARED') and o.payment_mode='CASH'),0)
                 from classified
                 """,(rs,n)->new Split(Money.of(rs.getBigDecimal(1),Money.EGP),Money.of(rs.getBigDecimal(2),Money.EGP),
-                    Money.of(rs.getBigDecimal(3),Money.EGP),Money.of(rs.getBigDecimal(4),Money.EGP),Money.of(rs.getBigDecimal(5),Money.EGP)),
+                    Money.of(rs.getBigDecimal(3),Money.EGP),Money.of(rs.getBigDecimal(4),Money.EGP),Money.of(rs.getBigDecimal(5),Money.EGP),
+                    Money.of(rs.getBigDecimal(6),Money.EGP),Money.of(rs.getBigDecimal(7),Money.EGP),Money.of(rs.getBigDecimal(8),Money.EGP)),
                 tenantId, employeeId, tenantId, employeeId, tenantId, employeeId).stream().findFirst()
-                .orElse(new Split(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
-        return new WalletView(w.spending(), w.paid(), w.outstanding(), w.company(),
+                .orElse(new Split(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP),
+                        Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
+        // The one number and its parts come from the same pass, so the wallet can never show a total its own breakdown
+        // does not add up to.
+        return new WalletView(split.charged(), split.settled(), split.outstanding(), w.company(),
                 policy == null ? null : policy.monthlyAmount(), remaining.monthly(), remaining.daily(),
-                split.orders(), split.buffet(), split.group(), split.ordersTotal(), split.ordersPaidCash());
+                split.orders(), split.buffet(), split.group(), split.settled(), split.ordersTotal(), split.ordersPaidCash());
     }
 
     @Override

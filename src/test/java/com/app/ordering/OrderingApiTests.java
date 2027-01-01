@@ -77,6 +77,10 @@ class OrderingApiTests {
         var wallet = ledger.wallet(f.company().id(), f.eve().id(), ZonedDateTime.now());
         assertThat(wallet.outstanding()).isEqualTo(Money.egp("92.00"));
         assertThat(wallet.companyContributions()).isEqualTo(Money.egp("18.00"));
+        // The parts of the wallet are the wallet: a screen that prints them next to the total must add up.
+        assertThat(wallet.ordersOwed().add(wallet.buffetOwed()).add(wallet.groupOwed()).add(wallet.settled()))
+                .as("the buckets sum to the outstanding amount")
+                .isEqualTo(wallet.outstanding());
     }
 
     @Test
@@ -93,7 +97,11 @@ class OrderingApiTests {
         Fixture f = fixture();
         OrderView cancelled = ordering.cancelOwn(f.company().id(), f.eve().id(), place(f, null).id());
         assertThat(cancelled.status()).isEqualTo(OrderStatus.CANCELLED);
-        assertThat(ledger.wallet(f.company().id(), f.eve().id(), ZonedDateTime.now()).outstanding()).isEqualTo(Money.egp("0.00"));
+        var afterCancel = ledger.wallet(f.company().id(), f.eve().id(), ZonedDateTime.now());
+        assertThat(afterCancel.outstanding()).isEqualTo(Money.egp("0.00"));
+        assertThat(afterCancel.ordersOwed().add(afterCancel.buffetOwed()).add(afterCancel.groupOwed()).add(afterCancel.settled()))
+                .as("a cancellation moves the buckets with the total")
+                .isEqualTo(afterCancel.outstanding());
 
         // accepted but not started: still his to call off
         OrderView accepted = ordering.transition(f.company().id(), place(f, null).id(), OrderAction.ACCEPT, f.manager().id());

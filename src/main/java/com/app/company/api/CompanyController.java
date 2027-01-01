@@ -68,7 +68,7 @@ class CompanyController {
 
     /** The company's drivers, with their names and work emails: whoever hands work out, not whoever orders food. */
     @GetMapping("/employees/drivers")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','OFFICE_PROVIDER')")
     List<EmployeeView> drivers() {
         return company.employeesWithRole(TenantContext.require(), com.app.identity.Role.DRIVER);
     }

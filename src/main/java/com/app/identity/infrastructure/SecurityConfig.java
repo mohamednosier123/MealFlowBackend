@@ -45,7 +45,9 @@ class SecurityConfig {
                         .authenticationEntryPoint((request, response, ex) -> problem(response, 401, "Authentication required")))
                 .exceptionHandling(e -> e.accessDeniedHandler((request, response, ex) ->
                         problem(response, 403, "Your role is not allowed to do this")))
-                .addFilterAfter(new TenantContextFilter(), BearerTokenAuthenticationFilter.class);
+                .addFilterAfter(new TenantContextFilter(), BearerTokenAuthenticationFilter.class)
+                // The role is settled before the body is parsed, so a wrong role gets 403 and not "the data is wrong".
+                .addFilterAfter(new EarlyRoleGuard(), TenantContextFilter.class);
         return http.build();
     }
 
