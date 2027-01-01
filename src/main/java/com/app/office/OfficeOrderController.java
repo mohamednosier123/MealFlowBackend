@@ -226,10 +226,12 @@ class OfficeOrderController {
         // conflict that names what already happened. But the other party confirming the same handover - the office boy
         // marks it delivered and the employee says he has it - is the same fact, not a double tap, so it is not an error.
         if (from.equals(to)) {
+            // A hand-over that already happened is answered with what happened, whoever presses: a silent 200 left the
+            // second press looking as if it had recorded something new.
             List<UUID> by = db.query("select by_user from office.order_events where order_id=? and to_status=? order by at desc limit 1",
                     (rs, n) -> rs.getObject(1, UUID.class), id, to);
             if (!by.isEmpty() && c.userId().equals(by.get(0))) throw new ConflictException("ALREADY_" + to + ": you already moved this order to " + to);
-            return load(c.tenant(), id);
+            throw new ConflictException("ALREADY_" + to + ": this order is already " + to);
         }
         if (!OfficeRules.orderMove(from, to, actor)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
 

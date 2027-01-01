@@ -139,6 +139,10 @@ class CateringController {
         if (!event.status().equals("APPROVED"))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_NOT_APPROVED: the event is " + event.status());
         if (event.receivedAt() != null) return event;   // already received: pressing again changes nothing
+        // Food cannot arrive before the day it is cooked for. Receiving early booked the invoice and closed the event
+        // while the kitchen had not started, and nothing could put it back.
+        if (event.date() != null && event.date().isAfter(LocalDate.now(java.time.ZoneId.of("Africa/Cairo"))))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_TOO_EARLY: the event is on " + event.date());
         String invoice = "CAT-" + LocalDate.now().getYear() + "-" + id.toString().substring(0, 6).toUpperCase();
         db.update("update catering.events set status='RECEIVED', received_at=now(), invoice_number=?, updated_at=now() where tenant_id=? and id=?",
                 invoice, tenant, id);

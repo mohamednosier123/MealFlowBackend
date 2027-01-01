@@ -63,6 +63,17 @@ class VendorController {
      * A manager sees only the vendors they run. A restaurant manager seeing another restaurant's menu and prices is not
      * a view we offer; the company admin sees the whole company.
      */
+    /**
+     * A vendor manager works his own suppliers and nobody else's. Every write below goes through here: the role alone
+     * was enough before, so one restaurant could open and close another one's switch.
+     */
+    private void requireMine(UUID id) {
+        java.util.Set<UUID> mine = myVendorsOrNull(TenantContext.require());
+        if (mine != null && !mine.contains(id))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,
+                    "NOT_ALLOWED: this supplier is not yours");
+    }
+
     private java.util.Set<UUID> myVendorsOrNull(UUID tenant) {
         var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || auth.getAuthorities().stream().noneMatch(a -> "ROLE_VENDOR_MANAGER".equals(a.getAuthority()))) return null;
@@ -128,6 +139,7 @@ class VendorController {
     @PatchMapping("/vendors/{id}/phone")
     @PreAuthorize(MANAGERS)
     void setPhone(@PathVariable UUID id, @RequestBody PhoneRequest r) {
+        requireMine(id);
         UUID tenant = TenantContext.require();
         requireFreePhone(tenant, r.phone(), id);
         vendors.setPhone(tenant, id, r.phone());
@@ -150,6 +162,7 @@ class VendorController {
     @PreAuthorize(MANAGERS)
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void prepMinutes(@PathVariable UUID id, @RequestBody PrepMinutesRequest r) {
+        requireMine(id);
         vendors.setPrepMinutes(TenantContext.require(), id, r.minutes());
     }
 
@@ -169,6 +182,7 @@ class VendorController {
     @PatchMapping("/vendors/{id}/delivers")
     @PreAuthorize(MANAGERS)
     DeliversView setDelivers(@PathVariable UUID id, @RequestBody DeliversRequest r) {
+        requireMine(id);
         int changed = db.update("update vendor.vendors set delivers=? where tenant_id=? and id=?",
                 r.delivers(), TenantContext.require(), id);
         if (changed == 0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"Vendor not found");
@@ -178,6 +192,7 @@ class VendorController {
     @PatchMapping("/vendors/{id}/active")
     @PreAuthorize(MANAGERS)
     void setActive(@PathVariable UUID id, @RequestBody ActiveRequest r) {
+        requireMine(id);
         vendors.setVendorActive(TenantContext.require(), id, r.active());
     }
 
@@ -186,6 +201,7 @@ class VendorController {
     @PreAuthorize(MANAGERS)
     @ResponseStatus(HttpStatus.CREATED)
     void addManager(@PathVariable UUID id, @RequestBody ManagerRequest r) {
+        requireMine(id);
         // Only someone who actually holds the restaurant manager role can be put in charge of a restaurant.
         Integer has = db.queryForObject(
                 "select count(*) from identity.user_roles ur join company.employees e on e.user_id = ur.user_id and e.tenant_id = ? where e.id = ? and ur.role = 'VENDOR_MANAGER'",
@@ -208,6 +224,7 @@ class VendorController {
     @PreAuthorize(MANAGERS)
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void removeManager(@PathVariable UUID id, @PathVariable UUID employeeId) {
+        requireMine(id);
         db.update("delete from vendor.vendor_managers where tenant_id=? and vendor_id=? and employee_id=?",
                 TenantContext.require(), id, employeeId);
     }

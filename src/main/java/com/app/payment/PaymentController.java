@@ -80,12 +80,25 @@ class PaymentController {
     @GetMapping("/orders/{orderId}/balance")
     PaymentBalance balance(@PathVariable UUID orderId){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
-        BigDecimal due=db.query("select employee_pays from ordering.orders where tenant_id=? and employee_id=? and id=?",
-            (rs,n)->rs.getBigDecimal(1),tenant,employee,orderId).stream().findFirst()
-            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found"));
-        BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PAID')",
+        // An order the person does not own is not "not found": finance and an administrator may read it, and anybody
+        // else is told they may not - a 404 told finance the order did not exist while the employee was looking at it.
+        var row=db.query("select employee_id,employee_pays from ordering.orders where tenant_id=? and id=?",
+            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getBigDecimal(2)},tenant,orderId).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"ORDER_NOT_FOUND"));
+        if(!row[0].equals(employee) && !isFinance()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"FORBIDDEN");
+        BigDecimal due=(BigDecimal)row[1];
+        // The same reservations the payment itself counts, provider pending included: a balance that ignored the payment
+        // in flight promised an amount the next press refused.
+        BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PENDING_PROVIDER','PAID')",
             BigDecimal.class,tenant,orderId);
         return new PaymentBalance(orderId,due,reserved,due.subtract(reserved).max(BigDecimal.ZERO));
+    }
+
+    /** The desks that settle money for somebody else: they read another person's order on purpose. */
+    private static boolean isFinance(){
+        var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth!=null && auth.getAuthorities().stream().anyMatch(a ->
+                java.util.Set.of("ROLE_FINANCE_ADMIN","ROLE_COMPANY_ADMIN","ROLE_SUPER_ADMIN").contains(a.getAuthority()));
     }
 
     @PostMapping("/orders/{orderId}/cancel-pending")

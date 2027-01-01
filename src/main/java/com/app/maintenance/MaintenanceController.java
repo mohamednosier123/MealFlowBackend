@@ -47,6 +47,14 @@ class MaintenanceController {
                     + "hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER','VENDOR_MANAGER')";
 
     /**
+     * The steps that are the coordinator's own: he invites the workshop, compares the offers and approves the price he
+     * chose. Reading the queue was never the whole of his job, and the screen already told him to pick an offer while the
+     * server answered 403.
+     */
+    private static final String COORDINATOR_STEPS =
+            "!hasRole('DRIVER') and hasAnyRole('SERVICE_COORDINATOR','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')";
+
+    /**
      * A fault, with the workshop it goes to when the person raising it already knows. {@code vendorId} and
      * {@code visitAt} are optional; without them the request waits in REQUESTED for an administrator to send it on.
      */
@@ -181,7 +189,7 @@ class MaintenanceController {
     }
 
     /** 1. The administrator accepts the request. */
-    @PreAuthorize(WRITERS)
+    @PreAuthorize(COORDINATOR_STEPS)
     @PostMapping("/requests/{id}/approve")
     @Transactional
     MaintenanceRequestView approve(@PathVariable UUID id) {
@@ -194,7 +202,7 @@ class MaintenanceController {
      * 2. The coordinator invites a registered vendor and sets the visit date. He may invite several: each of them sends
      * his own price and the coordinator then picks one. Allowed again after a vendor declined.
      */
-    @PreAuthorize(WRITERS)
+    @PreAuthorize(COORDINATOR_STEPS)
     @PostMapping("/requests/{id}/assign")
     @Transactional
     MaintenanceRequestView assign(@PathVariable UUID id, @Valid @RequestBody MaintenanceAssignRequest r) {
@@ -257,7 +265,7 @@ class MaintenanceController {
     }
 
     /** 4b. The coordinator compares the offers and picks one. The price is the vendor's, not his. */
-    @PreAuthorize(WRITERS)
+    @PreAuthorize(COORDINATOR_STEPS)
     @PostMapping("/requests/{id}/offers/{offerId}/select")
     @Transactional
     MaintenanceRequestView selectOffer(@PathVariable UUID id, @PathVariable UUID offerId) {
@@ -280,7 +288,7 @@ class MaintenanceController {
     }
 
     /** 5. The administrator accepts the price. */
-    @PreAuthorize(WRITERS)
+    @PreAuthorize(COORDINATOR_STEPS)
     @PostMapping("/requests/{id}/approve-price")
     @Transactional
     MaintenanceRequestView approvePrice(@PathVariable UUID id) {

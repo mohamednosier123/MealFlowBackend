@@ -203,6 +203,13 @@ class DeliveryController {
         // The delivery is the last leg of the money: who moved it, from what, to what, and when.
         audit.record(driver,"DELIVERY_"+status,"DELIVERY",deliveryId.toString(),"{\"from\":\""+current+"\"}");
         UUID orderId=db.queryForObject("select order_id from delivery_assignments where tenant_id=? and id=?",UUID.class,tenant,deliveryId);
+        if(status.equals("FAILED")){
+            // A failed hand-over is not the end of the order: it goes back to the pool so another driver can take it, and
+            // the failure stays in the delivery's own history. Before this the order stayed with the failed driver for
+            // ever and nobody could hand it to anyone else.
+            db.update("update delivery_assignments set status='AVAILABLE',driver_user_id=null,offered_until=null,updated_at=now() where tenant_id=? and id=?",
+                    tenant,deliveryId);
+        }
         if(status.equals("DELIVERED")){
             UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
                 (rs,n)->rs.getObject(1,UUID.class),tenant,driver).stream().findFirst()

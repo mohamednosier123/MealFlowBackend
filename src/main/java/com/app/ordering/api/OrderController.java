@@ -54,7 +54,10 @@ class OrderController {
                              @jakarta.validation.constraints.Size(max = 200) String deliveryLabel,
                              @jakarta.validation.constraints.Size(max = 300) String deliveryNote,
                              java.time.Instant scheduledFor,
-                             @jakarta.validation.constraints.Pattern(regexp = "CASH|DEFERRED") String paymentMode) {}
+                             @jakarta.validation.constraints.Pattern(regexp = "CASH|DEFERRED") String paymentMode,
+                             // The buffet and the office take the key in the body; an order took it only in a header, so a
+                             // client that did not send the header made two orders out of a double tap.
+                             @jakarta.validation.constraints.Size(max = 100) String idempotencyKey) {}
     record EditOrderRequest(@NotEmpty List<@Valid LineRequest> lines, @jakarta.validation.constraints.Size(max = 300) String note) {}
 
     record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options) {}
@@ -88,7 +91,9 @@ class OrderController {
                         @AuthenticationPrincipal Jwt jwt) {
         PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note(),
                 r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor(), r.paymentMode());
-        return response(ordering.placeOrder(TenantContext.require(), employee(jwt).id(), cmd, key));
+        // The header wins when both are sent; the body is what a client that cannot set a header uses.
+        String idempotency = key != null && !key.isBlank() ? key : r.idempotencyKey();
+        return response(ordering.placeOrder(TenantContext.require(), employee(jwt).id(), cmd, idempotency));
     }
 
     /** Exact price and subsidy for the same request, computed by the same code that places the order. Nothing is saved. */

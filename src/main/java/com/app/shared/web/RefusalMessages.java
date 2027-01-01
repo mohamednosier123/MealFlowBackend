@@ -87,6 +87,20 @@ public final class RefusalMessages {
         put("RESERVATION_NOT_DELIVERABLE", "This booking is not in a state that can be handed over.",
                 "الحجز ده مش في حالة تسمح بتسليمه.");
         put("NOT_DELIVERED", "The meal has not been handed over yet.", "الأكل ما اتسلّمش لسه.");
+        put("DELIVERY_NOT_AVAILABLE", "There is no driver free for this order right now.",
+                "مفيش مندوب متاح للطلب ده دلوقتي.");
+        put("DELIVERY_NOT_FOUND", "This delivery is not there.", "التوصيلة دي مش موجودة.");
+        put("CATERING_NO_SELECTED_OFFER", "Choose an offer before approving the event.",
+                "اختار عرض قبل ما تعتمد المناسبة.");
+        put("CATERING_NOT_APPROVED", "The event is not approved yet.", "المناسبة لسه ما اتعتمدتش.");
+        put("CATERING_ALREADY_RECEIVED", "The event was already received.", "المناسبة اتستلمت خلاص.");
+        put("NO_CANCEL_REQUEST", "There is no cancellation request on this order.",
+                "مفيش طلب إلغاء على الطلب ده.");
+        put("ALREADY_PAID", "This was already paid.", "ده اتدفع خلاص.");
+        put("NOTHING_TO_REFUND", "Nothing was charged on this, so there is nothing to refund.",
+                "مفيش خصم على ده، فمفيش حاجة تترد.");
+        put("PAYMENT_INVALID", "That payment is not valid for this order.", "الدفعة دي مش صحيحة للطلب ده.");
+        put("ALREADY_DELIVERED", "This was already delivered.", "ده اتسلّم خلاص.");
         put("SERVER_ERROR", "The server is not answering. Try again in a minute.",
                 "السيرفر مش بيرد دلوقتي. جرّب تاني بعد شوية.");
     }
