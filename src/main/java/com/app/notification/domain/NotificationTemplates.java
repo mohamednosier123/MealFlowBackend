@@ -37,7 +37,10 @@ public final class NotificationTemplates {
             case OFFICE_LOCATION_MISSING -> ar ? new String[] {"موقع المكتب مش متحدد", "تتبع المندوب مش هيشتغل غير لما تحدد موقع المكتب من الإعدادات"}
                     : new String[] {"Office location is not set", "Driver tracking stays empty until you set the office location in settings"};
         };
-        if (type == NotificationType.OFFICE_UPDATE || type == NotificationType.MAINTENANCE_UPDATE)
+        // These three carry their own two-language text in the params, so the title and the body are read from there:
+        // without DELIVERY_ASSIGNED in this line the driver got a row with an empty title and an empty body.
+        if (type == NotificationType.OFFICE_UPDATE || type == NotificationType.MAINTENANCE_UPDATE
+                || type == NotificationType.DELIVERY_ASSIGNED)
             return new Rendered(params.getOrDefault(ar ? "t_ar" : "t_en", ""), params.getOrDefault(ar ? "b_ar" : "b_en", ""));
         String body = text[1];
         if (type == NotificationType.CALL_OUTCOME) body = outcomeText(params.getOrDefault("outcome", ""), params.getOrDefault("eta", ""), ar);
