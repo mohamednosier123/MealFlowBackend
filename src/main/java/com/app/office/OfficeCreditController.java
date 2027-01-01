@@ -31,7 +31,14 @@ class OfficeCreditController {
     record CreditView(UUID id, UUID employeeId, String employeeName, UUID providerEmployeeId, String providerName, UUID orderId, UUID requestId,
                       String source, String title, BigDecimal amount, LocalDate dueDate, String status, OffsetDateTime paidAt, boolean overdue) {}
 
-    record MyCredit(BigDecimal outstanding, LocalDate nextDueDate, List<CreditView> rows) {}
+    /**
+     * What the person owes, said as the two different things it is. The office boy handed over his own money and is owed
+     * it back in cash or at the end of the week; the company's account carries what was bought on the account and is
+     * taken from the salary. One number called "outstanding" hid both, so a person could read 0.00 while the office
+     * account still showed a balance. [outstanding] stays as their sum, for the screens that already read it.
+     */
+    record MyCredit(BigDecimal owedToOfficeBoy, BigDecimal owedOnCompanyAccount, BigDecimal outstanding,
+                    LocalDate nextDueDate, List<CreditView> rows) {}
 
     private final OfficeSupport s;
     private final JdbcTemplate db;
@@ -76,9 +83,13 @@ class OfficeCreditController {
     MyCredit mine(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.caller(jwt, auth);
         List<CreditView> rows = db.query(SELECT + "where c.tenant_id=? and c.employee_id=? order by c.status,c.due_date desc", this::row, c.tenant(), c.employeeId());
-        BigDecimal outstanding = rows.stream().filter(r -> r.status().equals("DUE")).map(CreditView::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal toOfficeBoy = rows.stream().filter(r -> r.status().equals("DUE")).map(CreditView::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        // The company's side is the ledger balance of the office account: what is charged and not paid yet. Never negative
+        // here - a credit balance is the person's, and it is not a debt to be summed with the other one.
+        BigDecimal onCompanyAccount = s.balance(c.tenant(), c.employeeId()).max(BigDecimal.ZERO);
         LocalDate next = rows.stream().filter(r -> r.status().equals("DUE")).map(CreditView::dueDate).min(LocalDate::compareTo).orElse(null);
-        return new MyCredit(OfficeSupport.money(outstanding), next, rows);
+        return new MyCredit(OfficeSupport.money(toOfficeBoy), OfficeSupport.money(onCompanyAccount),
+                OfficeSupport.money(toOfficeBoy.add(onCompanyAccount)), next, rows);
     }
 
     /** The office boy's side: who owes him, and who is late. An administrator sees every office boy. */
