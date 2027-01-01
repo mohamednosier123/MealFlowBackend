@@ -70,7 +70,10 @@ class BuffetController {
     record PriceView(BigDecimal itemsTotal,BigDecimal companySubsidy,BigDecimal employeePays) {}
     record Picked(UUID id,String name,BigDecimal price,int quantity,int available) {}
 
-    @GetMapping List<SessionView> list() {
+    /**
+     * The sessions, for everyone who books or runs one. A driver has no business here: he carries a meal, not a seat.
+     */
+    @GetMapping @PreAuthorize("!hasRole('DRIVER')") List<SessionView> list() {
         UUID tenant = TenantContext.require();
         UUID mine = isOperator() ? myBuffetVendor(tenant) : null;
         if (isOperator() && mine == null) return List.of();
