@@ -441,16 +441,22 @@ class BuffetController {
     @Transactional
     void cancelReservation(@PathVariable UUID sessionId,@PathVariable UUID reservationId){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
-        var rows=db.query("""
-            select r.inventory_reservation_id,r.status,s.ends_at,r.charge_transaction_id,r.cash_transaction_id from buffet_reservations r
-            join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
-            where r.tenant_id=? and r.session_id=? and r.id=? and r.employee_id=? for update of r
-            """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,OffsetDateTime.class),rs.getObject(4,UUID.class),rs.getObject(5,UUID.class)},tenant,sessionId,reservationId,employee);
+        // The cashier pressed collect on the wrong person, or the food went back: an administrator can undo a
+        // reservation that was already handed over, and the money goes back with it. An employee only touches his own.
+        boolean undo = canUndoDelivered();
+        var rows=undo
+            ? db.query("""
+                select r.inventory_reservation_id,r.status,s.ends_at,r.charge_transaction_id,r.cash_transaction_id from buffet_reservations r
+                join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
+                where r.tenant_id=? and r.session_id=? and r.id=? for update of r
+                """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,OffsetDateTime.class),rs.getObject(4,UUID.class),rs.getObject(5,UUID.class)},tenant,sessionId,reservationId)
+            : db.query("""
+                select r.inventory_reservation_id,r.status,s.ends_at,r.charge_transaction_id,r.cash_transaction_id from buffet_reservations r
+                join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
+                where r.tenant_id=? and r.session_id=? and r.id=? and r.employee_id=? for update of r
+                """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,OffsetDateTime.class),rs.getObject(4,UUID.class),rs.getObject(5,UUID.class)},tenant,sessionId,reservationId,employee);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
-        // The cashier pressed collect on the wrong person, or the food went back: an administrator can undo a
-        // reservation that was already handed over, and the money goes back with it. An employee cannot.
-        boolean undo = canUndoDelivered();
         if(!"CONFIRMED".equals(row[1]) && !(undo && "DELIVERED".equals(row[1])))
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Reservation is not cancellable");
         if(!undo && !((OffsetDateTime)row[2]).isAfter(OffsetDateTime.now())) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet has already ended");
