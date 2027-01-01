@@ -39,11 +39,18 @@ class BuffetCashReminderScheduler {
             java.time.OffsetDateTime when = (java.time.OffsetDateTime) row[4];
             String session = (String) row[5];
             String title = "كاش البوفيه مستحق " + when.toLocalDate();
-            String body = "عليك " + amount.toPlainString() + " جنيه لبوفيه " + session + "، الاستحقاق " + when.toLocalDate() + ".";
-            notify(tenant, employee, title, body, reservation);
-            for (UUID office : officeStaff(tenant)) {
-                notify(tenant, office, title, "على الموظف " + amount.toPlainString() + " جنيه لبوفيه " + session
-                        + "، والاستحقاق " + when.toLocalDate() + ".", reservation);
+            // Notifications and employees are tenant-guarded by the database itself, and this job runs outside a request,
+            // so each person's reminder is written inside that person's tenant.
+            com.app.shared.TenantContext.set(tenant);
+            try {
+                notify(tenant, employee, title, "عليك " + amount.toPlainString() + " جنيه لبوفيه " + session
+                        + "، الاستحقاق " + when.toLocalDate() + ".", reservation);
+                for (UUID office : officeStaff(tenant)) {
+                    notify(tenant, office, title, "على الموظف " + amount.toPlainString() + " جنيه لبوفيه " + session
+                            + "، والاستحقاق " + when.toLocalDate() + ".", reservation);
+                }
+            } finally {
+                com.app.shared.TenantContext.clear();
             }
         }
     }
