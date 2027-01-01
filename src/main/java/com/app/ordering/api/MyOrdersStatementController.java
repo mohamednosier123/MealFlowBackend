@@ -69,7 +69,7 @@ class MyOrdersStatementController {
                        -- what is still owed on this order is the ledger's own balance, so a cash order that was paid
                        -- at the counter reads paid and one carried on the account reads unpaid, both without a guess
                        case
-                         when o.status in ('CANCELLED','REJECTED') then o.payment_status
+                         when o.status in ('CANCELLED','REJECTED') then 'NONE'
                          when coalesce(o.employee_pays, 0) <= 0 then 'PAID'
                          else case
                            when coalesce((select sum(e.amount) from ledger.ledger_entries e

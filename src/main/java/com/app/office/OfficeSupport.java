@@ -58,14 +58,14 @@ class OfficeSupport {
     Caller caller(Jwt jwt, Authentication auth) {
         UUID tenant = TenantContext.require(), user = UUID.fromString(jwt.getSubject());
         UUID employee = company.findEmployeeByUser(tenant, user).map(e -> e.id())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "No employee profile for this account"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "NO_EMPLOYEE_PROFILE"));
         Set<String> roles = auth.getAuthorities().stream().map(a -> a.getAuthority().replaceFirst("^ROLE_", "")).collect(Collectors.toSet());
         return new Caller(tenant, user, employee, roles);
     }
 
     Caller staff(Jwt jwt, Authentication auth) {
         Caller c = caller(jwt, auth);
-        if (!c.admin() && !c.provider()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        if (!c.admin() && !c.provider()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "OFFICE_STAFF_ONLY");
         return c;
     }
 
@@ -79,13 +79,13 @@ class OfficeSupport {
         boolean readsTheQueue = roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN")
                 || roles.contains("OFFICE_PROVIDER") || roles.contains("SERVICE_COORDINATOR");
         // Nobody else reads it: a kitchen and an ordinary employee stay refused, as they were.
-        if (!readsTheQueue) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        if (!readsTheQueue) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "OFFICE_STAFF_ONLY");
         UUID employee = company.findEmployeeByUser(tenant, user).map(e -> e.id()).orElse(null);
         // A coordinator or an administrator reads the company's queue and needs no pantry profile of his own to do it. An
         // office boy does: the queue is scoped to him and to the locations he serves, so without him there is nothing to
         // scope to.
         boolean readsWithoutProfile = roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN") || roles.contains("SERVICE_COORDINATOR");
-        if (employee == null && !readsWithoutProfile) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No employee profile for this account");
+        if (employee == null && !readsWithoutProfile) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "NO_EMPLOYEE_PROFILE");
         return new Caller(tenant, user, employee, roles);
     }
 

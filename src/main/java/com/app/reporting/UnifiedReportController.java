@@ -36,7 +36,16 @@ class UnifiedReportController {
                        BigDecimal buffetSpent, BigDecimal buffetOwed,
                        BigDecimal officeSpent, BigDecimal officeOwed,
                        BigDecimal groupOwed, BigDecimal otherOwed,
-                       BigDecimal allowanceUsed, BigDecimal totalSpent, BigDecimal totalOwed) {}
+                       BigDecimal allowanceUsed, BigDecimal totalSpent, BigDecimal totalOwed) {
+        /** Every figure on this row is money, and money is written with two decimals or not at all. */
+        EmployeeRow {
+            restaurantsSpent = two(restaurantsSpent); restaurantsOwed = two(restaurantsOwed);
+            buffetSpent = two(buffetSpent); buffetOwed = two(buffetOwed);
+            officeSpent = two(officeSpent); officeOwed = two(officeOwed);
+            groupOwed = two(groupOwed); otherOwed = two(otherOwed);
+            allowanceUsed = two(allowanceUsed); totalSpent = two(totalSpent); totalOwed = two(totalOwed);
+        }
+    }
 
     /**
      * What the owner is looking at. consumption is what was eaten and used, gross - the company's share included - so
@@ -44,7 +53,18 @@ class UnifiedReportController {
      * money the wallet calls outstanding, so the two can be read side by side.
      */
     record Totals(BigDecimal consumption, BigDecimal allowances, BigDecimal restaurantsSpent, BigDecimal buffetSpent,
-                  BigDecimal officeSpent, BigDecimal cateringSpent, BigDecimal cateringOwed, BigDecimal owedByEmployees) {}
+                  BigDecimal officeSpent, BigDecimal cateringSpent, BigDecimal cateringOwed, BigDecimal owedByEmployees) {
+        Totals {
+            consumption = two(consumption); allowances = two(allowances); restaurantsSpent = two(restaurantsSpent);
+            buffetSpent = two(buffetSpent); officeSpent = two(officeSpent); cateringSpent = two(cateringSpent);
+            cateringOwed = two(cateringOwed); owedByEmployees = two(owedByEmployees);
+        }
+    }
+
+    /** Money as every screen and every export prints it: two decimals, half up. */
+    static BigDecimal two(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO.setScale(2) : value.setScale(2, java.math.RoundingMode.HALF_UP);
+    }
 
     record UnifiedReport(LocalDate from, LocalDate to, Totals totals, List<EmployeeRow> rows) {}
 
@@ -100,27 +120,15 @@ class UnifiedReportController {
                     row.buffet(rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6));
                 }, tenant, start, end);
 
+        // One source for the office column: the ledger. A shop order and a request the office boy bought both post a
+        // charge there, so reading the two tables beside it counted the same purchase twice - the account said 40 and
+        // the report said 180 for a person who spent 180, of which 140 was on the office boy's own money.
         db.query("""
-                select o.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''), coalesce(sum(o.total),0)
-                  from office.orders o
-                  left join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
+                select l.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''), coalesce(sum(l.amount),0)
+                  from office.ledger_entries l
+                  left join company.employees e on e.id=l.employee_id and e.tenant_id=l.tenant_id
                   left join identity.users u on u.id=e.user_id
-                 where o.tenant_id=? and o.status not in ('CANCELLED','REJECTED') and o.created_at>=? and o.created_at<?
-                 group by 1,2,3
-                """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
-                    UUID id = rs.getObject(1, UUID.class);
-                    String name = rs.getString(2), email = rs.getString(3);
-                    rows.computeIfAbsent(id, k -> new Row(name, email)).officeSpent(rs.getBigDecimal(4));
-                }, tenant, start, end);
-
-        // A request the office boy bought is office spending too: without it the office column missed half its money.
-        db.query("""
-                select r.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''), coalesce(sum(q.total),0)
-                  from office.requests r
-                  join office.quotations q on q.request_id=r.id and q.status='APPROVED'
-                  left join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
-                  left join identity.users u on u.id=e.user_id
-                 where r.tenant_id=? and r.status='DELIVERED' and not r.free and r.delivered_at>=? and r.delivered_at<?
+                 where l.tenant_id=? and l.kind in ('CHARGE','REFUND') and l.created_at>=? and l.created_at<?
                  group by 1,2,3
                 """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
                     UUID id = rs.getObject(1, UUID.class);

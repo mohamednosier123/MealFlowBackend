@@ -220,7 +220,7 @@ class GroupOrderController {
     @PreAuthorize(STAFF)
     GroupResponse staffAction(@PathVariable UUID id, @PathVariable String action, @AuthenticationPrincipal Jwt jwt) {
         OrderAction a = ACTIONS.get(action);
-        if (a == null) throw new NotFoundException("Unknown action");
+        if (a == null) throw new NotFoundException("UNKNOWN_ACTION");
         UUID me = employee(jwt).id();
         return response(me, groups.transition(TenantContext.require(), id, a, me));
     }

@@ -45,7 +45,7 @@ class OrderEventListener {
         OrderView order = ordering.findOrder(e.tenantId(), e.orderId()).orElse(null);
         if (order == null) return;
         Map<String, String> params = new HashMap<>();
-        params.put("vendor", order.vendorName());
+        vendorNames(params, e.tenantId(), order.vendorId(), order.vendorName());
         params.put("title", "");
         params.put("status", e.status().name());
         // A refusal or a cancellation carries what the restaurant said with it: the employee reads the reason, not just
@@ -114,6 +114,19 @@ class OrderEventListener {
             company.employeesWithRole(e.tenantId(),Role.COMPANY_ADMIN).stream())
             .map(EmployeeView::id).distinct().toList();
         dispatcher.notify(e.tenantId(),recipients,NotificationType.LOW_STOCK,params,"STOCK_ITEM",e.stockItemId().toString());
+    }
+
+    /** The supplier's name in the reader's language, beside the one the order carries. */
+    private void vendorNames(Map<String, String> params, UUID tenantId, UUID vendorId, String fallback) {
+        String ar = fallback, en = fallback;
+        var vendor = vendorId == null ? java.util.Optional.<com.app.vendor.VendorView>empty() : vendors.findVendor(tenantId, vendorId);
+        if (vendor.isPresent()) {
+            var v = vendor.get();
+            if (v.nameAr() != null && !v.nameAr().isBlank()) ar = v.nameAr();
+            if (v.nameEn() != null && !v.nameEn().isBlank()) en = v.nameEn();
+        }
+        params.put("vendor", ar == null ? "" : ar);
+        params.put("vendorEn", en == null ? "" : en);
     }
 
     private List<UUID> vendorManagers(UUID tenantId) {

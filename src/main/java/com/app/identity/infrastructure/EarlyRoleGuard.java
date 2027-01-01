@@ -81,6 +81,6 @@ class EarlyRoleGuard extends OncePerRequestFilter {
     private static void refuse(HttpServletResponse response) throws IOException {
         response.setStatus(HttpServletResponse.SC_FORBIDDEN);
         response.setContentType("application/problem+json;charset=UTF-8");
-        response.getWriter().write("{\"status\":403,\"title\":\"Forbidden\",\"detail\":\"Your role is not allowed to do this\"}");
+        response.getWriter().write("{\"status\":403,\"title\":\"Forbidden\",\"code\":\"FORBIDDEN\",\"detail\":\"Your role is not allowed to do this\"}");
     }
 }

@@ -83,7 +83,7 @@ class GiftsSupport {
     /** Whoever may quote, receive and hand out: the office boy, or an administrator acting for him. */
     Caller staff(Jwt jwt, Authentication auth) {
         Caller c = caller(jwt, auth);
-        if (!c.admin() && !c.provider() && !c.coordinator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        if (!c.admin() && !c.provider() && !c.coordinator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "OFFICE_STAFF_ONLY");
         return c;
     }
 

@@ -42,7 +42,7 @@ public final class NotificationTemplates {
             // The body says what the order is and where it is going. When a caller knows only one of the two, the line
             // still says something: a notification is never a headline with an empty line under it.
             String title = params.getOrDefault("title", "").trim();
-            String vendor = params.getOrDefault("vendor", "").trim();
+            String vendor = params.getOrDefault(ar ? "vendor" : "vendorEn", params.getOrDefault("vendor", "")).trim();
             if (!title.isEmpty() && !vendor.isEmpty()) body = ar ? "«" + title + "» من " + vendor : "\"" + title + "\" at " + vendor;
             else if (!title.isEmpty()) body = title;
             else if (!vendor.isEmpty()) body = ar ? "من " + vendor : "From " + vendor;
@@ -51,7 +51,7 @@ public final class NotificationTemplates {
             String why = params.getOrDefault("detail", "").trim();
             if (!why.isEmpty()) body = body + " · " + why;
         }
-        return new Rendered(fill(text[0], params), fill(body, params));
+        return new Rendered(fill(text[0], params, ar), fill(body, params, ar));
     }
 
     /** What the vendor told the caller, in words: "The vendor confirmed - about 20 minutes". */
@@ -78,14 +78,23 @@ public final class NotificationTemplates {
             case "DELIVERED" -> ar ? "تم تسليم طلبك" : "Your order was delivered";
             case "REJECTED" -> ar ? "المطعم رفض طلبك" : "The vendor rejected your order";
             case "CANCELLED" -> ar ? "تم إلغاء الطلب" : "The order was cancelled";
+            // A shared order opens before it is sent: it says so instead of falling to the generic "an update".
+            case "OPEN", "SHARED" -> ar ? "الطلب المشترك اتفتح" : "The shared order was opened";
             default -> ar ? "تحديث على طلبك" : "Order update";
         };
         return new String[] {title, ""};
     }
 
-    private static String fill(String template, Map<String, String> params) {
+    /**
+     * A value that has two languages travels twice - "vendor" and "vendorEn" - and the sentence takes the one it is
+     * written in. Without it an Arabic notification read "من بشندي Beshendy": two names glued together inside one line.
+     */
+    private static String fill(String template, Map<String, String> params, boolean ar) {
         String out = template;
-        for (String key : new String[] {"actor", "title", "vendor", "detail", "status"}) out = out.replace("{" + key + "}", params.getOrDefault(key, ""));
+        for (String key : new String[] {"actor", "title", "vendor", "detail", "status"}) {
+            String value = ar ? params.getOrDefault(key, "") : params.getOrDefault(key + "En", params.getOrDefault(key, ""));
+            out = out.replace("{" + key + "}", value);
+        }
         return out;
     }
 }

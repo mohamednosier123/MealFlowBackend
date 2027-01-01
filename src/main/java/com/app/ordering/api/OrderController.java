@@ -131,13 +131,13 @@ class OrderController {
 
     @GetMapping("/{id}")
     OrderResponse get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        OrderView o = ordering.findOrder(TenantContext.require(), id).orElseThrow(() -> new NotFoundException("Order not found"));
+        OrderView o = ordering.findOrder(TenantContext.require(), id).orElseThrow(() -> new NotFoundException("ORDER_NOT_FOUND"));
         boolean companyAdmin = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN"));
         boolean vendorManager = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
         boolean allowed = companyAdmin
                 || (vendorManager && managedVendorIds(TenantContext.require(), employee(jwt).id()).contains(o.vendorId()))
                 || o.employeeId().equals(employee(jwt).id());
-        if (!allowed) throw new NotFoundException("Order not found");
+        if (!allowed) throw new NotFoundException("ORDER_NOT_FOUND");
         return response(o);
     }
 
@@ -197,7 +197,7 @@ class OrderController {
     OrderResponse staffAction(@PathVariable UUID id, @PathVariable String action,
                               @RequestBody(required = false) StaffActionRequest body, @AuthenticationPrincipal Jwt jwt) {
         OrderAction a = ACTIONS.get(action);
-        if (a == null) throw new NotFoundException("Unknown action");
+        if (a == null) throw new NotFoundException("UNKNOWN_ACTION");
         UUID tenant = TenantContext.require();
         UUID me = employee(jwt).id();
         // A vendor manager acts only inside their own kitchens: reading someone else's order is refused, so is moving it.

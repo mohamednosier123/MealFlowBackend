@@ -39,10 +39,21 @@ class DuesReportController {
 
     /** The office column is what the office boy is owed, and net is the balance now: charged minus paid plus the office. */
     record DuesRow(String employee, String email, String department, BigDecimal owedByEmployee,
-                   BigDecimal owedToEmployee, BigDecimal officeOwed, BigDecimal net) {}
+                   BigDecimal owedToEmployee, BigDecimal officeOwed, BigDecimal net) {
+        DuesRow {
+            owedByEmployee = UnifiedReportController.two(owedByEmployee); owedToEmployee = UnifiedReportController.two(owedToEmployee);
+            officeOwed = UnifiedReportController.two(officeOwed); net = UnifiedReportController.two(net);
+        }
+    }
 
     record DuesReport(LocalDate from, LocalDate to, List<DuesRow> rows, BigDecimal totalOwedByEmployees,
-                      BigDecimal totalOwedToEmployees, BigDecimal totalNet) {}
+                      BigDecimal totalOwedToEmployees, BigDecimal totalNet) {
+        DuesReport {
+            totalOwedByEmployees = UnifiedReportController.two(totalOwedByEmployees);
+            totalOwedToEmployees = UnifiedReportController.two(totalOwedToEmployees);
+            totalNet = UnifiedReportController.two(totalNet);
+        }
+    }
 
     private final JdbcTemplate db;
 
@@ -92,8 +103,8 @@ class DuesReportController {
             throws IOException {
         requireOrdered(from, to);
         List<String[]> rows = db.query("""
-                select o.vendor_name, count(*)::text orders, coalesce(sum(o.items_total+o.delivery_fee),0)::text amount,
-                       coalesce(sum(o.company_subsidy),0)::text subsidy, coalesce(sum(o.employee_pays),0)::text pays
+                select o.vendor_name, count(*)::text orders, round(coalesce(sum(o.items_total+o.delivery_fee),0),2)::text amount,
+                       round(coalesce(sum(o.company_subsidy),0),2)::text subsidy, round(coalesce(sum(o.employee_pays),0),2)::text pays
                 from ordering.orders o where o.tenant_id=?
                   and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?)
                   and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
@@ -110,8 +121,8 @@ class DuesReportController {
             throws IOException {
         requireOrdered(from, to);
         List<String[]> rows = db.query("""
-                select coalesce(d.name,'Unassigned'), count(*)::text orders, coalesce(sum(o.items_total+o.delivery_fee),0)::text amount,
-                       coalesce(sum(o.company_subsidy),0)::text subsidy, coalesce(sum(o.employee_pays),0)::text pays
+                select coalesce(d.name,'Unassigned'), count(*)::text orders, round(coalesce(sum(o.items_total+o.delivery_fee),0),2)::text amount,
+                       round(coalesce(sum(o.company_subsidy),0),2)::text subsidy, round(coalesce(sum(o.employee_pays),0),2)::text pays
                 from ordering.orders o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
                 left join company.departments d on d.id=e.department_id and d.tenant_id=e.tenant_id
                 where o.tenant_id=?
@@ -165,6 +176,26 @@ class DuesReportController {
         if (from != null && to != null && to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
     }
 
+    /**
+     * A figure stays a figure in the sheet: a number written as text cannot be summed by whoever opens it, and
+     * "1210.0000" is not how money is read. A value with a decimal point takes the money format, a whole one the count
+     * format, and anything else - a name, a date - is left as the words it is.
+     */
+    private static void number(Row row, int column, String raw, CellStyle money, CellStyle count) {
+        if (raw == null || raw.isBlank()) {
+            row.createCell(column).setCellValue("");
+            return;
+        }
+        try {
+            BigDecimal value = new BigDecimal(raw.trim());
+            var cell = row.createCell(column);
+            cell.setCellValue(value.doubleValue());
+            cell.setCellStyle(raw.indexOf('.') >= 0 ? money : count);
+        } catch (NumberFormatException notANumber) {
+            row.createCell(column).setCellValue(raw);
+        }
+    }
+
     static ResponseEntity<byte[]> workbook(String sheetName, String[] headers, List<String[]> rows, String[] totals, String filename)
             throws IOException {
         try (XSSFWorkbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -179,17 +210,28 @@ class DuesReportController {
                 cell.setCellValue(headers[i]);
                 cell.setCellStyle(headerStyle);
             }
+            CellStyle money = workbook.createCellStyle();
+            money.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
+            CellStyle count = workbook.createCellStyle();
+            count.setDataFormat(workbook.createDataFormat().getFormat("#,##0"));
+            // The totals row is bold and still money: a bold cell with no format shows 1210, not 1,210.00.
+            CellStyle moneyBold = workbook.createCellStyle();
+            moneyBold.setFont(bold);
+            moneyBold.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
+            CellStyle countBold = workbook.createCellStyle();
+            countBold.setFont(bold);
+            countBold.setDataFormat(workbook.createDataFormat().getFormat("#,##0"));
             int rowNum = 1;
             for (String[] data : rows) {
                 Row row = sheet.createRow(rowNum++);
-                for (int i = 0; i < data.length; i++) row.createCell(i).setCellValue(data[i] == null ? "" : data[i]);
+                for (int i = 0; i < data.length; i++) number(row, i, data[i], money, count);
             }
             if (totals != null) {
                 Row row = sheet.createRow(rowNum);
                 for (int i = 0; i < totals.length; i++) {
-                    var cell = row.createCell(i);
-                    cell.setCellStyle(headerStyle);
-                    cell.setCellValue(totals[i] == null ? "" : totals[i]);
+                    number(row, i, totals[i], moneyBold, countBold);
+                    var cell = row.getCell(i);
+                    if (cell.getCellType() == org.apache.poi.ss.usermodel.CellType.STRING) cell.setCellStyle(headerStyle);
                 }
             }
             sheet.createFreezePane(0, 1);

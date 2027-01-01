@@ -213,7 +213,7 @@ class OfficeRequestController {
         String reason = body == null || body.reason() == null || body.reason().isBlank() ? "No answer from the employee" : body.reason();
         move(c, r, "CANCELLED", c.actorForStaff(), reason);
         db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED'", id);
-        s.notify(c.tenant(), List.of(r.employee()), "Your request was closed", "طلبك اتقفل", reason, reason, "OFFICE_REQUEST", id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your request was closed", "تم إغلاق طلبك", reason, reason, "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -290,7 +290,7 @@ class OfficeRequestController {
         s.audit(c, "OFFICE_REQUEST_PURCHASE_METHOD", "OFFICE_REQUEST", id, "{\"purchasePaymentMethod\":\"" + purchaseMethod + "\"}");
         move(c, r, "PURCHASING", c.actorForStaff(), null);
         String what = s.requestSummary(c.tenant(), id);
-        s.notify(c.tenant(), List.of(r.employee()), "We are buying your product", "جاري شراء المنتج", what, what, "OFFICE_REQUEST", id);
+        s.notify(c.tenant(), List.of(r.employee()), "We are buying what you asked for", "جاري شراء طلبك", what, what, "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -315,7 +315,7 @@ class OfficeRequestController {
         }
         move(c, r, "READY", c.actorForStaff(), null);
         String what = s.requestSummary(c.tenant(), id);
-        s.notify(c.tenant(), List.of(r.employee()), "Your product is ready", "منتجك جاهز", what + " - the office boy has it", what + " - موجود عند الأوفيس بوي", "OFFICE_REQUEST", id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your office order is ready", "طلبك من المكتب جاهز", what + " - the office boy has it", what + " - موجود عند الأوفيس بوي", "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -326,7 +326,7 @@ class OfficeRequestController {
         var r = staffLock(c, id);
         deliver(c, r, c.actorForStaff());
         String what = s.requestSummary(c.tenant(), id);
-        s.notify(c.tenant(), List.of(r.employee()), "Your product was delivered", "تم تسليم منتجك", what, what, "OFFICE_REQUEST", id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your office order was delivered", "تم تسليم طلبك من المكتب", what, what, "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 

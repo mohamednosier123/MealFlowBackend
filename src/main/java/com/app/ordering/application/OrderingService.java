@@ -407,7 +407,7 @@ class OrderingService implements OrderingApi {
     }
 
     private Order load(UUID tenantId, UUID orderId) {
-        return orders.findById(tenantId, orderId).orElseThrow(() -> new NotFoundException("Order not found"));
+        return orders.findById(tenantId, orderId).orElseThrow(() -> new NotFoundException("ORDER_NOT_FOUND"));
     }
 
     /** The same item with different options is a different line; the same item with the same options is merged. */
@@ -437,7 +437,11 @@ class OrderingService implements OrderingApi {
         // The employee's own hand on the order ends when the kitchen starts: from PREPARING he asks instead, so neither
         // cancelling nor editing is his any more, and the screen must not offer either.
         boolean changeable = (o.status() == OrderStatus.SUBMITTED || o.status() == OrderStatus.ACCEPTED) && now.isBefore(o.cancellationCutoff());
-        return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
+        // A cancelled or rejected order owes nothing: "unpaid" on an order nobody will ever pay is a wrong answer on a
+        // screen, and the person reading it cannot tell whether money is still expected from them.
+        boolean over = o.status() == OrderStatus.CANCELLED || o.status() == OrderStatus.REJECTED;
+        return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(),
+                over ? PaymentStatus.NONE : o.paymentStatus(), o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
                 o.prepMinutes(), o.cancellationCutoff(), changeable, changeable, history(tenantId, o.id()),

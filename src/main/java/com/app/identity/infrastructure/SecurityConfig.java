@@ -83,6 +83,7 @@ class SecurityConfig {
         response.setContentType("application/problem+json");
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write("{\"type\":\"about:blank\",\"title\":\"" + (status == 401 ? "Unauthorized" : "Forbidden")
-                + "\",\"status\":" + status + ",\"detail\":\"" + detail + "\"}");
+                + "\",\"status\":" + status + ",\"code\":\"" + (status == 401 ? "AUTHENTICATION_REQUIRED" : "FORBIDDEN")
+                + "\",\"detail\":\"" + detail + "\"}");
     }
 }
