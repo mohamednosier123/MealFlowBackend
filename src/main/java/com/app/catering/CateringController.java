@@ -27,6 +27,8 @@ import org.springframework.web.server.ResponseStatusException;
 class CateringController {
 
     private static final String COORD = "hasAnyRole('SERVICE_COORDINATOR','COMPANY_ADMIN')";
+    /** Whoever receives goods for the company: the office boy takes deliveries too, not only the coordinator. */
+    private static final String RECEIVER = "hasAnyRole('SERVICE_COORDINATOR','COMPANY_ADMIN','OFFICE_PROVIDER')";
 
     record OfferView(UUID id, UUID vendorId, String vendorName, MoneyDto perPerson, MoneyDto total, String menuSummary, boolean selected) {}
 
@@ -114,7 +116,7 @@ class CateringController {
 
     /** The food arrives and the invoice is booked in the company's name. Nothing is received before it is approved. */
     @PostMapping("/events/{id}/receive")
-    @PreAuthorize(COORD)
+    @PreAuthorize(RECEIVER)
     @Transactional
     EventView receive(@PathVariable UUID id) {
         UUID tenant = TenantContext.require();

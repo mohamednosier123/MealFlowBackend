@@ -342,7 +342,9 @@ class OrderingService implements OrderingApi {
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
-                o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now), history(tenantId, o.id()));
+                o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now), history(tenantId, o.id()),
+                db.query("select payment_mode from ordering.orders where tenant_id=? and id=?", (rs, n) -> rs.getString(1), tenantId, o.id())
+                        .stream().findFirst().orElse(null));
     }
 
     /** Writes one step of the order's life. Nothing else in the system may rewrite it. */

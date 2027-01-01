@@ -440,21 +440,28 @@ class BuffetController {
     void cancelReservation(@PathVariable UUID sessionId,@PathVariable UUID reservationId){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
         var rows=db.query("""
-            select r.inventory_reservation_id,r.status,s.ends_at,r.charge_transaction_id from buffet_reservations r
+            select r.inventory_reservation_id,r.status,s.ends_at,r.charge_transaction_id,r.cash_transaction_id from buffet_reservations r
             join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
             where r.tenant_id=? and r.session_id=? and r.id=? and r.employee_id=? for update of r
-            """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,OffsetDateTime.class),rs.getObject(4,UUID.class)},tenant,sessionId,reservationId,employee);
+            """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,OffsetDateTime.class),rs.getObject(4,UUID.class),rs.getObject(5,UUID.class)},tenant,sessionId,reservationId,employee);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
-        if(!"CONFIRMED".equals(row[1])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Reservation is not cancellable");
-        if(!((OffsetDateTime)row[2]).isAfter(OffsetDateTime.now())) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet has already ended");
+        // The cashier pressed collect on the wrong person, or the food went back: an administrator can undo a
+        // reservation that was already handed over, and the money goes back with it. An employee cannot.
+        boolean undo = canUndoDelivered();
+        if(!"CONFIRMED".equals(row[1]) && !(undo && "DELIVERED".equals(row[1])))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Reservation is not cancellable");
+        if(!undo && !((OffsetDateTime)row[2]).isAfter(OffsetDateTime.now())) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet has already ended");
         UUID inventoryId=(UUID)row[0];
         if(inventoryId!=null) inventory.release(tenant,inventoryId);
         restoreBuffetItemQuantities(tenant,reservationId);
-        UUID chargeTx=(UUID)row[3];
+        UUID chargeTx=(UUID)row[3],cashTx=(UUID)row[4];
         if(chargeTx!=null) ledger.reverse(tenant,chargeTx,com.app.ledger.TransactionType.CANCELLATION_ADJUSTMENT,actor(),"buffet-cancel:"+reservationId);
+        // A reservation already paid at the counter gives the cash back too, or the reversal leaves the payment behind.
+        if(undo&&cashTx!=null) ledger.reverse(tenant,cashTx,com.app.ledger.TransactionType.CANCELLATION_ADJUSTMENT,actor(),"buffet-cancel-cash:"+reservationId);
         db.update("update buffet_reservations set status='CANCELLED' where tenant_id=? and id=?",tenant,reservationId);
-        audit.record(actor(),"BUFFET_RESERVATION_CANCELLED","BUFFET_RESERVATION",reservationId.toString(),"{}");
+        audit.record(actor(),"BUFFET_RESERVATION_CANCELLED","BUFFET_RESERVATION",reservationId.toString(),
+            undo?"{\"undo\":\"delivered reservation cancelled by an administrator\"}":"{}");
     }
 
     private void cancelReservations(UUID sessionId,UUID tenant){
@@ -498,6 +505,13 @@ class BuffetController {
     private UUID myBuffetVendor(UUID tenant) {
         return db.query("select o.vendor_id from buffet_operators o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id where o.tenant_id=? and e.user_id=?",
             (rs,n)->rs.getObject(1,UUID.class),tenant,actor()).stream().findFirst().orElse(null);
+    }
+
+    /** Undoing a handover is for the company's administrators: it moves money that was already collected. */
+    private boolean canUndoDelivered() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_COMPANY_ADMIN".equals(a.getAuthority()) || "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
     }
 
     private boolean isOperator() {
