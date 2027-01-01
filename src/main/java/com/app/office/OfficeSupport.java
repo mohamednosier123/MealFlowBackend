@@ -100,13 +100,57 @@ class OfficeSupport {
         return s;
     }
 
+    /**
+     * The office boy's three choices in the words the product uses: cash now, cash in a week, or the company pays and
+     * charges the salary. The older names still work, because a client in someone's hands may still send them.
+     */
     String requirePaymentMethod(Settings s, String method) {
         String m = method == null ? "" : method.toUpperCase(Locale.ROOT);
-        if (m.equals("TAB") && s.payLater()) return m;
-        if (m.equals("IMMEDIATE") && s.payImmediately()) return m;
-        if (m.equals("CASH") && s.allowCashToProvider()) return m;
-        if (m.equals("CREDIT") && (s.allowCreditWeek() || s.allowCreditMonth())) return m;
+        if (m.equals("TAB") && s.payLater()) return "TAB";
+        if (m.equals("DEFERRED") && s.payLater()) return "TAB";
+        if (m.equals("IMMEDIATE") && s.payImmediately()) return "IMMEDIATE";
+        if (m.equals("CASH") && s.allowCashToProvider()) return "CASH";
+        if (m.equals("CREDIT") && (s.allowCreditWeek() || s.allowCreditMonth())) return "CREDIT";
+        if (m.equals("CASH_IN_A_WEEK") && s.allowCreditWeek()) return "CREDIT";
         throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);
+    }
+
+    /** True when the caller asked for the week, whatever name it used. */
+    static boolean wantsWeek(String method) {
+        if (method == null) return false;
+        String m = method.trim().toUpperCase(Locale.ROOT);
+        return m.equals("CASH_IN_A_WEEK") || m.equals("CREDIT");
+    }
+
+    /**
+     * One person, one door: a week that is already late - with the office boy or at the buffet - stops a new one, so
+     * nobody escapes by carrying two. An administrator can lift it for a person, and the reason stays on record.
+     */
+    int lateWeekCash(UUID tenant, UUID employeeId) {
+        Integer office = db.queryForObject("""
+                select count(*) from office.provider_credit
+                 where tenant_id=? and employee_id=? and status='DUE' and due_date < current_date and week_block_waived_at is null
+                """, Integer.class, tenant, employeeId);
+        Integer buffet = db.queryForObject("""
+                select count(*) from buffet_reservations
+                 where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+                   and week_block_waived_at is null and status in ('CONFIRMED','DELIVERED')
+                   and cash_due_at is not null and cash_due_at < now()
+                """, Integer.class, tenant, employeeId);
+        return (office == null ? 0 : office) + (buffet == null ? 0 : buffet);
+    }
+
+    /** Lifting the week's block for one person, on both sides of the same debt, with who and why written down. */
+    void waiveWeekBlock(UUID tenant, UUID employeeId, UUID actor, String reason) {
+        db.update("""
+                update office.provider_credit set week_block_waived_at=now(), week_block_waived_by=?, week_block_waiver_reason=?
+                 where tenant_id=? and employee_id=? and status='DUE' and due_date < current_date and week_block_waived_at is null
+                """, actor, reason, tenant, employeeId);
+        db.update("""
+                update buffet_reservations set week_block_waived_at=now(), week_block_waived_by=?, week_block_waiver_reason=?
+                 where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+                   and week_block_waived_at is null
+                """, actor, reason, tenant, employeeId);
     }
 
     void requireLocation(UUID tenant, UUID locationId) {

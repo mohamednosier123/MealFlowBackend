@@ -68,6 +68,8 @@ class OfficeOrderController {
         var c = s.caller(jwt, auth);
         var settings = s.requireEnabled(c.tenant());
         String method = s.requirePaymentMethod(settings, r.paymentMethod());
+        if (OfficeSupport.wantsWeek(r.paymentMethod()) && s.lateWeekCash(c.tenant(), c.employeeId()) > 0)
+            throw new ConflictException("CASH_IN_A_WEEK_UNSETTLED: an earlier week's cash is late; settle it or ask an administrator to lift the block");
         s.requireLocation(c.tenant(), r.locationId());
 
         // a retry with the same key gets the first order back instead of a second one

@@ -45,6 +45,25 @@ class OfficeCreditController {
                 OfficeSupport.money(rs.getBigDecimal(7)), due, status, rs.getObject(10, OffsetDateTime.class), overdue);
     }
 
+    /**
+     * Lifting the week's block for one person, for an administrator, with the reason on record. It covers both sides of
+     * the same debt: the office boy's late week and a buffet week that is past its date.
+     */
+    record WaiverRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max = 300) String reason) {}
+
+    @org.springframework.web.bind.annotation.PostMapping("/admin/waive-week-block/{employeeId}")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    java.util.Map<String, Object> waiveWeekBlock(@org.springframework.web.bind.annotation.PathVariable UUID employeeId,
+                                                 @jakarta.validation.Valid @org.springframework.web.bind.annotation.RequestBody WaiverRequest r,
+                                                 @org.springframework.security.core.annotation.AuthenticationPrincipal Jwt jwt) {
+        var c = s.admin(jwt, (org.springframework.security.core.Authentication) org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication());
+        s.waiveWeekBlock(c.tenant(), employeeId, c.userId(), r.reason().trim());
+        s.audit.record(c.userId(), "OFFICE_WEEK_BLOCK_WAIVED", "EMPLOYEE", employeeId.toString(),
+                "{\"reason\":\"" + r.reason().trim().replace("\"", "'") + "\"}");
+        return java.util.Map.of("employeeId", employeeId.toString(), "lateWeekCash", s.lateWeekCash(c.tenant(), employeeId));
+    }
+
     /** The employee's own side: what I owe the office boy, and when it is due. */
     @GetMapping("/credit/me")
     MyCredit mine(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
