@@ -150,7 +150,7 @@ class CateringController {
         if (event.status().equals("RECEIVED")) {
             // The food arrived and the bill exists: cancelling the event takes the bill back, unless it was already paid.
             // Money that has left the company is not undone here; finance settles that by hand.
-            int paid = db.queryForObject("select count(*) from vendor_settlements s join vendor_settlement_orders o on o.settlement_id=s.id "
+            Integer paid = db.queryForObject("select count(*) from vendor_settlements s join vendor_settlement_orders o on o.settlement_id=s.id "
                     + "where s.tenant_id=? and o.source_type='CATERING' and o.source_id=? and s.status='PAID'", Integer.class, tenant, id);
             if (paid != null && paid > 0)
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_ALREADY_PAID: the bill for this event was paid; finance has to correct it");
@@ -169,7 +169,8 @@ class CateringController {
      * changes nothing - the settlement line is unique per event, and the ledger key is the event's.
      */
     private void bill(UUID tenant, EventView received) {
-        if (received.offerTotal() == null || received.offerTotal().amount() == null || received.offerTotal().amount().signum() <= 0) return;
+        if (received.offerTotal() == null || received.offerTotal().amount() == null
+                || new java.math.BigDecimal(received.offerTotal().amount()).signum() <= 0) return;
         java.util.List<Object[]> vendor = db.query("select vendor_id, vendor_name, total from catering.offers where tenant_id=? and event_id=? and selected",
                 (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getBigDecimal(3)}, tenant, received.id());
         if (vendor.isEmpty()) return;
