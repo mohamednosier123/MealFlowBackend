@@ -86,12 +86,13 @@ class BuffetController {
     @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')")
     SessionView create(@Valid @RequestBody CreateSession r) {
         if(!r.endsAt().isAfter(r.startsAt())) throw new IllegalArgumentException("Buffet end must be after start");
-        if(!r.startsAt().isAfter(OffsetDateTime.now()))
-            throw new com.app.shared.DomainException("SESSION_IN_PAST: the session starts at "+r.startsAt()+" which has already passed; pick a coming day");
         UUID tenant=TenantContext.require();
         if(isOperator()&&!r.vendorId().equals(myBuffetVendor(tenant))) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"You can only run a buffet for your own vendor");
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0)
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");
+        // Who may run this buffet is settled first: a time in the past is only the next complaint, and the door matters more.
+        if(!r.startsAt().isAfter(OffsetDateTime.now()))
+            throw new com.app.shared.DomainException("SESSION_IN_PAST: the session starts at "+r.startsAt()+" which has already passed; pick a coming day");
         UUID id=UUID.randomUUID();
         db.update("insert into buffet_sessions(id,tenant_id,vendor_id,name,name_ar,name_en,description,description_en,starts_at,ends_at,capacity) values(?,?,?,?,?,?,?,?,?,?,?)",
             id,tenant,r.vendorId(),r.name().trim(),r.name().trim(),r.nameEn()==null?null:r.nameEn().trim(),r.description(),
