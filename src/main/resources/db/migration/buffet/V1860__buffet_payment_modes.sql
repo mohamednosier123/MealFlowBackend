@@ -15,3 +15,9 @@ alter table buffet_reservations add column if not exists cash_collected_by uuid;
 alter table buffet_reservations add column if not exists cash_transaction_id uuid;
 create index if not exists ix_buffet_reservations_week_cash
     on buffet_reservations(tenant_id, employee_id, payment_mode, cash_collected_at);
+
+-- The block is a protection, not a wall: an administrator can lift it for one outstanding week, with the reason on
+-- record. The outstanding reservation carries the waiver, so the next reservation reads it from there.
+alter table buffet_reservations add column if not exists week_block_waived_at timestamptz;
+alter table buffet_reservations add column if not exists week_block_waived_by uuid;
+alter table buffet_reservations add column if not exists week_block_waiver_reason varchar(300);

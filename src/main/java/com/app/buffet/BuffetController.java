@@ -160,7 +160,7 @@ class BuffetController {
             // The week is a favour from whoever collects, not a right: one unsettled week at a time, per person.
             Integer open=db.queryForObject("""
                 select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK'
-                  and cash_collected_at is null and status in ('CONFIRMED','DELIVERED')
+                  and cash_collected_at is null and week_block_waived_at is null and status in ('CONFIRMED','DELIVERED')
                 """,Integer.class,tenant,employee);
             if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
                 "CASH_IN_A_WEEK_UNSETTLED: the previous week's cash was not collected yet");
@@ -365,6 +365,34 @@ class BuffetController {
     private StaffReservationView oneReservation(UUID tenant,UUID sessionId,UUID reservationId) {
         return sessionReservations(sessionId,null).stream().filter(r->r.id().equals(reservationId)).findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    /**
+     * Lifting the week's block for one outstanding reservation, by an administrator, with the reason on record. The
+     * person carrying the money asked for it; the company answers, and the answer stays in the audit trail.
+     */
+    record WaiverRequest(@NotBlank @Size(max=300) String reason) {}
+
+    @PostMapping("/{sessionId}/reservations/{reservationId}/waive-week-block")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
+    @Transactional
+    StaffReservationView waiveWeekBlock(@PathVariable UUID sessionId,@PathVariable UUID reservationId,
+                                        @Valid @RequestBody WaiverRequest r) {
+        UUID tenant=TenantContext.require(), user=actor();
+        requireOwnBuffet(tenant,sessionId);
+        UUID employee=db.query("""
+            select employee_id from buffet_reservations
+            where tenant_id=? and session_id=? and id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+            """,(rs,n)->rs.getObject(1,UUID.class),tenant,sessionId,reservationId).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "NOT_OPEN_WEEK_CASH: only an uncollected week's cash can be waived"));
+        // The block is on the person, so the waiver is on the person: every week they still owe stops blocking them.
+        db.update("""
+            update buffet_reservations set week_block_waived_at=now(),week_block_waived_by=?,week_block_waiver_reason=?
+            where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+            """,user,r.reason().trim(),tenant,employee);
+        audit.record(user,"BUFFET_WEEK_BLOCK_WAIVED","BUFFET_RESERVATION",reservationId.toString(),"{\"reason\":\""+r.reason().trim().replace("\"","'")+"\"}");
+        return oneReservation(tenant,sessionId,reservationId);
     }
 
     /**
