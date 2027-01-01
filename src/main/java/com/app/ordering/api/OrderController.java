@@ -63,7 +63,8 @@ class OrderController {
                          MoneyDto companySubsidy, MoneyDto employeePays, String note, Instant createdAt,
                          java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
                          String deliveryLabel, String deliveryNote, Instant scheduledFor, Integer prepMinutes,
-                         Instant cancellationCutoffAt, boolean canCancel, boolean canEdit, List<HistoryResponse> history) {}
+                         Instant cancellationCutoffAt, boolean canCancel, boolean canEdit, List<HistoryResponse> history,
+                         String cancelRequestStatus) {}
     record HistoryResponse(Instant at, OrderStatus status, String by, String reason) {}
 
     record NoteResponse(UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
@@ -140,10 +141,29 @@ class OrderController {
         return response(o);
     }
 
-    /** The signed-in employee cancels their own order while it is still SUBMITTED. */
+    /**
+     * The employee calls their own order off. Before the kitchen starts that is the end of it; once it has started, this
+     * becomes a request the kitchen answers, and the order comes back still running with that request open.
+     */
     @PostMapping("/{id}/cancel-mine")
     OrderResponse cancelMine(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         return response(ordering.cancelOwn(TenantContext.require(), employee(jwt).id(), id));
+    }
+
+    /**
+     * The kitchen answers an employee's cancel request. The kitchen alone decides it: an administrator does not cancel on
+     * someone else's behalf here, and the employee cannot answer his own question.
+     */
+    @PostMapping("/{id}/cancel-request/{decision}")
+    OrderResponse decideCancelRequest(@PathVariable UUID id, @PathVariable String decision, @AuthenticationPrincipal Jwt jwt) {
+        if (!decision.equals("accept") && !decision.equals("reject")) throw new NotFoundException("Unknown decision");
+        UUID tenant = TenantContext.require();
+        UUID me = employee(jwt).id();
+        OrderView o = ordering.findOrder(tenant, id).orElseThrow(() -> new NotFoundException("Order not found"));
+        boolean vendorManager = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
+                .getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
+        if (!vendorManager || !managedVendorIds(tenant, me).contains(o.vendorId())) throw new NotFoundException("Order not found");
+        return response(ordering.decideCancelRequest(tenant, id, me, decision.equals("accept")));
     }
 
     /** The signed-in employee changes the items or the note of their own order, until the order's cutoff. */
@@ -197,7 +217,7 @@ class OrderController {
                 MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
                 o.prepMinutes(), o.cancellationCutoffAt(), o.canCancel(), o.canEdit(),
-                o.history().stream().map(h -> new HistoryResponse(h.at(), h.status(), h.by(), h.reason())).toList());
+                o.history().stream().map(h -> new HistoryResponse(h.at(), h.status(), h.by(), h.reason())).toList(), o.cancelRequestStatus());
     }
 
     private static LineResponse line(OrderLineView l) {

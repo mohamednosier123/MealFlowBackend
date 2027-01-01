@@ -23,9 +23,12 @@ class OrderStateMachineTests {
     }
 
     @Test
-    void anEmployeeCanCancelOnlyBeforeTheVendorAccepts() {
+    void anEmployeeCancelsOnHisOwnUntilTheKitchenStartsPreparing() {
         assertEquals(OrderStatus.CANCELLED, OrderStateMachine.apply(OrderStatus.SUBMITTED, OrderAction.CANCEL, Actor.EMPLOYEE));
-        for (OrderStatus s : new OrderStatus[] {OrderStatus.ACCEPTED, OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.DELIVERED}) {
+        // accepted is still his call: the kitchen said yes, it has not started
+        assertEquals(OrderStatus.CANCELLED, OrderStateMachine.apply(OrderStatus.ACCEPTED, OrderAction.CANCEL, Actor.EMPLOYEE));
+        // preparing is not: the food is being made, so he asks and the kitchen answers
+        for (OrderStatus s : new OrderStatus[] {OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.DELIVERED}) {
             OrderStatus current = s;
             assertThrows(DomainException.class, () -> OrderStateMachine.apply(current, OrderAction.CANCEL, Actor.EMPLOYEE));
         }

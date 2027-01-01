@@ -89,14 +89,32 @@ class OrderingApiTests {
     }
 
     @Test
-    void cancellingBeforeAcceptanceGivesTheMoneyBackButLaterItIsRefused() {
+    void cancellingIsTheEmployeesCallUntilTheKitchenStartsThenItIsARequest() {
         Fixture f = fixture();
         OrderView cancelled = ordering.cancelOwn(f.company().id(), f.eve().id(), place(f, null).id());
         assertThat(cancelled.status()).isEqualTo(OrderStatus.CANCELLED);
         assertThat(ledger.wallet(f.company().id(), f.eve().id(), ZonedDateTime.now()).outstanding()).isEqualTo(Money.egp("0.00"));
 
+        // accepted but not started: still his to call off
         OrderView accepted = ordering.transition(f.company().id(), place(f, null).id(), OrderAction.ACCEPT, f.manager().id());
-        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> ordering.cancelOwn(f.company().id(), f.eve().id(), accepted.id()));
+        assertThat(ordering.cancelOwn(f.company().id(), f.eve().id(), accepted.id()).status()).isEqualTo(OrderStatus.CANCELLED);
+
+        // preparing: the ask goes to the kitchen, and the order keeps running until the kitchen answers
+        OrderView accepted2 = ordering.transition(f.company().id(), place(f, null).id(), OrderAction.ACCEPT, f.manager().id());
+        OrderView preparing = ordering.transition(f.company().id(), accepted2.id(), OrderAction.PREPARE, f.manager().id());
+        OrderView asked = ordering.cancelOwn(f.company().id(), f.eve().id(), preparing.id());
+        assertThat(asked.status()).isEqualTo(OrderStatus.PREPARING);
+        assertThat(asked.cancelRequestStatus()).isEqualTo("PENDING");
+
+        // the kitchen says no: the order carries on
+        OrderView refused = ordering.decideCancelRequest(f.company().id(), preparing.id(), f.manager().id(), false);
+        assertThat(refused.status()).isEqualTo(OrderStatus.PREPARING);
+        assertThat(refused.cancelRequestStatus()).isEqualTo("REJECTED");
+
+        // and the employee asks again, the kitchen says yes, and the money goes back
+        assertThat(ordering.cancelOwn(f.company().id(), f.eve().id(), preparing.id()).cancelRequestStatus()).isEqualTo("PENDING");
+        OrderView stopped = ordering.decideCancelRequest(f.company().id(), preparing.id(), f.manager().id(), true);
+        assertThat(stopped.status()).isEqualTo(OrderStatus.CANCELLED);
     }
 
     @Test

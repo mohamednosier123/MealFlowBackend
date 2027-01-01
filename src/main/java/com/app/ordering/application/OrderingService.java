@@ -228,6 +228,9 @@ class OrderingService implements OrderingApi {
     public OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId) {
         Order order = load(tenantId, orderId);
         if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        // The kitchen has started: the food is already being made, so this is no longer the employee's decision. He asks,
+        // and the kitchen alone answers.
+        if (order.status() == OrderStatus.PREPARING) return requestCancel(tenantId, order, employeeId);
         // The cutoff is the order's own: the kitchen's prep time as it was when the order was placed, counted back from
         // the pickup time. Starting early does not close the door — only the clock does.
         if (!order.canChange(java.time.Instant.now())) {
@@ -235,6 +238,39 @@ class OrderingService implements OrderingApi {
                     + order.cancellationCutoff());
         }
         return move(tenantId, order, OrderAction.CANCEL, Actor.EMPLOYEE, employeeId);
+    }
+
+    /** Asking twice is one question: a second press answers with the order as it stands, not with an error. */
+    private OrderView requestCancel(UUID tenantId, Order order, UUID employeeId) {
+        if ("PENDING".equals(cancelRequestStatus(tenantId, order.id()))) return view(tenantId, order);
+        db.update("update ordering.orders set cancel_requested_at=now(), cancel_request_status='PENDING' where tenant_id=? and id=?",
+                tenantId, order.id());
+        recordHistory(tenantId, order.id(), order.status(), employeeId, "CANCEL_REQUESTED");
+        events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), order.status()));
+        return view(tenantId, order);
+    }
+
+    @Override
+    public OrderView decideCancelRequest(UUID tenantId, UUID orderId, UUID actorEmployeeId, boolean accept) {
+        Order order = load(tenantId, orderId);
+        String pending = cancelRequestStatus(tenantId, orderId);
+        if (!"PENDING".equals(pending)) {
+            // The same answer twice, or an answer to a question nobody asked.
+            if (accept && order.status() == OrderStatus.CANCELLED) return view(tenantId, order);
+            throw new ConflictException("NO_CANCEL_REQUEST: there is no open cancel request on this order");
+        }
+        db.update("update ordering.orders set cancel_request_status=? where tenant_id=? and id=?", accept ? "APPROVED" : "REJECTED", tenantId, orderId);
+        if (!accept) {
+            recordHistory(tenantId, orderId, order.status(), actorEmployeeId, "CANCEL_REQUEST_REJECTED");
+            events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), order.status()));
+            return view(tenantId, order);
+        }
+        return move(tenantId, order, OrderAction.CANCEL, Actor.STAFF, actorEmployeeId);
+    }
+
+    private String cancelRequestStatus(UUID tenantId, UUID orderId) {
+        return db.query("select cancel_request_status from ordering.orders where tenant_id=? and id=?",
+                (rs, n) -> rs.getString(1), tenantId, orderId).stream().findFirst().orElse(null);
     }
 
     /**
@@ -339,12 +375,13 @@ class OrderingService implements OrderingApi {
     private OrderView view(UUID tenantId, Order o) {
         String name = company.findEmployee(tenantId, o.employeeId()).map(EmployeeView::fullName).orElse("");
         java.time.Instant now = java.time.Instant.now();
+        String[] extra = db.query("select payment_mode, cancel_request_status from ordering.orders where tenant_id=? and id=?",
+                (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, tenantId, o.id()).stream().findFirst().orElse(new String[]{null, null});
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
                 o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now), history(tenantId, o.id()),
-                db.query("select payment_mode from ordering.orders where tenant_id=? and id=?", (rs, n) -> rs.getString(1), tenantId, o.id())
-                        .stream().findFirst().orElse(null));
+                extra[0], extra[1]);
     }
 
     /** Writes one step of the order's life. Nothing else in the system may rewrite it. */
