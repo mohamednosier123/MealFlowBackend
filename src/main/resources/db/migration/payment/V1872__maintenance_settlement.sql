@@ -8,4 +8,4 @@ alter table vendor_settlements add constraint vendor_settlements_kind_check chec
 
 alter table vendor_settlement_orders alter column source_type type varchar(16);
 alter table vendor_settlement_orders drop constraint if exists vendor_settlement_orders_source_type_check;
-alter table vendor_settlement_orders add constraint vendor_settlement_orders_source_type_check check (source_type in ('ORDER','GROUP','MAINTENANCE'));
+alter table vendor_settlement_orders add constraint vendor_settlement_orders_source_type_check check (source_type in ('ORDER','GROUP','GIFT','CATERING','MAINTENANCE'));
