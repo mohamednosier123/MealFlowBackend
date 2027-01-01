@@ -82,20 +82,15 @@ class VendorProfileController {
         requireVendor(tenant, id);
         if (r.settlementCycle() != null && !List.of("WEEKLY", "BIWEEKLY", "MONTHLY").contains(r.settlementCycle().toUpperCase()))
             throw new IllegalArgumentException("settlementCycle must be WEEKLY, BIWEEKLY or MONTHLY");
-        if (r.opensAt() != null || r.closesAt() != null)
-            db.update("insert into vendor.vendor_profiles(tenant_id,vendor_id,opens_at,closes_at) values(?,?,?,?) "
-                            + "on conflict (tenant_id,vendor_id) do update set opens_at=coalesce(excluded.opens_at,vendor_profiles.opens_at), "
-                            + "closes_at=coalesce(excluded.closes_at,vendor_profiles.closes_at), updated_at=now()",
-                    tenant, id, r.opensAt(), r.closesAt());
         ensureProfile(tenant, id);
         db.update("""
                 update vendor.vendor_profiles set
-                  logo_url=coalesce(?,logo_url), address=coalesce(?,address), latitude=coalesce(?,latitude),
-                  longitude=coalesce(?,longitude), manager_name=coalesce(?,manager_name), manager_phone=coalesce(?,manager_phone),
-                  opens_at=coalesce(?,opens_at), closes_at=coalesce(?,closes_at), delivers=coalesce(?,delivers),
-                  delivery_areas=coalesce(?,delivery_areas), own_drivers=coalesce(?,own_drivers),
-                  commission_rate=coalesce(?,commission_rate), settlement_cycle=coalesce(?,settlement_cycle),
-                  min_order_amount=coalesce(?,min_order_amount), updated_at=now()
+                  logo_url=coalesce(?::text,logo_url), address=coalesce(?::text,address), latitude=coalesce(?::numeric,latitude),
+                  longitude=coalesce(?::numeric,longitude), manager_name=coalesce(?::text,manager_name), manager_phone=coalesce(?::text,manager_phone),
+                  opens_at=coalesce(?::time,opens_at), closes_at=coalesce(?::time,closes_at), delivers=coalesce(?::boolean,delivers),
+                  delivery_areas=coalesce(?::text,delivery_areas), own_drivers=coalesce(?::boolean,own_drivers),
+                  commission_rate=coalesce(?::numeric,commission_rate), settlement_cycle=coalesce(?::text,settlement_cycle),
+                  min_order_amount=coalesce(?::numeric,min_order_amount), updated_at=now()
                 where tenant_id=? and vendor_id=?
                 """, r.logoUrl(), r.address(), r.latitude(), r.longitude(), r.managerName(), r.managerPhone(),
                 r.opensAt(), r.closesAt(), r.delivers(), r.deliveryAreas(), r.ownDrivers(),
@@ -119,12 +114,12 @@ class VendorProfileController {
         ensureProfile(tenant, id);
         db.update("""
                 update vendor.vendor_profiles set
-                  opens_at=coalesce(?,opens_at), closes_at=coalesce(?,closes_at), paused=coalesce(?,paused),
-                  pause_reason=coalesce(?,pause_reason), paused_until=coalesce(?,paused_until),
-                  address=coalesce(?,address), latitude=coalesce(?,latitude), longitude=coalesce(?,longitude),
-                  manager_name=coalesce(?,manager_name), manager_phone=coalesce(?,manager_phone),
-                  logo_url=coalesce(?,logo_url), delivery_areas=coalesce(?,delivery_areas),
-                  own_drivers=coalesce(?,own_drivers), updated_at=now()
+                  opens_at=coalesce(?::time,opens_at), closes_at=coalesce(?::time,closes_at), paused=coalesce(?::boolean,paused),
+                  pause_reason=coalesce(?::text,pause_reason), paused_until=coalesce(?::timestamptz,paused_until),
+                  address=coalesce(?::text,address), latitude=coalesce(?::numeric,latitude), longitude=coalesce(?::numeric,longitude),
+                  manager_name=coalesce(?::text,manager_name), manager_phone=coalesce(?::text,manager_phone),
+                  logo_url=coalesce(?::text,logo_url), delivery_areas=coalesce(?::text,delivery_areas),
+                  own_drivers=coalesce(?::boolean,own_drivers), updated_at=now()
                 where tenant_id=? and vendor_id=?
                 """, r.opensAt(), r.closesAt(), r.paused(), r.pauseReason(), r.pausedUntil(), r.address(), r.latitude(),
                 r.longitude(), r.managerName(), r.managerPhone(), r.logoUrl(), r.deliveryAreas(), r.ownDrivers(), tenant, id);
