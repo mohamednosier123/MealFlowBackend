@@ -91,7 +91,12 @@ class PricingController {
     @GetMapping("/subsidy-policies")
     @PreAuthorize("hasRole('COMPANY_ADMIN')")
     List<SubsidyPolicy> listPolicies() {
-        return pricing.listPolicies(TenantContext.require());
+        // The delivery fee is not subsidised any more, so a delivery policy is not a setting: listing one reads as a knob
+        // that does something. It is filtered here as well as switched off in the data, because an old row outlives a
+        // deployment and the screen must be clean either way.
+        return pricing.listPolicies(TenantContext.require()).stream()
+                .filter(p -> p.kind() != com.app.pricing.SubsidyKind.DELIVERY_FEE_PERCENTAGE)
+                .toList();
     }
 
     @DeleteMapping("/subsidy-policies/{id}")

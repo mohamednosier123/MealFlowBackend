@@ -43,7 +43,12 @@ class OfficeReportController {
     record Report(LocalDate from, LocalDate to, List<DayRow> salesByDay, List<CategoryRow> salesByCategory, List<ProductRow> topProducts, List<MovementRow> inventoryMovements,
                   List<LowStockRow> lowStock, List<BalanceRow> outstandingBalances, List<CollectionRow> collections, List<ProviderRow> providers, RequestStats requests,
                   SubscriptionStats subscriptions) {}
-    record Performance(int completed, BigDecimal totalSales, BigDecimal outstandingCollections, Double avgPrepMinutes, Double avgDeliveryMinutes, int cancelled) {}
+    /**
+     * The office boy's own numbers. His sales are his business and he sees them; what the company pays through him - the
+     * items it gives away that he handed over, and what employees took on the company's tab - sits beside them.
+     */
+    record Performance(int completed, BigDecimal totalSales, BigDecimal outstandingCollections, Double avgPrepMinutes, Double avgDeliveryMinutes, int cancelled,
+                       int companyFreeItems, BigDecimal companyDeferred) {}
 
     private final OfficeSupport s;
     private final JdbcTemplate db;
@@ -173,6 +178,17 @@ class OfficeReportController {
                 + "avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) "
                 + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who, (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2), rs.getInt(3), dbl(rs, 4), dbl(rs, 5)}, args).get(0);
         BigDecimal owed = db.queryForObject("select coalesce(sum(b),0) from (select sum(l.amount) b from office.ledger_entries l where l.tenant_id=? group by l.employee_id having sum(l.amount) > 0) x", BigDecimal.class, c.tenant());
-        return new Performance((Integer) row[0], OfficeSupport.money((BigDecimal) row[1]), OfficeSupport.money(owed), (Double) row[3], (Double) row[4], (Integer) row[2]);
+        // The same two figures the administrator's report reads, for the person they belong to.
+        String who2 = c.admin() ? "true" : "o.provider_employee_id = ?";
+        Object[] args2 = c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()};
+        var mine = db.query("select coalesce(sum((select count(*) from office.order_items i join office.products pr on pr.id=i.product_id where i.order_id=o.id and pr.free)) filter (where o.status='DELIVERED'),0),"
+                        + "coalesce(sum(o.total) filter (where o.status='DELIVERED' and o.payment_method='TAB'),0) "
+                        + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who2,
+                (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2)}, args2).get(0);
+        int freeRequests = db.queryForObject("select count(*) from office.requests r where r.tenant_id=? and r.free and r.status='DELIVERED'"
+                        + " and r.delivered_at>=? and r.delivered_at<?" + (c.admin() ? "" : " and r.provider_employee_id=?"), Integer.class,
+                c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()});
+        return new Performance((Integer) row[0], OfficeSupport.money((BigDecimal) row[1]), OfficeSupport.money(owed), (Double) row[3], (Double) row[4], (Integer) row[2],
+                (Integer) mine[0] + (freeRequests == null ? 0 : freeRequests), OfficeSupport.money((BigDecimal) mine[1]));
     }
 }
