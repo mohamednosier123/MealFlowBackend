@@ -52,7 +52,7 @@ class OfficeCatalogController {
                           boolean madeToOrder, int stockQty, int minStock, boolean lowStock, boolean free) {}
     record ProductRequest(@NotNull UUID categoryId, @NotBlank @Size(max = 160) String name, @Size(max = 500) String description, @NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal price,
                           @Size(max = 500) String imageUrl, Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer stockQty, @Min(0) Integer minStock, Boolean free) {}
-    record ProductPatch(UUID categoryId, @Size(max = 160) String name, @Size(max = 500) String description, @PositiveOrZero BigDecimal price, @Size(max = 500) String imageUrl,
+    record ProductPatch(UUID categoryId, @Size(max = 160) String name, @Size(max = 500) String description, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal price, @Size(max = 500) String imageUrl,
                         Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer minStock, Boolean free) {}
     record StockRequest(@NotNull @Min(-100000) @Max(100000) Integer delta, @NotBlank String reason) {}
     record ProviderRequest(boolean active, List<UUID> locationIds) {}

@@ -50,7 +50,7 @@ class VendorProfileController {
                           @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
                           @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,
                           @Size(max = 160) String managerName, @Size(max = 32) String managerPhone,
-                          LocalTime opensAt, LocalTime closesAt, Boolean delivers, @DecimalMin("0") BigDecimal deliveryFee,
+                          LocalTime opensAt, LocalTime closesAt, Boolean delivers, @DecimalMin("0") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal deliveryFee,
                           @Size(max = 500) String deliveryAreas, Boolean ownDrivers,
                           @DecimalMin("0.0") @DecimalMax("0.5") BigDecimal commissionRate,
                           String settlementCycle, @DecimalMin("0") BigDecimal minOrderAmount,
@@ -61,7 +61,7 @@ class VendorProfileController {
                              @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
                              @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,
                              @Size(max = 160) String managerName, @Size(max = 32) String managerPhone,
-                             String logoUrl, Boolean delivers, @DecimalMin("0") BigDecimal deliveryFee,
+                             String logoUrl, Boolean delivers, @DecimalMin("0") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal deliveryFee,
                              @Size(max = 500) String deliveryAreas, Boolean ownDrivers) {}
 
     record DriverRequest(@NotBlank String employeeId) {}

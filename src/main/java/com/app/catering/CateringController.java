@@ -38,7 +38,7 @@ class CateringController {
                      OffsetDateTime approvedAt, OffsetDateTime receivedAt, List<OfferView> offers) {}
 
     record CreateEvent(@NotBlank @Size(max = 160) String title, @NotNull LocalDate date, @Positive int headcount,
-                       @NotNull @DecimalMin("0.00") BigDecimal perPersonBudget) {}
+                       @NotNull @DecimalMin("0.00") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal perPersonBudget) {}
 
     record CreateOffer(@NotNull UUID vendorId, @NotNull @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal perPerson,
                        @Size(max = 1000) String menuSummary) {}
