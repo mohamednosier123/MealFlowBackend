@@ -68,10 +68,12 @@ class GroupOrderController {
 
     private final GroupOrderApi groups;
     private final CompanyApi company;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
-    GroupOrderController(GroupOrderApi groups, CompanyApi company) {
+    GroupOrderController(GroupOrderApi groups, CompanyApi company, org.springframework.jdbc.core.JdbcTemplate db) {
         this.groups = groups;
         this.company = company;
+        this.db = db;
     }
 
     @PostMapping
@@ -147,6 +149,61 @@ class GroupOrderController {
     GroupResponse confirm(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         UUID me = employee(jwt).id();
         return response(me, groups.confirm(TenantContext.require(), me, id));
+    }
+
+    record PaymentModeRequest(@NotBlank String mode) {}
+    record MemberDebt(UUID employeeId, String employeeName, java.math.BigDecimal cashShare, java.math.BigDecimal allowance,
+                      boolean paidToOrganizer) {}
+    record SettlementView(String paymentMode, java.math.BigDecimal total, java.math.BigDecimal organizerPaidToVendor,
+                          java.math.BigDecimal companyPaysVendor, java.util.List<MemberDebt> members) {}
+
+    /** Cash or deferred: who is out of pocket until the money lands. The organizer sets it before confirming. */
+    @PutMapping("/{id}/payment-mode")
+    GroupResponse setPaymentMode(@PathVariable UUID id, @Valid @RequestBody PaymentModeRequest r,
+                                 @AuthenticationPrincipal Jwt jwt) {
+        UUID tenant = TenantContext.require();
+        UUID me = employee(jwt).id();
+        String mode = r.mode().trim().toUpperCase();
+        if (!java.util.List.of("CASH", "DEFERRED").contains(mode))
+            throw new IllegalArgumentException("mode must be CASH or DEFERRED");
+        int changed = db.update("update ordering.group_orders set payment_mode=? where tenant_id=? and id=? and organizer_id=? "
+                + "and status not in ('CONFIRMED','CANCELLED')", mode, tenant, id, me);
+        if (changed == 0) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "Only the organizer can choose how an unconfirmed order is paid");
+        return response(me, groups.find(tenant, id).orElseThrow());
+    }
+
+    /** The money picture of a shared order: what each member owes the organizer, and who already handed it over. */
+    @GetMapping("/{id}/settlement")
+    SettlementView settlement(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        UUID tenant = TenantContext.require();
+        UUID me = employee(jwt).id();
+        groups.find(tenant, id).orElseThrow();
+        String mode = db.query("select payment_mode from ordering.group_orders where tenant_id=? and id=?",
+                (rs, n) -> rs.getString(1), tenant, id).stream().findFirst().orElse("DEFERRED");
+        java.util.List<MemberDebt> members = db.query("""
+                select e.id, e.full_name,
+                       coalesce((select sum(l.amount) from ledger.ledger_entries l where l.tenant_id=g.tenant_id and l.order_id=g.id
+                                  and l.employee_id=e.id and l.account='EMPLOYEE_RECEIVABLE'),0) cash_share,
+                       coalesce((select sum(l.amount) from ledger.ledger_entries l where l.tenant_id=g.tenant_id and l.order_id=g.id
+                                  and l.employee_id=e.id and l.account='COMPANY_SUBSIDY_EXPENSE'),0) allowance,
+                       coalesce((select m2.paid_to_owner_at is not null from ordering.group_order_members m2
+                                  where m2.group_order_id=g.id and m2.employee_id=e.id), false) paid
+                  from ordering.group_order_members m
+                  join ordering.group_orders g on g.id=m.group_order_id
+                  join company.employees e on e.id=m.employee_id and e.tenant_id=g.tenant_id
+                 where g.tenant_id=? and g.id=?
+                 order by e.full_name
+                """, (rs, n) -> new MemberDebt(rs.getObject(1, UUID.class), rs.getString(2), rs.getBigDecimal(3),
+                rs.getBigDecimal(4), rs.getBoolean(5)), tenant, id);
+        java.math.BigDecimal total = java.math.BigDecimal.ZERO, allowance = java.math.BigDecimal.ZERO;
+        for (MemberDebt m : members) {
+            total = total.add(m.cashShare() == null ? java.math.BigDecimal.ZERO : m.cashShare());
+            allowance = allowance.add(m.allowance() == null ? java.math.BigDecimal.ZERO : m.allowance());
+        }
+        java.math.BigDecimal bill = total.add(allowance);
+        return new SettlementView(mode, bill, "CASH".equals(mode) ? total : java.math.BigDecimal.ZERO,
+                "CASH".equals(mode) ? allowance : bill, members);
     }
 
     /** The organizer records that a member handed over their share. Safe to press twice. */

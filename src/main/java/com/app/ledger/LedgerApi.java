@@ -25,7 +25,7 @@ public interface LedgerApi {
     /** A confirmed shared order: every member's cash share on their wallet, and the bill credited to the organizer who paid it. */
     PostedTransaction postGroupOrderCharge(UUID tenantId, UUID groupOrderId, UUID organizerId, Money total,
                                            java.util.Map<UUID, Money> cashByMember, java.util.Map<UUID, Money> allowanceByMember,
-                                           UUID actorId, String idempotencyKey);
+                                           boolean cash, UUID actorId, String idempotencyKey);
 
     /** Charges an employee for a buffet reservation without applying a meal subsidy. */
     PostedTransaction postBuffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult allocation, UUID actorId, String idempotencyKey);

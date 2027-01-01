@@ -52,9 +52,9 @@ class LedgerService implements LedgerApi {
     @Override
     public PostedTransaction postGroupOrderCharge(UUID tenantId, UUID groupOrderId, UUID organizerId, com.app.shared.Money total,
                                                  java.util.Map<UUID, com.app.shared.Money> cashByMember,
-                                                 java.util.Map<UUID, com.app.shared.Money> allowanceByMember, UUID actorId, String key) {
+                                                 java.util.Map<UUID, com.app.shared.Money> allowanceByMember, boolean cash, UUID actorId, String key) {
         return post(tenantId, key, () -> com.app.ledger.domain.Postings.groupOrderCharge(tenantId, groupOrderId, organizerId, total,
-                cashByMember, allowanceByMember, actorId, key, Instant.now()));
+                cashByMember, allowanceByMember, cash, actorId, key, Instant.now()));
     }
 
     @Override

@@ -362,8 +362,11 @@ class GroupOrderService implements GroupOrderApi {
                 total = total.plus(sh.itemsTotal()).plus(sh.delivery());
             }
             if (total.isPositive()) {
+                // Who is out of pocket until the money lands: the organizer in cash, the company when deferred.
+                boolean cash = "CASH".equals(db.query("select payment_mode from ordering.group_orders where tenant_id=? and id=?",
+                        (rs, n) -> rs.getString(1), tenantId, order.id()).stream().findFirst().orElse("DEFERRED"));
                 transactionId = ledger.postGroupOrderCharge(tenantId, order.id(), order.organizerId(), total, cashByMember,
-                        allowanceByMember, actorId, "grp-" + order.id() + "-v" + version).transactionId();
+                        allowanceByMember, cash, actorId, "grp-" + order.id() + "-v" + version).transactionId();
             }
         }
         return order.withShares(shares).withCharge(version, transactionId);

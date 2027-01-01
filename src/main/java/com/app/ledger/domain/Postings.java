@@ -61,7 +61,7 @@ public final class Postings {
      */
     public static LedgerTransaction groupOrderCharge(UUID tenantId, UUID groupOrderId, UUID organizerId, Money total,
                                                      java.util.Map<UUID, Money> cashByMember,
-                                                     java.util.Map<UUID, Money> allowanceByMember, UUID actorId,
+                                                     java.util.Map<UUID, Money> allowanceByMember, boolean cash, UUID actorId,
                                                      String key, Instant at) {
         List<Leg> legs = new ArrayList<>();
         for (var e : cashByMember.entrySet()) {
@@ -70,9 +70,18 @@ public final class Postings {
         for (var e : allowanceByMember.entrySet()) {
             if (e.getValue() != null && e.getValue().isPositive()) legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, e.getKey(), groupOrderId, e.getValue()));
         }
-        if (total.isPositive()) legs.add(new Leg(VENDOR_PAYABLE, organizerId, groupOrderId, total.negate()));
+        if (total.isPositive()) {
+            if (cash) {
+                // The organizer paid the restaurant out of his own pocket, so the company owes him the bill.
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, organizerId, groupOrderId, total.negate()));
+            } else {
+                // The company pays the restaurant in its settlement; nobody is out of pocket.
+                legs.add(new Leg(VENDOR_PAYABLE, organizerId, groupOrderId, total.negate()));
+            }
+        }
         return build(tenantId, TransactionType.ORDER_CHARGE, key, groupOrderId, actorId, null, at, legs,
-                "Shared order: each member's share, and the bill the company owes the restaurant");
+                cash ? "Shared order: each member's share, and the bill the organizer paid"
+                     : "Shared order: each member's share, and the bill the company owes the restaurant");
     }
 
     /**
