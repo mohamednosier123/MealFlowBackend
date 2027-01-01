@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -58,7 +59,7 @@ class VendorSettlementController {
                           BigDecimal commissionRate, BigDecimal commission, BigDecimal net, int orderCount, String status,
                           String payoutReference, OffsetDateTime createdAt, OffsetDateTime paidAt) {}
 
-    private record Source(String type, UUID id, BigDecimal amount) {}
+    record Source(String type, UUID id, BigDecimal amount) {}
 
     private static final String CANDIDATES = """
             select 'ORDER' t, o.id, (o.items_total + case when exists (select 1 from delivery_assignments d where d.tenant_id=o.tenant_id and d.order_id=o.id and d.status='DELIVERED') then 0 else o.delivery_fee end) amt from ordering.orders o
@@ -112,6 +113,60 @@ class VendorSettlementController {
         }
         audit.record(actor, "VENDOR_SETTLEMENT_CREATED", "vendor_settlement", id.toString(), "{\"net\":\"" + p.net().toPlainString() + "\",\"orders\":" + sources.size() + "}");
         return get(id);
+    }
+
+    /**
+     * The restaurant's own statement. Same arithmetic as the admin preview, shown to the vendor itself: what it sold,
+     * what the platform's commission is, what its own people already paid in cash at the counter, and the one number
+     * that decides who pays whom - with the two ways that number can be settled.
+     */
+    record StatementLine(String key, String labelAr, BigDecimal amount) {}
+
+    record VendorStatement(UUID vendorId, String vendorName, LocalDate from, LocalDate to, BigDecimal totalOrders,
+                           BigDecimal commission, BigDecimal cashCollected, BigDecimal net, String position, int orderCount,
+                           List<StatementLine> lines, String paymentNote, List<SettlementView> settlements) {}
+
+    @GetMapping("/mine")
+    @PreAuthorize("hasAnyRole('VENDOR_MANAGER','COMPANY_ADMIN','FINANCE_ADMIN')")
+    @Transactional(readOnly = true)
+    VendorStatement mine(@RequestParam LocalDate from, @RequestParam LocalDate to,
+                         @RequestParam(defaultValue = "0.1") BigDecimal commissionRate,
+                         @RequestParam(required = false) UUID vendorId,
+                         org.springframework.security.core.Authentication auth) {
+        UUID tenant = TenantContext.require();
+        java.util.Set<UUID> mine = myVendors(tenant, auth);
+        if (mine.isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No restaurant is linked to this account");
+        if (vendorId != null && !mine.contains(vendorId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This restaurant is not yours");
+        UUID vendor = vendorId != null ? vendorId : mine.iterator().next();
+        PeriodRequest period = new PeriodRequest(vendor, from, to, commissionRate);
+        String name = vendorName(tenant, vendor);
+        Preview p = toPreview(tenant, period, name, candidates(tenant, period));
+        List<StatementLine> lines = List.of(
+                new StatementLine("TOTAL_ORDERS", "إجمالي طلباتك في الفترة", p.gross()),
+                new StatementLine("COMMISSION", "عمولة المنصة", p.commission()),
+                new StatementLine("CASH_COLLECTED", "اللي قبضته كاش من الموظفين", p.cashCollected()),
+                new StatementLine("NET", p.net().signum() < 0 ? "عليك للمنصة" : "لك عند المنصة", p.net().abs()));
+        String note = p.net().signum() < 0
+                ? "المبلغ اللي عليك يتحوّل تحويل بنكي أو إنستاباي، أو يتخصم من التسوية الجاية."
+                : "المبلغ اللي لك بيتحوّل في التسوية، أو بيتخصم من أي مبلغ عليك.";
+        List<SettlementView> settlements = db.query("""
+                select * from vendor_settlements where tenant_id=? and vendor_id=? and period_start>=? and period_end<=?
+                order by created_at desc limit 50
+                """, this::map, tenant, vendor, from, to);
+        return new VendorStatement(vendor, name, from, to, p.gross(), p.commission(), p.cashCollected(), p.net(),
+                p.position(), p.orderCount(), lines, note, settlements);
+    }
+
+    /** A restaurant manager sees only their own restaurants; the company sees all of them. */
+    private java.util.Set<UUID> myVendors(UUID tenant, org.springframework.security.core.Authentication auth) {
+        boolean manager = auth.getAuthorities().stream().anyMatch(a -> "ROLE_VENDOR_MANAGER".equals(a.getAuthority()));
+        boolean admin = auth.getAuthorities().stream().anyMatch(a -> "ROLE_COMPANY_ADMIN".equals(a.getAuthority()) || "ROLE_FINANCE_ADMIN".equals(a.getAuthority()));
+        if (!manager || admin) return new java.util.HashSet<>(db.query("select id from vendor.vendors where tenant_id=?", (rs, n) -> rs.getObject(1, UUID.class), tenant));
+        UUID employee = db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, UUID.fromString(auth.getName())).stream().findFirst().orElse(null);
+        if (employee == null) return java.util.Set.of();
+        return new java.util.HashSet<>(db.query("select vendor_id from vendor.vendor_managers where tenant_id=? and employee_id=?",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, employee));
     }
 
     @GetMapping
@@ -209,7 +264,7 @@ class VendorSettlementController {
         return new ResponseStatusException(HttpStatus.CONFLICT, "Settlement " + id + " is not " + expected);
     }
 
-    private List<Source> candidates(UUID tenant, PeriodRequest r) {
+    List<Source> candidates(UUID tenant, PeriodRequest r) {
         if (r.to().isBefore(r.from())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The period end is before its start");
         Timestamp from = Timestamp.from(r.from().atStartOfDay(zone).toInstant());
         Timestamp to = Timestamp.from(r.to().plusDays(1).atStartOfDay(zone).toInstant());
@@ -217,7 +272,7 @@ class VendorSettlementController {
                 tenant, r.vendorId(), from, to, tenant, r.vendorId(), from, to);
     }
 
-    private Preview toPreview(UUID tenant, PeriodRequest r, String vendorName, List<Source> sources) {
+    Preview toPreview(UUID tenant, PeriodRequest r, String vendorName, List<Source> sources) {
         BigDecimal gross = sources.stream().map(Source::amount).reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2, RoundingMode.HALF_EVEN);
         BigDecimal commission = gross.multiply(r.commissionRate()).setScale(2, RoundingMode.HALF_EVEN);
         // Cash the restaurant already took at the counter is not money the company owes it; it is subtracted here and
@@ -236,7 +291,7 @@ class VendorSettlementController {
                 cashCollected, net, net.signum() < 0 ? "VENDOR_OWES" : "VENDOR_OWED", sources.size());
     }
 
-    private String vendorName(UUID tenant, UUID vendorId) {
+    String vendorName(UUID tenant, UUID vendorId) {
         return db.query("select name from vendor.vendors where tenant_id=? and id=?", (rs, n) -> rs.getString(1), tenant, vendorId).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vendor not found"));
     }
