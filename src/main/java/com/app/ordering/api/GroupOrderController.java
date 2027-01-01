@@ -46,7 +46,7 @@ class GroupOrderController {
     private static final Map<String, OrderAction> ACTIONS = Map.of("accept", OrderAction.ACCEPT, "reject", OrderAction.REJECT,
             "prepare", OrderAction.PREPARE, "ready", OrderAction.MARK_READY, "deliver", OrderAction.DELIVER, "cancel", OrderAction.CANCEL);
 
-    record CreateRequest(@NotNull UUID vendorId, String title, Instant closesAt) {}
+    record GroupOrderCreateRequest(@NotNull UUID vendorId, String title, Instant closesAt) {}
     record JoinRequest(@NotBlank String code) {}
     record InviteRequest(@NotNull UUID employeeId) {}
     record ItemRequest(@NotNull UUID itemId, @PositiveOrZero int quantity, List<UUID> optionIds) {}
@@ -78,7 +78,7 @@ class GroupOrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    GroupResponse create(@Valid @RequestBody CreateRequest r, @AuthenticationPrincipal Jwt jwt) {
+    GroupResponse create(@Valid @RequestBody GroupOrderCreateRequest r, @AuthenticationPrincipal Jwt jwt) {
         UUID me = employee(jwt).id();
         return response(me, groups.create(TenantContext.require(), me, r.vendorId(), r.title(),r.closesAt()));
     }

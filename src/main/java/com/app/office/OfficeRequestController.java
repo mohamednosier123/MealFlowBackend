@@ -42,7 +42,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/office")
 class OfficeRequestController {
 
-    record CreateRequest(@NotBlank @Size(max = 160) String name, @Size(max = 800) String description, @Min(1) @Max(1000) int quantity, @Size(max = 500) String photoUrl,
+    record OfficeRequestCreateRequest(@NotBlank @Size(max = 160) String name, @Size(max = 800) String description, @Min(1) @Max(1000) int quantity, @Size(max = 500) String photoUrl,
                          @Size(max = 500) String note, @NotNull UUID locationId, @Size(max = 300) String locationNote, @NotNull String paymentMethod, @Size(max = 120) String idempotencyKey) {}
     record QuotationRequest(@NotNull @PositiveOrZero BigDecimal total, @Size(max = 300) String note, @Size(max = 300) String alternative) {}
     record ApproveRequest(@NotNull UUID quotationId) {}
@@ -69,7 +69,7 @@ class OfficeRequestController {
 
     @PostMapping("/requests")
     @Transactional
-    ResponseEntity<RequestView> create(@Valid @RequestBody CreateRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    ResponseEntity<RequestView> create(@Valid @RequestBody OfficeRequestCreateRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.caller(jwt, auth);
         var settings = s.requireEnabled(c.tenant());
         String method = s.requirePaymentMethod(settings, r.paymentMethod());

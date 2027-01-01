@@ -41,7 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/office")
 class OfficeSubscriptionController {
 
-    record CreateRequest(@NotNull UUID productId, @NotBlank @Size(max = 160) String vendorName, @Min(1) @Max(10000) int quantity,
+    record OfficeSubscriptionCreateRequest(@NotNull UUID productId, @NotBlank @Size(max = 160) String vendorName, @Min(1) @Max(10000) int quantity,
                          @NotNull @DecimalMin("0") BigDecimal unitPrice, @Min(1) @Max(28) int deliveryDay, @NotNull UUID locationId,
                          UUID providerEmployeeId, @Size(max = 500) String note, LocalDate startsOn, LocalDate endsOn) {}
 
@@ -83,7 +83,7 @@ class OfficeSubscriptionController {
     @PostMapping("/admin/subscriptions")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
-    SubscriptionView create(@Valid @RequestBody CreateRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    SubscriptionView create(@Valid @RequestBody OfficeSubscriptionCreateRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.admin(jwt, auth);
         s.requireEnabled(c.tenant());
         s.requireLocation(c.tenant(), r.locationId());
