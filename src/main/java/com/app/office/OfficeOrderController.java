@@ -222,6 +222,9 @@ class OfficeOrderController {
         } else if (!c.admin() && !visible(c, id)) {
             throw new NotFoundException("Order not found");
         }
+        // Two people confirm the same handover: the office boy marks it delivered and the employee taps "I got it". The
+        // second press is the same fact, not a conflict, so it answers with the order as it stands.
+        if (from.equals(to)) return load(c.tenant(), id);
         if (!OfficeRules.orderMove(from, to, actor)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
 
         db.update("update office.orders set status=?, provider_employee_id=case when ?='ACCEPTED' then ? else provider_employee_id end, reject_reason=case when ?='REJECTED' then ? else reject_reason end,"

@@ -189,10 +189,12 @@ class DeliveryController {
                 (rs,n)->rs.getString(1),tenant,deliveryId,driver).stream().findFirst().orElse(null);
         }
         final String status=wanted;
+        // The driver's app presses what actually happened, not the whole path: he can pick up and then hand over, and
+        // the steps in between are detail the pool records when they are reported, never a gate on the handover.
         boolean allowed=switch(current){
-            case "ASSIGNED" -> status.equals("PICKED_UP")||status.equals("FAILED");
-            case "PICKED_UP" -> status.equals("EN_ROUTE")||status.equals("FAILED");
-            case "EN_ROUTE" -> status.equals("ARRIVED")||status.equals("FAILED");
+            case "ASSIGNED" -> status.equals("PICKED_UP")||status.equals("DELIVERED")||status.equals("FAILED");
+            case "PICKED_UP" -> status.equals("EN_ROUTE")||status.equals("ARRIVED")||status.equals("DELIVERED")||status.equals("FAILED");
+            case "EN_ROUTE" -> status.equals("ARRIVED")||status.equals("DELIVERED")||status.equals("FAILED");
             case "ARRIVED" -> status.equals("DELIVERED")||status.equals("FAILED");
             default -> false;
         };

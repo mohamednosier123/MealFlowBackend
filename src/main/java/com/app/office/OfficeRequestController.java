@@ -314,6 +314,8 @@ class OfficeRequestController {
     }
 
     private void move(OfficeSupport.Caller c, Locked r, String to, OfficeRules.Actor actor, String note) {
+        // The same handover confirmed twice is not a conflict: the second press answers with the request as it stands.
+        if (r.status().equals(to)) return;
         if (!OfficeRules.requestMove(r.status(), to, actor)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> " + to);
         if (actor != OfficeRules.Actor.EMPLOYEE) db.update("update office.requests set provider_employee_id=? where tenant_id=? and id=?", c.employeeId(), c.tenant(), r.id());
         setStatus(c, r.id(), r.status(), to, note);

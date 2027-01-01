@@ -114,7 +114,15 @@ class LedgerService implements LedgerApi {
         record Split(Money orders, Money buffet, Money group, Money ordersTotal, Money ordersPaidCash) {}
         Split split = db.query("""
                 select
-                  coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.orders o where o.id=en.order_id and o.tenant_id=en.tenant_id) then en.amount else 0 end),0),
+                  coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.orders o where o.id=en.order_id and o.tenant_id=en.tenant_id) then en.amount
+                                    -- A cancelled order gives the money back: its reversal belongs to the orders bucket too,
+                                    -- or the person keeps reading a debt for an order they cancelled.
+                                    when en.transaction_type='CANCELLATION_ADJUSTMENT'
+                                         and exists (select 1 from ordering.orders oo where oo.id=en.order_id and oo.tenant_id=en.tenant_id)
+                                         and exists (select 1 from ledger.ledger_transactions t
+                                                       join ledger.ledger_entries orig on orig.transaction_id=t.reverses_transaction_id
+                                                      where t.id=en.transaction_id and orig.order_id=en.order_id and orig.transaction_type='ORDER_CHARGE')
+                                    then en.amount else 0 end),0),
                   coalesce(sum(case when en.transaction_type='BUFFET_CHARGE'
                                      or (en.transaction_type='ORDER_CHARGE' and exists (select 1 from buffet_reservations r where r.id=en.order_id and r.tenant_id=en.tenant_id))
                                      or (en.transaction_type='CASH_COLLECTION' and exists (select 1 from buffet_reservations r where r.id=en.order_id and r.tenant_id=en.tenant_id))
@@ -125,7 +133,13 @@ class LedgerService implements LedgerApi {
                                              join ledger.ledger_entries o on o.transaction_id=t.reverses_transaction_id
                                             where t.id=en.transaction_id and o.order_id=en.order_id and o.transaction_type='BUFFET_CHARGE'))
                                    then en.amount else 0 end),0),
-                  coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then en.amount else 0 end),0),
+                  coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then en.amount
+                                    when en.transaction_type='CANCELLATION_ADJUSTMENT'
+                                         and exists (select 1 from ordering.group_orders gg where gg.id=en.order_id and gg.tenant_id=en.tenant_id)
+                                         and exists (select 1 from ledger.ledger_transactions t
+                                                       join ledger.ledger_entries orig on orig.transaction_id=t.reverses_transaction_id
+                                                      where t.id=en.transaction_id and orig.order_id=en.order_id and orig.transaction_type='ORDER_CHARGE')
+                                    then en.amount else 0 end),0),
                   coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
                               and o.status not in ('CANCELLED','REJECTED','SHARED')),0),
                   coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
