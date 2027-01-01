@@ -29,7 +29,13 @@ class OfficeReportController {
     record LowStockRow(UUID productId, String product, int stockQty, int minStock) {}
     record BalanceRow(UUID employeeId, String fullName, BigDecimal balance) {}
     record CollectionRow(LocalDate day, BigDecimal collected, int payments) {}
-    record ProviderRow(UUID employeeId, String fullName, int completed, int cancelled, int rejected, BigDecimal sales, Double avgPrepMinutes, Double avgDeliveryMinutes) {}
+    /**
+     * What one office boy handed to employees, in the two kinds the company pays for: the things it gives away (tea,
+     * sugar), and the things an employee took on the company's tab and the company will settle. His own trading and the
+     * cash in his hand are his business, not the company's report.
+     */
+    record ProviderRow(UUID employeeId, String fullName, int completed, int cancelled, int rejected, int companyFreeItems, BigDecimal companyDeferred,
+                       Double avgPrepMinutes, Double avgDeliveryMinutes) {}
     record RequestStats(int total, int delivered, int rejectedOrUnavailable, int cancelled, int open, Double fulfilmentRate) {}
     /** What the coffee and water contracts put into the pantry this period, and what they cost the company. */
     record SubscriptionLine(String product, String vendor, int contracted, int delivered, BigDecimal invoiced) {}
@@ -71,11 +77,22 @@ class OfficeReportController {
                 (rs, n) -> new BalanceRow((UUID) rs.getObject(1), rs.getString(2), OfficeSupport.money(rs.getBigDecimal(3))), t);
         var collections = db.query("select (created_at at time zone ?)::date,coalesce(sum(amount),0),count(*) from office.payments where tenant_id=? and method<>'IMMEDIATE' and created_at>=? and created_at<? group by 1 order by 1",
                 (rs, n) -> new CollectionRow(rs.getObject(1, LocalDate.class), OfficeSupport.money(rs.getBigDecimal(2)), rs.getInt(3)), zone.getId(), t, a, b);
+        // The things the company gives away that he handed over: free catalogue items, and free requests he bought.
+        java.util.Map<UUID, Integer> freeRequests = new java.util.HashMap<>();
+        db.query("select r.provider_employee_id,count(*) from office.requests r where r.tenant_id=? and r.free and r.status='DELIVERED' and r.delivered_at>=? and r.delivered_at<? group by 1",
+                rs -> { freeRequests.put(rs.getObject(1, UUID.class), rs.getInt(2)); }, t, a, b);
         var providers = db.query("select p.employee_id,e.full_name,count(*) filter (where o.status='DELIVERED'),count(*) filter (where o.status='CANCELLED'),count(*) filter (where o.status='REJECTED'),"
-                        + "coalesce(sum(o.total) filter (where o.status='DELIVERED'),0),avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),"
+                        + "coalesce(sum((select count(*) from office.order_items i join office.products pr on pr.id=i.product_id where i.order_id=o.id and pr.free)) filter (where o.status='DELIVERED'),0),"
+                        + "coalesce(sum(o.total) filter (where o.status='DELIVERED' and o.payment_method='TAB'),0),"
+                        + "avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),"
                         + "avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) from office.orders o "
-                        + "join office.providers p on p.employee_id=o.provider_employee_id join company.employees e on e.id=p.employee_id where o.tenant_id=? and o.created_at>=? and o.created_at<? group by p.employee_id,e.full_name order by 6 desc",
-                (rs, n) -> new ProviderRow((UUID) rs.getObject(1), rs.getString(2), rs.getInt(3), rs.getInt(4), rs.getInt(5), OfficeSupport.money(rs.getBigDecimal(6)), dbl(rs, 7), dbl(rs, 8)), t, a, b);
+                        + "join office.providers p on p.employee_id=o.provider_employee_id join company.employees e on e.id=p.employee_id where o.tenant_id=? and o.created_at>=? and o.created_at<? group by p.employee_id,e.full_name order by 7 desc",
+                (rs, n) -> {
+                    UUID id = (UUID) rs.getObject(1);
+                    int free = rs.getInt(6) + freeRequests.getOrDefault(id, 0);
+                    return new ProviderRow(id, rs.getString(2), rs.getInt(3), rs.getInt(4), rs.getInt(5), free,
+                            OfficeSupport.money(rs.getBigDecimal(7)), dbl(rs, 8), dbl(rs, 9));
+                }, t, a, b);
         var rq = db.query("select count(*),count(*) filter (where status='DELIVERED'),count(*) filter (where status in ('REJECTED','UNAVAILABLE')),count(*) filter (where status='CANCELLED'),"
                         + "count(*) filter (where status not in ('DELIVERED','REJECTED','UNAVAILABLE','CANCELLED')) from office.requests where tenant_id=? and created_at>=? and created_at<?",
                 (rs, n) -> {
@@ -130,7 +147,7 @@ class OfficeReportController {
         r.lowStock().forEach(l -> csv.append("low_stock,").append(q(l.product())).append(",,").append(l.stockQty()).append(",").append(l.minStock()).append('\n'));
         r.outstandingBalances().forEach(b -> csv.append("owed,").append(q(b.fullName())).append(",,").append(0).append(",").append(b.balance()).append('\n'));
         r.collections().forEach(col -> csv.append("collected,").append(col.day()).append(",,").append(col.payments()).append(",").append(col.collected()).append('\n'));
-        r.providers().forEach(pv -> csv.append("provider,").append(q(pv.fullName())).append(",,").append(pv.completed()).append(",").append(pv.sales()).append('\n'));
+        r.providers().forEach(pv -> csv.append("provider,").append(q(pv.fullName())).append(",company_items,").append(pv.companyFreeItems()).append(",").append(pv.companyDeferred()).append('\n'));
         byte[] bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
         byte[] body = csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] out = new byte[bom.length + body.length];

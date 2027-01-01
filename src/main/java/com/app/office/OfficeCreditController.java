@@ -135,7 +135,12 @@ class OfficeCreditController {
                 (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getBigDecimal(4)}, c.tenant(), id)
                 .stream().findFirst().orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
         if (!c.admin() && !c.employeeId().equals((UUID) row[1])) throw new com.app.shared.NotFoundException("Credit not found");
-        if (!"DUE".equals(row[2])) throw new com.app.shared.ConflictException("ALREADY_PAID");
+        // The money is either in his hand or it is not. A second press answers with the row as it stands: it is the same
+        // fact, not a mistake, and there is nothing left to record.
+        if (!"DUE".equals(row[2])) {
+            return db.query(SELECT + "where c.tenant_id=? and c.id=?", this::row, c.tenant(), id).stream().findFirst()
+                    .orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
+        }
         db.update("update office.provider_credit set status='PAID',paid_at=now(),recorded_by=? where tenant_id=? and id=?", c.userId(), c.tenant(), id);
         s.audit(c, "OFFICE_PROVIDER_CREDIT_PAID", "OFFICE_CREDIT", id, "{\"amount\":\"" + ((BigDecimal) row[3]).toPlainString() + "\"}");
         s.notify(c.tenant(), List.of((UUID) row[0]), "Payment received", "تم استلام الدفعة",
