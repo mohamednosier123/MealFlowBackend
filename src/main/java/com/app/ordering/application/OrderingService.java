@@ -182,22 +182,18 @@ class OrderingService implements OrderingApi {
         Computed c = compute(tenantId, employeeId, cmd);
         ParticipantAllocation mine = c.allocated().lines().get(0);
 
-        // prepaid company: he can only spend money he already has on the wallet, so the company never carries his share
-        if (paymentModes.mode(tenantId) == com.app.ledger.application.PaymentModeService.PaymentMode.PREPAID) {
-            var wallet = ledger.wallet(tenantId, employeeId, ZonedDateTime.now(zone));
-            java.math.BigDecimal balance = wallet.amountPaid().minus(wallet.totalSpending()).amount();
-            if (balance.compareTo(mine.employeePays().amount()) < 0) {
-                throw new com.app.shared.DomainException("PREPAID_BALANCE: " + mine.employeePays()
-                        + " is more than the wallet balance " + balance + "; top up the wallet first");
-            }
-        }
+        // Cash or deferred: the order says how it was paid, and the company setting only supplies the default.
+        String paymentMode = cmd.paymentMode() == null || cmd.paymentMode().isBlank()
+                ? paymentModes.mode(tenantId).name() : cmd.paymentMode().trim().toUpperCase();
+        boolean cash = "CASH".equals(paymentMode);
 
         UUID orderId = UUID.randomUUID();
-        PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), employeeId, "order-" + orderId);
+        PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), cash, employeeId, "order-" + orderId);
         Order order = orders.save(new Order(orderId, tenantId, employeeId, c.vendor().id(), c.vendor().name(), OrderStatus.SUBMITTED,
                 PaymentStatus.UNPAID, c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),
                 cmd.note(), idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey, charge.transactionId(), Instant.now(), null,
                 cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor(), c.vendor().prepMinutes()));
+        db.update("update ordering.orders set payment_mode=? where tenant_id=? and id=?", paymentMode, tenantId, orderId);
         recordHistory(tenantId, orderId, OrderStatus.SUBMITTED, employeeId, null);
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED));
         return view(tenantId, order);
@@ -255,14 +251,16 @@ class OrderingService implements OrderingApi {
         }
         // The vendor cannot change on an edit: the food is already that kitchen's job.
         PlaceOrderCommand same = new PlaceOrderCommand(order.vendorId(), cmd.lines(), cmd.note(),
-                order.deliveryLatitude(), order.deliveryLongitude(), order.deliveryLabel(), order.deliveryNote(), order.scheduledFor());
+                order.deliveryLatitude(), order.deliveryLongitude(), order.deliveryLabel(), order.deliveryNote(), order.scheduledFor(), null);
         Computed c = compute(tenantId, employeeId, same);
         ParticipantAllocation mine = c.allocated().lines().get(0);
         if (order.ledgerTransactionId() != null) {
             ledger.reverse(tenantId, order.ledgerTransactionId(), com.app.ledger.TransactionType.CORRECTION, employeeId,
                     "edit-" + orderId + "-" + java.util.UUID.randomUUID());
         }
-        PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), employeeId,
+        boolean cashEdit = "CASH".equals(db.query("select payment_mode from ordering.orders where tenant_id=? and id=?",
+                (rs, n) -> rs.getString(1), tenantId, orderId).stream().findFirst().orElse("DEFERRED"));
+        PostedTransaction charge = ledger.postOrderCharge(tenantId, orderId, c.allocated(), cashEdit, employeeId,
                 "edit-" + orderId + "-" + java.util.UUID.randomUUID());
         Order saved = orders.save(new Order(order.id(), tenantId, employeeId, order.vendorId(), order.vendorName(), order.status(),
                 order.paymentStatus(), c.lines(), c.itemsTotal(), c.vendor().deliveryFee(), mine.companySubsidy(), mine.employeePays(),

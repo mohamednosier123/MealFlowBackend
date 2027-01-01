@@ -43,14 +43,24 @@ public final class Postings {
         return build(tenantId, TransactionType.BUFFET_CHARGE, key, reservationId, actorId, null, at, legs, "Buffet reservation charge");
     }
 
-    public static LedgerTransaction orderCharge(UUID tenantId, UUID orderId, AllocationResult a, UUID actorId, String key, Instant at) {
+    public static LedgerTransaction orderCharge(UUID tenantId, UUID orderId, AllocationResult a, boolean cash, UUID actorId, String key, Instant at) {
         List<Leg> legs = new ArrayList<>();
         for (ParticipantAllocation l : a.lines()) {
-            legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), orderId, l.employeePays()));
-            legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), orderId, l.companySubsidy()));
-            legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), orderId, l.subtotal().negate()));
+            if (cash) {
+                // He paid the vendor at the counter: the money is recorded so his spending is visible, and the same
+                // amount is booked as collected, so nothing stays owed. The company owes the vendor the allowance only.
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), orderId, l.employeePays()));
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), orderId, l.employeePays().negate()));
+                legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), orderId, l.companySubsidy()));
+                legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), orderId, l.companySubsidy().negate()));
+            } else {
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), orderId, l.employeePays()));
+                legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), orderId, l.companySubsidy()));
+                legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), orderId, l.subtotal().negate()));
+            }
         }
-        return build(tenantId, TransactionType.ORDER_CHARGE, key, orderId, actorId, null, at, legs, "Order charge");
+        return build(tenantId, TransactionType.ORDER_CHARGE, key, orderId, actorId, null, at, legs,
+                cash ? "Order charge: paid in cash at the counter" : "Order charge: deferred to the company");
     }
 
     /**

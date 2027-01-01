@@ -69,7 +69,7 @@ class LedgerDomainTests {
     void orderChargeIsBalancedAndMatchesTheAllocation() {
         UUID[] ids = fiveIds();
         UUID order = UUID.randomUUID();
-        LedgerTransaction tx = Postings.orderCharge(TENANT, order, breakfast(ids), ACTOR, key(), NOW);
+        LedgerTransaction tx = Postings.orderCharge(TENANT, order, breakfast(ids), false, ACTOR, key(), NOW);
 
         Money sum = Money.zero(Money.EGP);
         for (LedgerEntry e : tx.entries()) sum = sum.plus(e.amount());
@@ -114,7 +114,7 @@ class LedgerDomainTests {
     void cashCollectionMovesMoneyFromTheEmployeeToTheCollector() {
         UUID[] ids = fiveIds();
         UUID organizer = ids[4];
-        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), ACTOR, key(), NOW);
+        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), false, ACTOR, key(), NOW);
         LedgerTransaction cash = Postings.payment(TENANT, ids[0], charge.orderId(), egp("50"), PaymentChannel.CASH, organizer, ACTOR, key(), NOW);
 
         assertEquals(TransactionType.CASH_COLLECTION, cash.type());
@@ -127,7 +127,7 @@ class LedgerDomainTests {
     @Test
     void settlingTheVendorClearsThePayable() {
         UUID[] ids = fiveIds();
-        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), ACTOR, key(), NOW);
+        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), false, ACTOR, key(), NOW);
         LedgerTransaction cash = Postings.payment(TENANT, ids[0], charge.orderId(), egp("74"), PaymentChannel.CASH, ids[4], ACTOR, key(), NOW);
         LedgerTransaction settle = Postings.vendorSettlement(TENANT, charge.orderId(), egp("550"), LedgerAccount.CASH_ON_HAND, ids[4], ACTOR, key(), NOW);
         assertEquals(egp("0"), sumOn(LedgerAccount.VENDOR_PAYABLE, List.of(charge, settle)));
@@ -137,7 +137,7 @@ class LedgerDomainTests {
     @Test
     void cancellationReversesEverythingExactlyAndALaterRefundZeroesTheEmployee() {
         UUID[] ids = fiveIds();
-        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), ACTOR, key(), NOW);
+        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), false, ACTOR, key(), NOW);
         LedgerTransaction cash = Postings.payment(TENANT, ids[0], charge.orderId(), egp("74"), PaymentChannel.CASH, ids[4], ACTOR, key(), NOW);
         LedgerTransaction cancel = Postings.reversal(charge, TransactionType.CANCELLATION_ADJUSTMENT, ACTOR, key(), NOW);
 
@@ -157,7 +157,7 @@ class LedgerDomainTests {
     @Test
     void onlyReversalReasonsAreAccepted() {
         UUID[] ids = fiveIds();
-        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), ACTOR, key(), NOW);
+        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), breakfast(ids), false, ACTOR, key(), NOW);
         assertThrows(DomainException.class, () -> Postings.reversal(charge, TransactionType.REFUND, ACTOR, key(), NOW));
     }
 
@@ -172,9 +172,9 @@ class LedgerDomainTests {
         Instant lastMonth = ZonedDateTime.of(2026, 10, 20, 9, 0, 0, 0, CAIRO).toInstant();
         Instant earlierThisMonth = ZonedDateTime.of(2026, 11, 2, 9, 0, 0, 0, CAIRO).toInstant();
         List<LedgerTransaction> txs = List.of(
-                Postings.orderCharge(TENANT, UUID.randomUUID(), small, ACTOR, key(), lastMonth),
-                Postings.orderCharge(TENANT, UUID.randomUUID(), small, ACTOR, key(), earlierThisMonth),
-                Postings.orderCharge(TENANT, UUID.randomUUID(), small, ACTOR, key(), NOW));
+                Postings.orderCharge(TENANT, UUID.randomUUID(), small, false, ACTOR, key(), lastMonth),
+                Postings.orderCharge(TENANT, UUID.randomUUID(), small, false, ACTOR, key(), earlierThisMonth),
+                Postings.orderCharge(TENANT, UUID.randomUUID(), small, false, ACTOR, key(), NOW));
 
         AllowancePolicy policy = new AllowancePolicy(null, egp("100"), egp("30"), egp("25"));
         RemainingAllowance r = AllowanceCalculator.remaining(policy, about(employee, txs), ZonedDateTime.ofInstant(NOW, CAIRO));
@@ -188,7 +188,7 @@ class LedgerDomainTests {
         UUID employee = UUID.randomUUID();
         AllocationResult big = new AllocationEngine().allocate(new AllocationRequest(Money.EGP,
                 List.of(new Participant(employee, egp("500"), 1)), null, null, null, SharedAmount.of(egp("200"), AllocationRule.EQUAL)));
-        LedgerTransaction tx = Postings.orderCharge(TENANT, UUID.randomUUID(), big, ACTOR, key(), NOW);
+        LedgerTransaction tx = Postings.orderCharge(TENANT, UUID.randomUUID(), big, false, ACTOR, key(), NOW);
         ZonedDateTime at = ZonedDateTime.ofInstant(NOW, CAIRO);
         assertEquals(egp("0"), AllowanceCalculator.remaining(new AllowancePolicy(null, egp("100"), null, null), about(employee, List.of(tx)), at).monthly());
         assertEquals(null, AllowanceCalculator.remaining(null, about(employee, List.of(tx)), at).monthly());
@@ -199,7 +199,7 @@ class LedgerDomainTests {
         UUID employee = UUID.randomUUID();
         AllocationResult one = new AllocationEngine().allocate(new AllocationRequest(Money.EGP,
                 List.of(new Participant(employee, egp("100"), 1)), null, null, null, SharedAmount.of(egp("30"), AllocationRule.EQUAL)));
-        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), one, ACTOR, key(), NOW);
+        LedgerTransaction charge = Postings.orderCharge(TENANT, UUID.randomUUID(), one, false, ACTOR, key(), NOW);
         LedgerTransaction cancel = Postings.reversal(charge, TransactionType.CANCELLATION_ADJUSTMENT, ACTOR, key(), NOW);
         RemainingAllowance r = AllowanceCalculator.remaining(new AllowancePolicy(null, egp("100"), null, null),
                 about(employee, List.of(charge, cancel)), ZonedDateTime.ofInstant(NOW, CAIRO));
@@ -218,7 +218,7 @@ class LedgerDomainTests {
             for (int step = 0; step < 12; step++) {
                 int action = random.nextInt(4);
                 if (action == 0 || charges.isEmpty()) {
-                    LedgerTransaction c = Postings.orderCharge(TENANT, UUID.randomUUID(), randomOrder(ids, random), ACTOR, key(), NOW);
+                    LedgerTransaction c = Postings.orderCharge(TENANT, UUID.randomUUID(), randomOrder(ids, random), false, ACTOR, key(), NOW);
                     charges.add(c);
                     txs.add(c);
                 } else if (action == 1) {

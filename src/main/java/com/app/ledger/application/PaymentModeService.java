@@ -7,14 +7,14 @@ import org.springframework.stereotype.Service;
 /**
  * How the company settles an employee's share of an order.
  *
- * CREDIT is the way the app has always worked: the employee's share is booked on his account and settled later.
- * PREPAID means he can only order with money he already has on his wallet, so the company never carries a balance for him.
+ * DEFERRED is the default: the employee's share is booked on his account and settled at the end of the week or month.
+ * CASH means he paid the vendor at the counter, so nothing is booked against him.
  * The setting belongs to the company, not to one person, and the default is CREDIT so an existing company is unchanged.
  */
 @Service
 public class PaymentModeService {
 
-    public enum PaymentMode { CREDIT, PREPAID }
+    public enum PaymentMode { CASH, DEFERRED }
 
     private final JdbcTemplate db;
 
@@ -25,7 +25,7 @@ public class PaymentModeService {
     public PaymentMode mode(UUID tenantId) {
         String value = db.query("select payment_mode from ledger.company_payment_settings where tenant_id=?",
                 (rs, n) -> rs.getString(1), tenantId).stream().findFirst().orElse(null);
-        return value == null ? PaymentMode.CREDIT : PaymentMode.valueOf(value);
+        return value == null ? PaymentMode.DEFERRED : PaymentMode.valueOf(value);
     }
 
     public PaymentMode setMode(UUID tenantId, PaymentMode mode) {

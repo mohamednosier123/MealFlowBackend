@@ -12,7 +12,7 @@ import java.util.UUID;
  * returns the original transaction and writes nothing. Participant ids in allocations are employee ids.
  */
 public interface LedgerApi {
-    PostedTransaction postOrderCharge(UUID tenantId, UUID orderId, AllocationResult allocation, UUID actorId, String idempotencyKey);
+    PostedTransaction postOrderCharge(UUID tenantId, UUID orderId, AllocationResult allocation, boolean cash, UUID actorId, String idempotencyKey);
 
     /**
      * A confirmed shared order: the members' allowances are the company's expense and the company owes that total to the

@@ -163,13 +163,6 @@ class BuffetController {
         com.app.shared.Money employeePays=(com.app.shared.Money)priced[2], companySubsidy=(com.app.shared.Money)priced[3];
         java.time.ZonedDateTime now=(java.time.ZonedDateTime)priced[4];
 
-        if(paymentModes.mode(tenant)==com.app.ledger.application.PaymentModeService.PaymentMode.PREPAID) {
-            var wallet=ledger.wallet(tenant,employee,now);
-            BigDecimal balance=wallet.amountPaid().minus(wallet.totalSpending()).amount();
-            if(balance.compareTo(employeePays.amount())<0)
-                throw new com.app.shared.DomainException("PREPAID_BALANCE: "+employeePays+" is more than the wallet balance "+balance);
-        }
-
         UUID rid=UUID.randomUUID();
         db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount,company_subsidy,employee_pays) values(?,?,?,?,?,?,?,?,?)",
             rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount());

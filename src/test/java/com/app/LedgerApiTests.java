@@ -58,8 +58,8 @@ class LedgerApiTests {
         UUID order = UUID.randomUUID();
         String key = "order-" + order;
 
-        PostedTransaction first = ledger.postOrderCharge(company.id(), order, result, null, key);
-        PostedTransaction again = ledger.postOrderCharge(company.id(), order, result, null, key);
+        PostedTransaction first = ledger.postOrderCharge(company.id(), order, result, false, null, key);
+        PostedTransaction again = ledger.postOrderCharge(company.id(), order, result, false, null, key);
         assertThat(first.replayed()).isFalse();
         assertThat(again.replayed()).isTrue();
         assertThat(again.transactionId()).isEqualTo(first.transactionId());
@@ -82,7 +82,7 @@ class LedgerApiTests {
         EmployeeView eve = companyApi.addEmployee(company.id(), new AddEmployeeCommand("Eve", "eve@" + s + ".test", PASSWORD, null));
         AllocationResult result = allocation.allocate(new AllocationRequest(Money.EGP,
                 List.of(new Participant(eve.id(), Money.egp("100"), 1)), null, null, null, null));
-        PostedTransaction charge = ledger.postOrderCharge(company.id(), UUID.randomUUID(), result, null, "c-" + s);
+        PostedTransaction charge = ledger.postOrderCharge(company.id(), UUID.randomUUID(), result, false, null, "c-" + s);
 
         ledger.reverse(company.id(), charge.transactionId(), com.app.ledger.TransactionType.CANCELLATION_ADJUSTMENT, null, "r1-" + s);
         var wallet = ledger.wallet(company.id(), eve.id(), java.time.ZonedDateTime.now());

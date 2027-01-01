@@ -52,7 +52,7 @@ class VendorSettlementController {
     record PayRequest(@NotBlank @Size(max = 180) String payoutReference) {}
     record VoidRequest(@NotBlank @Size(max = 500) String reason) {}
     record Preview(UUID vendorId, String vendorName, LocalDate from, LocalDate to, BigDecimal gross, BigDecimal commissionRate,
-                   BigDecimal commission, BigDecimal net, int orderCount) {}
+                   BigDecimal commission, BigDecimal cashCollected, BigDecimal net, int orderCount) {}
     record SettlementView(UUID id, UUID vendorId, String vendorName, LocalDate periodStart, LocalDate periodEnd, BigDecimal gross,
                           BigDecimal commissionRate, BigDecimal commission, BigDecimal net, int orderCount, String status,
                           String payoutReference, OffsetDateTime createdAt, OffsetDateTime paidAt) {}
@@ -87,7 +87,7 @@ class VendorSettlementController {
     Preview preview(@Valid @RequestBody PeriodRequest r) {
         UUID tenant = TenantContext.require();
         String vendorName = vendorName(tenant, r.vendorId());
-        return toPreview(r, vendorName, candidates(tenant, r));
+        return toPreview(tenant, r, vendorName, candidates(tenant, r));
     }
 
     @PostMapping
@@ -98,7 +98,7 @@ class VendorSettlementController {
         String vendorName = vendorName(tenant, r.vendorId());
         List<Source> sources = candidates(tenant, r);
         if (sources.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "No unsettled delivered orders for this vendor in the period");
-        Preview p = toPreview(r, vendorName, sources);
+        Preview p = toPreview(tenant, r, vendorName, sources);
         UUID id = UUID.randomUUID();
         db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by) values (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?)",
                 id, tenant, r.vendorId(), vendorName, r.from(), r.to(), p.gross(), r.commissionRate(), p.commission(), p.net(), sources.size(), actor);
@@ -216,10 +216,22 @@ class VendorSettlementController {
                 tenant, r.vendorId(), from, to, tenant, r.vendorId(), from, to);
     }
 
-    private static Preview toPreview(PeriodRequest r, String vendorName, List<Source> sources) {
+    private Preview toPreview(UUID tenant, PeriodRequest r, String vendorName, List<Source> sources) {
         BigDecimal gross = sources.stream().map(Source::amount).reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2, RoundingMode.HALF_EVEN);
         BigDecimal commission = gross.multiply(r.commissionRate()).setScale(2, RoundingMode.HALF_EVEN);
-        return new Preview(r.vendorId(), vendorName, r.from(), r.to(), gross, r.commissionRate(), commission, gross.subtract(commission), sources.size());
+        // Cash the restaurant already took at the counter is not money the company owes it; it is subtracted here and
+        // a negative net carries over to the next settlement instead of being paid twice.
+        BigDecimal cash = db.query("""
+                select coalesce(sum(o.items_total + o.delivery_fee - o.company_subsidy),0) from ordering.orders o
+                 where o.tenant_id=? and o.vendor_id=? and o.status='DELIVERED' and o.payment_mode='CASH'
+                   and o.delivered_at >= ? and o.delivered_at < ?
+                """, (rs, n) -> rs.getBigDecimal(1),
+                tenant, r.vendorId(),
+                Timestamp.from(r.from().atStartOfDay(zone).toInstant()),
+                Timestamp.from(r.to().plusDays(1).atStartOfDay(zone).toInstant())).stream().findFirst().orElse(BigDecimal.ZERO);
+        BigDecimal cashCollected = (cash == null ? BigDecimal.ZERO : cash).setScale(2, RoundingMode.HALF_EVEN);
+        return new Preview(r.vendorId(), vendorName, r.from(), r.to(), gross, r.commissionRate(), commission,
+                cashCollected, gross.subtract(commission).subtract(cashCollected), sources.size());
     }
 
     private String vendorName(UUID tenant, UUID vendorId) {

@@ -45,8 +45,8 @@ class LedgerService implements LedgerApi {
     }
 
     @Override
-    public PostedTransaction postOrderCharge(UUID tenantId, UUID orderId, AllocationResult allocation, UUID actorId, String key) {
-        return post(tenantId, key, () -> Postings.orderCharge(tenantId, orderId, allocation, actorId, key, Instant.now()));
+    public PostedTransaction postOrderCharge(UUID tenantId, UUID orderId, AllocationResult allocation, boolean cash, UUID actorId, String key) {
+        return post(tenantId, key, () -> Postings.orderCharge(tenantId, orderId, allocation, cash, actorId, key, Instant.now()));
     }
 
     @Override

@@ -53,7 +53,8 @@ class OrderController {
                              @jakarta.validation.constraints.DecimalMin("-180.0") @jakarta.validation.constraints.DecimalMax("180.0") java.math.BigDecimal deliveryLongitude,
                              @jakarta.validation.constraints.Size(max = 200) String deliveryLabel,
                              @jakarta.validation.constraints.Size(max = 300) String deliveryNote,
-                             java.time.Instant scheduledFor) {}
+                             java.time.Instant scheduledFor,
+                             @jakarta.validation.constraints.Pattern(regexp = "CASH|DEFERRED") String paymentMode) {}
     record EditOrderRequest(@NotEmpty List<@Valid LineRequest> lines, @jakarta.validation.constraints.Size(max = 300) String note) {}
 
     record LineResponse(UUID itemId, String name, MoneyDto unitPrice, int quantity, MoneyDto total, String options) {}
@@ -85,7 +86,7 @@ class OrderController {
     OrderResponse place(@Valid @RequestBody PlaceOrderRequest r, @RequestHeader(value = "Idempotency-Key", required = false) String key,
                         @AuthenticationPrincipal Jwt jwt) {
         PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note(),
-                r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor());
+                r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor(), r.paymentMode());
         return response(ordering.placeOrder(TenantContext.require(), employee(jwt).id(), cmd, key));
     }
 
@@ -93,7 +94,7 @@ class OrderController {
     @PostMapping("/quote")
     QuoteResponse quote(@Valid @RequestBody PlaceOrderRequest r, @AuthenticationPrincipal Jwt jwt) {
         PlaceOrderCommand cmd = new PlaceOrderCommand(r.vendorId(), r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(), r.note(),
-                r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor());
+                r.deliveryLatitude(), r.deliveryLongitude(), r.deliveryLabel(), r.deliveryNote(), r.scheduledFor(), r.paymentMode());
         var q = ordering.quote(TenantContext.require(), employee(jwt).id(), cmd);
         return new QuoteResponse(q.vendorId(), q.vendorName(), q.lines().stream().map(OrderController::line).toList(), MoneyDto.of(q.itemsTotal()),
                 MoneyDto.of(q.deliveryFee()), MoneyDto.of(q.deliverySubsidy()), MoneyDto.of(q.companySubsidy()), MoneyDto.of(q.employeePays()), q.notes().stream().map(n -> new NoteResponse(n.policyId(), n.policyName(), n.scope(), n.kind(), n.value(), MoneyDto.of(n.amount()))).toList());
@@ -149,7 +150,7 @@ class OrderController {
     @PutMapping("/{id}/mine")
     OrderResponse editMine(@PathVariable UUID id, @Valid @RequestBody EditOrderRequest r, @AuthenticationPrincipal Jwt jwt) {
         PlaceOrderCommand cmd = new PlaceOrderCommand(null, r.lines().stream().map(l -> new OrderLineInput(l.itemId(), l.quantity(), l.optionIds())).toList(),
-                r.note(), null, null, null, null, null);
+                r.note(), null, null, null, null, null, null);
         return response(ordering.editOwn(TenantContext.require(), employee(jwt).id(), id, cmd));
     }
 
