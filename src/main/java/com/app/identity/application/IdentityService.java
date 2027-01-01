@@ -7,6 +7,7 @@ import com.app.identity.domain.PasswordHasher;
 import com.app.identity.domain.User;
 import com.app.identity.domain.UserRepository;
 import com.app.shared.ConflictException;
+import com.app.shared.NotFoundException;
 import com.app.shared.DomainException;
 import java.util.List;
 import java.util.Locale;
@@ -27,6 +28,13 @@ class IdentityService implements IdentityApi {
     IdentityService(UserRepository users, PasswordHasher hasher) {
         this.users = users;
         this.hasher = hasher;
+    }
+
+    @Override
+    @Transactional
+    public void setActive(UUID userId, boolean active) {
+        User u = users.findById(userId).orElseThrow(() -> new NotFoundException("User not found"));
+        users.save(new User(u.id(), u.tenantId(), u.email(), u.passwordHash(), u.roles(), active));
     }
 
     @Override

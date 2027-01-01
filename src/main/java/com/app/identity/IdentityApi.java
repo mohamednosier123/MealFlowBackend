@@ -10,4 +10,7 @@ public interface IdentityApi {
     Optional<UserView> findUser(UUID userId);
     Optional<UserView> findByEmail(String email);
     List<UserView> usersWithRole(UUID tenantId, Role role);
+
+    /** Turning an account off, or back on. Nothing is deleted: the history of what the person did has to stay readable. */
+    void setActive(UUID userId, boolean active);
 }

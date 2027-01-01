@@ -16,4 +16,7 @@ public interface CompanyApi {
 
     /** For example the vendor managers of the company, who must be told when an order arrives. */
     List<EmployeeView> employeesWithRole(UUID tenantId, com.app.identity.Role role);
+
+    /** Deactivating keeps every record the person made; it only stops them working in the company. */
+    EmployeeView setActive(UUID tenantId, UUID employeeId, boolean active);
 }

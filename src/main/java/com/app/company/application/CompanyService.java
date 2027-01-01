@@ -95,6 +95,15 @@ class CompanyService implements CompanyApi {
     }
 
     @Override
+    @Transactional
+    public EmployeeView setActive(UUID tenantId, UUID employeeId, boolean active) {
+        Employee e = employees.findByTenantAndId(tenantId, employeeId).orElseThrow(() -> new NotFoundException("Employee not found"));
+        Employee saved = employees.save(new Employee(e.id(), e.tenantId(), e.userId(), e.departmentId(), e.fullName(), e.email(), active));
+        identity.setActive(e.userId(), active);
+        return toView(saved);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<EmployeeView> listEmployees(UUID tenantId) {
         return employees.findAllByTenant(tenantId).stream().map(this::toView).toList();

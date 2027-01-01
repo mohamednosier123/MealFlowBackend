@@ -86,6 +86,24 @@ class CompanyController {
                 new AddEmployeeCommand(r.fullName(), r.email(), r.initialPassword(), r.departmentId(), r.roles()));
     }
 
+    record EmployeeUpdate(Boolean active) {}
+
+    /**
+     * Turning an employee off, or back on. Deactivation is not deletion: the orders, the ledger and the reports keep
+     * pointing at the same person, so nothing has to be rewritten when someone leaves.
+     */
+    @org.springframework.web.bind.annotation.PatchMapping("/employees/{employeeId}")
+    @PreAuthorize("hasRole('COMPANY_ADMIN')")
+    EmployeeView updateEmployee(@org.springframework.web.bind.annotation.PathVariable UUID employeeId,
+                                @RequestBody EmployeeUpdate r,
+                                @AuthenticationPrincipal Jwt jwt) {
+        if (r.active() == null) throw new com.app.shared.DomainException("active is required");
+        var me = company.findEmployeeByUser(TenantContext.require(), UUID.fromString(jwt.getSubject())).orElse(null);
+        if (!r.active() && me != null && me.id().equals(employeeId))
+            throw new com.app.shared.ConflictException("CANNOT_DEACTIVATE_YOURSELF: ask another administrator");
+        return company.setActive(TenantContext.require(), employeeId, r.active());
+    }
+
     @GetMapping("/departments")
     List<DepartmentView> departments() {
         return company.listDepartments(TenantContext.require());
