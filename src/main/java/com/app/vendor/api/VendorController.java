@@ -151,6 +151,28 @@ class VendorController {
         vendors.setPrepMinutes(TenantContext.require(), id, r.minutes());
     }
 
+    record DeliversRequest(boolean delivers) {}
+    record DeliversView(UUID vendorId, boolean delivers) {}
+
+    /** Who delivers is the restaurant's own setting: its own drivers keep the fee, otherwise the order goes to ours. */
+    @GetMapping("/vendors/{id}/delivers")
+    @PreAuthorize(MANAGERS)
+    DeliversView delivers(@PathVariable UUID id) {
+        Boolean delivers = db.query("select delivers from vendor.vendors where tenant_id=? and id=?",
+                (rs, n) -> rs.getBoolean(1), TenantContext.require(), id).stream().findFirst()
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Vendor not found"));
+        return new DeliversView(id, delivers);
+    }
+
+    @PatchMapping("/vendors/{id}/delivers")
+    @PreAuthorize(MANAGERS)
+    DeliversView setDelivers(@PathVariable UUID id, @RequestBody DeliversRequest r) {
+        int changed = db.update("update vendor.vendors set delivers=? where tenant_id=? and id=?",
+                r.delivers(), TenantContext.require(), id);
+        if (changed == 0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"Vendor not found");
+        return new DeliversView(id, r.delivers());
+    }
+
     @PatchMapping("/vendors/{id}/active")
     @PreAuthorize(MANAGERS)
     void setActive(@PathVariable UUID id, @RequestBody ActiveRequest r) {

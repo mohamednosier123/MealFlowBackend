@@ -186,6 +186,7 @@ class DeliveryController {
                 (rs,n)->rs.getObject(1,UUID.class),tenant,driver).stream().findFirst()
                 .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Driver employee profile required"));
             orders.transition(tenant,orderId,com.app.ordering.OrderAction.DELIVER,driverEmployee);
+            accrueDeliveryFee(tenant,deliveryId,orderId,driver,driverEmployee);
         }
         return tracking(orderId,jwt);
     }
@@ -212,6 +213,19 @@ class DeliveryController {
             """,(rs,n)->new AdminDeliveryView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getString(4),
                 rs.getString(5),rs.getString(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class),rs.getObject(9,OffsetDateTime.class),
                 (Integer)rs.getObject(10),rs.getObject(11,OffsetDateTime.class)),TenantContext.require(),f,f);
+    }
+
+    /**
+     * The delivery fee of a delivery our own driver made is his money, recorded once per delivery.
+     * The restaurant that did not deliver loses that fee from its settlement, so the same pound is never paid twice.
+     */
+    private void accrueDeliveryFee(UUID tenant,UUID deliveryId,UUID orderId,UUID driverUser,UUID driverEmployee){
+        BigDecimal fee=db.query("select delivery_fee from ordering.orders where tenant_id=? and id=?",
+            (rs,n)->rs.getBigDecimal(1),tenant,orderId).stream().findFirst().orElse(null);
+        if(fee==null||fee.signum()<=0) return;
+        db.update("insert into delivery.driver_earnings(id,tenant_id,delivery_id,order_id,driver_user_id,driver_employee_id,amount) "
+            + "values(?,?,?,?,?,?,?) on conflict (tenant_id,delivery_id) do nothing",
+            UUID.randomUUID(),tenant,deliveryId,orderId,driverUser,driverEmployee,fee);
     }
 
     @GetMapping("/driver/deliveries")
