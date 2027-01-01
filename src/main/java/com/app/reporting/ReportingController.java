@@ -67,7 +67,7 @@ class ReportingController {
         return db.query("""
             select o.id,o.employee_id,o.vendor_name,o.status,
                    case when o.status in ('CANCELLED','REJECTED') then 'NONE' else o.payment_status end payment_status,
-                   round(o.items_total,2),round(o.delivery_fee,2),round(o.company_subsidy,2),round(o.employee_pays,2),o.created_at
+                   round(o.items_total,2) items_total,round(o.delivery_fee,2) delivery_fee,round(o.company_subsidy,2) company_subsidy,round(o.employee_pays,2) employee_pays,o.created_at
             from ordering.orders o join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
             where o.tenant_id=? and o.status <> 'SHARED' and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date>=?) and (?::date is null or (o.created_at at time zone 'Africa/Cairo')::date<=?)
               and (?::uuid is null or e.department_id=?) and (?::uuid is null or o.vendor_id=?) order by o.created_at desc limit 10000
