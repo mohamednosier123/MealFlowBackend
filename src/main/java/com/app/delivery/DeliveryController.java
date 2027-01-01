@@ -110,7 +110,7 @@ class DeliveryController {
         db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,id,"ASSIGNED",UUID.fromString(jwt.getSubject()));
         audit.record(UUID.fromString(jwt.getSubject()),"DELIVERY_ASSIGNED","DELIVERY",id.toString(),"{}");
         if(db.queryForObject("select count(*) from delivery_destinations where tenant_id=?",Integer.class,tenant)==0) noticeOfficeLocationMissing(tenant);
-        return failedView != null ? failedView : tracking(orderId,jwt);
+        return tracking(orderId,jwt);
     }
 
     /** One notice a day to the people who can fix it, not a new one on every assignment. */
@@ -220,7 +220,7 @@ class DeliveryController {
             orders.transition(tenant,orderId,com.app.ordering.OrderAction.DELIVER,driverEmployee);
             accrueDeliveryFee(tenant,deliveryId,orderId,driver,driverEmployee);
         }
-        return tracking(orderId,jwt);
+        return failedView != null ? failedView : tracking(orderId,jwt);
     }
 
     record AdminDeliveryView(UUID id,UUID orderId,String orderStatus,String vendorName,String employeeName,String driverName,

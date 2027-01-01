@@ -210,11 +210,11 @@ class MaintenanceController {
                     UUID.randomUUID(), tenant, id, r.vendorId());
             audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{\"vendor\":\"" + r.vendorId() + "\"}");
         }
-        return load(id);
         // Whoever has to move it next: the workshop when one was named, otherwise the coordinator and the administrators.
         notifyStep(tenant, invited ? vendorPeople(tenant, r.vendorId()) : deciders(tenant),
                 "A fault needs a price", "عطل محتاج تسعير",
                 r.title().trim(), r.title().trim(), id);
+        return load(id);
     }
 
     @GetMapping("/requests")
@@ -288,8 +288,9 @@ class MaintenanceController {
                 r.vendorId(), r.visitAt(), tenant, id);
         event(tenant, id, from, "ASSIGNED", from.equals("DECLINED") ? "Reassigned to another vendor, same visit date" : "Vendor invited, visit date set");
         audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{}");
-        return load(id);        notifyStep(tenant, vendorPeople(tenant, r.vendorId()), "A fault needs a price", "عطل محتاج تسعير",
+        notifyStep(tenant, vendorPeople(tenant, r.vendorId()), "A fault needs a price", "عطل محتاج تسعير",
                 titleOf(tenant, id), titleOf(tenant, id), id);
+        return load(id);
     }
 
     /** 3. The vendor says no. The visit date stays so the coordinator can hand it to somebody else. */
@@ -325,9 +326,10 @@ class MaintenanceController {
                 r.amount(), r.note(), tenant, id);
         event(tenant, id, m.status(), "QUOTED", "Vendor sent a price");
         audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\"}");
-        return load(id);        notifyStep(tenant, deciders(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
+        notifyStep(tenant, deciders(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
                 titleOf(tenant, id) + " · " + r.amount().toPlainString() + " EGP",
                 titleOf(tenant, id) + " · " + r.amount().toPlainString() + " جنيه", id);
+        return load(id);
     }
 
     /** 4b. The coordinator compares the offers and picks one. The price is the vendor's, not his. */
@@ -350,9 +352,10 @@ class MaintenanceController {
                 + "where tenant_id=? and id=?", vendor, amount, chosen[2], tenant, id);
         event(tenant, id, m.status(), "SELECTED", "Offer chosen");
         audit.record(actor(), "MAINTENANCE_OFFER_SELECTED", "MAINTENANCE", id.toString(), "{\"offer\":\"" + offerId + "\"}");
-        return load(id);        notifyStep(tenant, deciders(tenant), "A price is waiting for approval", "سعر مستني اعتماد",
+        notifyStep(tenant, deciders(tenant), "A price is waiting for approval", "سعر مستني اعتماد",
                 titleOf(tenant, id) + " · " + amount.toPlainString() + " EGP",
                 titleOf(tenant, id) + " · " + amount.toPlainString() + " جنيه", id);
+        return load(id);
     }
 
     /** 5. The administrator accepts the price. */
@@ -362,9 +365,10 @@ class MaintenanceController {
     MaintenanceRequestView approvePrice(@PathVariable UUID id) {
         MaintenanceRequestView v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "ADMIN");
         db.update("update maintenance.requests set price_approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
-        return load(v.id());        notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
+        notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
                 "The price was approved, the work can start", "السعر اتعمد، ابدأ الشغل",
                 titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
+        return load(v.id());
     }
 
     /** 6. The vendor finishes the work and uploads the after photo. */
@@ -378,9 +382,10 @@ class MaintenanceController {
         db.update("update maintenance.requests set status='DONE',completed_at=now(),completion_photo_url=coalesce(?,completion_photo_url),updated_at=now() "
                 + "where tenant_id=? and id=?", r == null ? null : r.photoUrl(), TenantContext.require(), id);
         event(TenantContext.require(), id, "PRICE_APPROVED", "DONE", "Work finished");
-        return load(id);        notifyStep(TenantContext.require(), finishConfirmers(TenantContext.require(), id),
+        notifyStep(TenantContext.require(), finishConfirmers(TenantContext.require(), id),
                 "The work is done, it needs confirming", "الشغل خلص، محتاج تأكيد",
                 titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
+        return load(id);
     }
 
     /**
@@ -408,8 +413,9 @@ class MaintenanceController {
         event(tenant, id, "DONE", "CONFIRMED", (admin ? "Confirmed by the administrator" : "Confirmed by the person who asked")
                 + (who == null ? "" : " - " + who));
         audit.record(me, "MAINTENANCE_CONFIRMED", "MAINTENANCE", id.toString(), "{\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
-        return load(id);        notifyStep(tenant, financeDesk(tenant), "A confirmed job is waiting to be paid", "شغل اتأكد ومستني دفع",
+        notifyStep(tenant, financeDesk(tenant), "A confirmed job is waiting to be paid", "شغل اتأكد ومستني دفع",
                 titleOf(tenant, id), titleOf(tenant, id), id);
+        return load(id);
     }
 
     private String fullName(UUID tenant, UUID userId) {
@@ -425,9 +431,10 @@ class MaintenanceController {
     MaintenanceRequestView paid(@PathVariable UUID id) {
         MaintenanceRequestView v = transition(id, "CONFIRMED", "PAID", "Vendor paid", "FINANCE");
         db.update("update maintenance.requests set paid_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
-        return load(v.id());        notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
+        notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
                 "You were paid for the job", "تم سداد قيمة الشغل",
                 titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
+        return load(v.id());
     }
 
     /** The states a request can still be refused from: everything up to the agreed price. */
