@@ -327,20 +327,33 @@ class MaintenanceController {
         if (revised && (r.reason() == null || r.reason().isBlank()))
             throw new ConflictException("QUOTE_REASON_REQUIRED: a new price after the visit has to say why the first one changed");
         assertMyOffer(id);
-        int mine = db.update("update maintenance.offers set amount=?,note=?,status='OFFERED',updated_at=now() "
-                        + "where tenant_id=? and request_id=? and vendor_id = any(?)",
-                r.amount(), r.note(), tenant, id, myVendors().toArray(new UUID[0]));
-        if (mine == 0) throw new ConflictException("NOT_ALLOWED: this vendor was not invited to this request");
+        UUID myVendor = db.queryForObject("select vendor_id from maintenance.requests where tenant_id=? and id=?", UUID.class, tenant, id);
+        // A done job that turns out to have cost more is a corrected price, not a new decision: the work is already
+        // done, so the request stays DONE and only the number it is paid at changes.
+        boolean staysDone = "DONE".equals(m.status());
+        if (revised) {
+            // A revision is a new offer, never an edit of the old one: the reviewer has to see that the price went from
+            // 400 to 650, and an overwritten row showed only the final number with no history behind it.
+            db.update("update maintenance.offers set status='SUPERSEDED',updated_at=now() "
+                            + "where tenant_id=? and request_id=? and vendor_id=? and status in ('OFFERED','SELECTED','INVITED')",
+                    tenant, id, myVendor);
+            db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,amount,note,status) values (?,?,?,?,?,?,?)",
+                    UUID.randomUUID(), tenant, id, myVendor, r.amount(), r.note(), staysDone ? "OFFERED" : "SELECTED");
+        } else {
+            int mine = db.update("update maintenance.offers set amount=?,note=?,status='OFFERED',updated_at=now() "
+                            + "where tenant_id=? and request_id=? and vendor_id = any(?)",
+                    r.amount(), r.note(), tenant, id, myVendors().toArray(new UUID[0]));
+            if (mine == 0) throw new ConflictException("NOT_ALLOWED: this vendor was not invited to this request");
+        }
         // A revised price comes from the workshop already assigned, so it is selected on arrival and waits for the
-        // requester's decision instead of another round of choosing.
+        // requester's decision instead of another round of choosing - unless the work is already done.
+        String after = revised ? (staysDone ? "DONE" : "SELECTED") : "QUOTED";
         db.update("update maintenance.requests set quote_amount=?,quote_note=?,status=?,inspection_fee=coalesce(?,inspection_fee),updated_at=now() where tenant_id=? and id=?",
-                r.amount(), r.note(), revised ? "SELECTED" : "QUOTED", r.inspectionFee(), tenant, id);
-        if (revised) db.update("update maintenance.offers set status='SELECTED',updated_at=now() where tenant_id=? and request_id=? and vendor_id = any(?)",
-                tenant, id, myVendors().toArray(new UUID[0]));
-        event(tenant, id, m.status(), revised ? "SELECTED" : "QUOTED", revised ? r.reason().trim() : "Vendor sent a price");
+                r.amount(), r.note(), after, r.inspectionFee(), tenant, id);
+        event(tenant, id, m.status(), after, revised ? r.reason().trim() : "Vendor sent a price");
         audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\""
                 + (revised ? ",\"revised\":true,\"reason\":\"" + r.reason().trim().replace("\"", "'") + "\"" : "") + "}");
-        if (revised) {
+        if (revised && !staysDone) {
             UUID requester = db.query("select e.id from company.employees e join maintenance.requests m on m.created_by=e.user_id and m.tenant_id=e.tenant_id "
                             + "where m.tenant_id=? and m.id=?", (rs, n) -> rs.getObject(1, UUID.class), tenant, id).stream().findFirst().orElse(null);
             if (requester != null) notifyStep(tenant, List.of(requester), "A new price is waiting for your answer", "عرض سعر جديد مستني موافقتك",
@@ -625,8 +638,8 @@ class MaintenanceController {
                 rs.getString(6), rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10), rs.getString(11),
                 rs.getBigDecimal(12), rs.getString(13), rs.getObject(14, OffsetDateTime.class), rs.getObject(15, OffsetDateTime.class),
                 rs.getString(16), rs.getObject(17, OffsetDateTime.class), rs.getString(18), rs.getObject(19, OffsetDateTime.class),
-                me != null && me.equals(createdBy), rs.getObject(22, UUID.class), rs.getString(21), rs.getObject(23, OffsetDateTime.class),
-                List.of(), List.of(), rs.getBigDecimal(24));
+                me != null && me.equals(createdBy), rs.getObject(23, UUID.class), rs.getString(22), rs.getObject(24, OffsetDateTime.class),
+                List.of(), List.of(), rs.getBigDecimal(21));
     }
 
     private MaintenanceRequestView attach(MaintenanceRequestView v, List<MaintenanceEventView> events) {
