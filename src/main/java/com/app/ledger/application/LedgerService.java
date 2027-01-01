@@ -208,6 +208,9 @@ class LedgerService implements LedgerApi {
     @Transactional(readOnly = true)
     public java.util.Map<UUID, OwedBreakdown> owedByEmployee(UUID tenantId, java.time.Instant from, java.time.Instant to) {
         java.util.Map<UUID, OwedBreakdown> out = new java.util.HashMap<>();
+        // Postgres cannot infer a type for an Instant parameter; a timestamp is what the column is.
+        java.sql.Timestamp fromTs = from == null ? null : java.sql.Timestamp.from(from);
+        java.sql.Timestamp toTs = to == null ? null : java.sql.Timestamp.from(to);
         db.query("""
                 with classified as (
                     select en.employee_id, en.amount, (""" + BUCKET_CASE + """
@@ -226,7 +229,7 @@ class LedgerService implements LedgerApi {
                  group by 1
                 """, (rs, n) -> out.put(rs.getObject(1, UUID.class), new com.app.ledger.OwedBreakdown(
                         rs.getBigDecimal(2), rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBigDecimal(5))),
-                tenantId, from, from, to, to);
+                tenantId, fromTs, fromTs, toTs, toTs);
         return out;
     }
 
