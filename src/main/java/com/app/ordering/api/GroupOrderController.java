@@ -204,7 +204,7 @@ class GroupOrderController {
     @PostMapping("/{id}/cancel-mine")
     GroupResponse cancel(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         UUID me = employee(jwt).id();
-        return response(me, groups.cancel(TenantContext.require(), me, id));
+        return response(me, groups.leave(TenantContext.require(), me, id));
     }
 
     @GetMapping

@@ -97,6 +97,11 @@ class VendorSettlementController {
     @Transactional
     SettlementView create(@Valid @RequestBody PeriodRequest r, @AuthenticationPrincipal Jwt jwt) {
         UUID tenant = TenantContext.require(), actor = UUID.fromString(jwt.getSubject());
+        // A settlement is a bill for work that already happened: a period that ends tomorrow would book money the
+        // company does not owe yet, and it shows on the administrator's screen as a future debt.
+        if (r.to() != null && r.to().isAfter(java.time.LocalDate.now()))
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SETTLEMENT_PERIOD_IN_FUTURE: the period ends " + r.to() + " and today is " + java.time.LocalDate.now());
         String vendorName = vendorName(tenant, r.vendorId());
         List<Source> sources = candidates(tenant, r);
         if (sources.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "No unsettled delivered orders for this vendor in the period");

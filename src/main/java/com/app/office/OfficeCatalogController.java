@@ -78,7 +78,10 @@ class OfficeCatalogController {
         var c = s.admin(jwt, auth);
         if (!List.of("WEEKLY", "MONTHLY").contains(r.settlementPeriod())) throw new DomainException("SETTLEMENT_PERIOD_INVALID");
         DayOfWeek week = r.weekStart() == null || r.weekStart().isBlank() ? DayOfWeek.SATURDAY : DayOfWeek.valueOf(r.weekStart().toUpperCase());
-        if (!r.payLaterEnabled() && !r.payImmediatelyEnabled()) throw new DomainException("PAYMENT_METHOD_REQUIRED: allow at least one way to pay");
+        // payImmediatelyEnabled is kept in the answer so nothing breaks, but it decides nothing any more: paying on the
+        // spot is CASH, and CASH is allowCashToProvider.
+        boolean cashAllowed = r.allowCashToProvider() == null || r.allowCashToProvider();
+        if (!r.payLaterEnabled() && !cashAllowed) throw new DomainException("PAYMENT_METHOD_REQUIRED: allow at least one way to pay");
         var old = s.settings(c.tenant());
         int prep = r.expectedPrepMinutes() == null ? old.expectedPrepMinutes() : r.expectedPrepMinutes();
         db.update("insert into office.settings(tenant_id,enabled,pay_later_enabled,pay_immediately_enabled,settlement_period,week_start,default_credit_limit,expected_prep_minutes,allow_cash_to_provider,allow_credit_week,allow_credit_month,platform_rate_company,platform_rate_provider,updated_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,now()) "

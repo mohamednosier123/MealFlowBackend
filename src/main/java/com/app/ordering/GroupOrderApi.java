@@ -27,6 +27,9 @@ public interface GroupOrderApi {
     /** Only the organizer, and only before the vendor accepts. */
     GroupOrderView cancel(UUID tenantId, UUID employeeId, UUID groupOrderId);
 
+    /** A member who joined someone else's shared order takes their items and goes, before it is sent to the vendor. */
+    GroupOrderView leave(UUID tenantId, UUID employeeId, UUID groupOrderId);
+
     /** The organizer records that a member handed over their share. Pressing it again changes nothing. */
     GroupOrderView markPaidToOwner(UUID tenantId, UUID actorId, UUID groupOrderId, UUID memberEmployeeId);
 

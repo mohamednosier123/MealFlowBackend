@@ -254,6 +254,22 @@ class GroupOrderService implements GroupOrderApi {
     }
 
     @Override
+    public GroupOrderView leave(UUID tenantId, UUID employeeId, UUID groupOrderId) {
+        GroupOrder order = locked(tenantId, groupOrderId);
+        if (!order.isMember(employeeId)) throw new NotFoundException("Shared order not found");
+        // The person who started it cancels the whole order; anyone else takes their own items and goes.
+        if (order.organizerId().equals(employeeId)) return cancel(tenantId, employeeId, groupOrderId);
+        if (!GroupOrderRules.canReduceItems(order.status()))
+            throw new ConflictException("ORDER_ALREADY_CONFIRMED: the order was already sent to the vendor");
+        List<GroupOrder.Member> members = order.members().stream().filter(m -> !m.employeeId().equals(employeeId)).toList();
+        List<GroupOrder.Line> lines = order.lines().stream().filter(l -> !l.employeeId().equals(employeeId)).toList();
+        GroupOrder saved = save(tenantId, reprice(tenantId, order.withMembers(members).withLines(lines), employeeId));
+        note(saved, GroupMessageKind.ITEMS_CHANGED, employeeId, null, "LEFT");
+        event(tenantId, saved, GroupOrderEvent.Type.STATUS, employeeId, others(saved, employeeId), false, null);
+        return view(tenantId, saved);
+    }
+
+    @Override
     public GroupOrderView transition(UUID tenantId, UUID groupOrderId, OrderAction action, UUID actorEmployeeId) {
         GroupOrder order = locked(tenantId, groupOrderId);
         GroupOrderStatus next = GroupOrderRules.staffTransition(order.status(), action);
