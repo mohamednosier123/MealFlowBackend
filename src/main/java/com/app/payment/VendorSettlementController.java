@@ -48,8 +48,15 @@ import org.springframework.web.server.ResponseStatusException;
 @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
 class VendorSettlementController {
 
+    /**
+     * One period of one supplier. {@code kind} says what is being settled: ORDERS for the food a restaurant sold,
+     * MAINTENANCE for the jobs a workshop finished and was paid for. They are never mixed: a meal and a repair are not
+     * the same money, and a workshop sells no meals at all.
+     */
     record PeriodRequest(@NotNull UUID vendorId, @NotNull LocalDate from, @NotNull LocalDate to,
-                         @NotNull @DecimalMin("0") @DecimalMax("0.5") BigDecimal commissionRate) {}
+                         @NotNull @DecimalMin("0") @DecimalMax("0.5") BigDecimal commissionRate, String kind) {
+        String settledKind() { return kind == null || kind.isBlank() ? "ORDERS" : kind.trim().toUpperCase(java.util.Locale.ROOT); }
+    }
     record PayRequest(@NotBlank @Size(max = 180) String payoutReference) {}
     record VoidRequest(@NotBlank @Size(max = 500) String reason) {}
     /** position says which way the money goes: VENDOR_OWED means the restaurant is owed net, VENDOR_OWES means it carries a credit. */
@@ -57,7 +64,7 @@ class VendorSettlementController {
                    BigDecimal commission, BigDecimal cashCollected, BigDecimal net, String position, int orderCount) {}
     record SettlementView(UUID id, UUID vendorId, String vendorName, LocalDate periodStart, LocalDate periodEnd, BigDecimal gross,
                           BigDecimal commissionRate, BigDecimal commission, BigDecimal net, int orderCount, String status,
-                          String payoutReference, OffsetDateTime createdAt, OffsetDateTime paidAt) {}
+                          String payoutReference, OffsetDateTime createdAt, OffsetDateTime paidAt, String kind) {}
 
     record Source(String type, UUID id, BigDecimal amount) {}
 
@@ -70,6 +77,14 @@ class VendorSettlementController {
               from ordering.group_orders g
              where g.tenant_id=? and g.vendor_id=? and g.status='DELIVERED' and g.confirmed_at >= ? and g.confirmed_at < ?
                and not exists (select 1 from vendor_settlement_orders s where s.source_type='GROUP' and s.source_id=g.id)
+            """;
+
+    /** A workshop's paid jobs in the period, at the price that was approved for each of them. */
+    private static final String MAINTENANCE_CANDIDATES = """
+            select 'MAINTENANCE' t, r.id, r.quote_amount amt from maintenance.requests r
+             where r.tenant_id=? and r.vendor_id=? and r.status='PAID' and r.paid_at >= ? and r.paid_at < ?
+               and r.quote_amount is not null
+               and not exists (select 1 from vendor_settlement_orders s where s.source_type='MAINTENANCE' and s.source_id=r.id)
             """;
 
     private final JdbcTemplate db;
@@ -109,8 +124,8 @@ class VendorSettlementController {
         if (sources.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "No unsettled delivered orders for this vendor in the period");
         Preview p = toPreview(tenant, r, vendorName, sources);
         UUID id = UUID.randomUUID();
-        db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by) values (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?)",
-                id, tenant, r.vendorId(), vendorName, r.from(), r.to(), p.gross(), r.commissionRate(), p.commission(), p.net(), sources.size(), actor);
+        db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by,kind) values (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?)",
+                id, tenant, r.vendorId(), vendorName, r.from(), r.to(), p.gross(), r.commissionRate(), p.commission(), p.net(), sources.size(), actor, r.settledKind());
         try {
             for (Source s : sources) {
                 db.update("insert into vendor_settlement_orders(settlement_id,source_type,source_id,amount) values (?,?,?,?)", id, s.type(), s.id(), s.amount());
@@ -146,6 +161,7 @@ class VendorSettlementController {
     VendorStatement mine(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
                          @RequestParam(defaultValue = "0.1") BigDecimal commissionRate,
                          @RequestParam(required = false) UUID vendorId,
+                         @RequestParam(required = false) String kind,
                          org.springframework.security.core.Authentication auth) {
         UUID tenant = TenantContext.require();
         java.util.Set<UUID> mine = myVendors(tenant, auth);
@@ -157,7 +173,7 @@ class VendorSettlementController {
         LocalDate end = to != null ? to : LocalDate.now(zone);
         LocalDate start = from != null ? from : end.withDayOfMonth(1);
         if (start.isAfter(end)) throw new IllegalArgumentException("SETTLEMENT_PERIOD_INVALID: the start date is after the end date");
-        PeriodRequest period = new PeriodRequest(vendor, start, end, commissionRate);
+        PeriodRequest period = new PeriodRequest(vendor, start, end, commissionRate, kind);
         String name = vendorName(tenant, vendor);
         Preview p = toPreview(tenant, period, name, candidates(tenant, period));
         List<StatementLine> lines = List.of(
@@ -288,6 +304,12 @@ class VendorSettlementController {
         if (r.to().isBefore(r.from())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The period end is before its start");
         Timestamp from = Timestamp.from(r.from().atStartOfDay(zone).toInstant());
         Timestamp to = Timestamp.from(r.to().plusDays(1).atStartOfDay(zone).toInstant());
+        if ("MAINTENANCE".equals(r.settledKind())) {
+            // The jobs this workshop finished and finance paid for in the period, at the price that was approved, and
+            // never a job that is already inside another settlement.
+            return db.query(MAINTENANCE_CANDIDATES, (rs, n) -> new Source(rs.getString(1), (UUID) rs.getObject(2), rs.getBigDecimal(3)),
+                    tenant, r.vendorId(), from, to);
+        }
         return db.query(CANDIDATES, (rs, n) -> new Source(rs.getString(1), (UUID) rs.getObject(2), rs.getBigDecimal(3)),
                 tenant, r.vendorId(), from, to, tenant, r.vendorId(), from, to);
     }
@@ -297,7 +319,8 @@ class VendorSettlementController {
         BigDecimal commission = gross.multiply(r.commissionRate()).setScale(2, RoundingMode.HALF_EVEN);
         // Cash the restaurant already took at the counter is not money the company owes it; it is subtracted here and
         // a negative net carries over to the next settlement instead of being paid twice.
-        BigDecimal cash = db.query("""
+        // A workshop takes no cash at a counter, so there is nothing to subtract there.
+        BigDecimal cash = "MAINTENANCE".equals(r.settledKind()) ? BigDecimal.ZERO : db.query("""
                 select coalesce(sum(o.items_total + o.delivery_fee - o.company_subsidy),0) from ordering.orders o
                  where o.tenant_id=? and o.vendor_id=? and o.status='DELIVERED' and o.payment_mode='CASH'
                    and o.delivered_at >= ? and o.delivered_at < ?
@@ -320,7 +343,8 @@ class VendorSettlementController {
         return new SettlementView((UUID) rs.getObject("id"), (UUID) rs.getObject("vendor_id"), rs.getString("vendor_name"),
                 rs.getObject("period_start", LocalDate.class), rs.getObject("period_end", LocalDate.class), rs.getBigDecimal("gross_amount"),
                 rs.getBigDecimal("commission_rate"), rs.getBigDecimal("commission_amount"), rs.getBigDecimal("net_amount"), rs.getInt("order_count"),
-                rs.getString("status"), rs.getString("payout_reference"), rs.getObject("created_at", OffsetDateTime.class), rs.getObject("paid_at", OffsetDateTime.class));
+                rs.getString("status"), rs.getString("payout_reference"), rs.getObject("created_at", OffsetDateTime.class), rs.getObject("paid_at", OffsetDateTime.class),
+                rs.getString("kind"));
     }
 
     private static String esc(String v) { return '"' + v.replace("\"", "\"\"") + '"'; }

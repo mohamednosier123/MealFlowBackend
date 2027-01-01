@@ -17,6 +17,9 @@ interface PaymentGateway {
     /** Starts a payment at the provider and returns where the customer pays. */
     Checkout start(UUID paymentId, BigDecimal amount, String currency);
 
-    /** Asks the provider to return the money. Throws if the provider refuses. */
-    void refund(String providerReference, BigDecimal amount);
+    /**
+     * Asks the provider to return the money and returns the provider's own reference for that refund, or null when it
+     * does not give one. Throws if the provider refuses.
+     */
+    String refund(String providerReference, BigDecimal amount);
 }

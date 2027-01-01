@@ -25,7 +25,7 @@ class SandboxGateway implements PaymentGateway {
         return new Checkout("sbx_" + paymentId, "https://sandbox.invalid/pay/" + paymentId);
     }
 
-    @Override public void refund(String providerReference, BigDecimal amount) { /* always accepted */ }
+    @Override public String refund(String providerReference, BigDecimal amount) { return null; }   // the sandbox answers without a reference
 }
 
 @Component

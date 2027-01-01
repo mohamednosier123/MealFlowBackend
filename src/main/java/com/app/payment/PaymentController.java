@@ -34,7 +34,8 @@ class PaymentController {
     record ConfirmSettlement(@NotBlank @Size(max=180) String settlementReference){}
     record RefundRequest(@NotBlank @Size(max=500) String reason,@NotBlank @Size(max=180) String settlementReference){}
     record PaymentView(UUID id,String provider,String providerReference,BigDecimal amount,String currency,String status,
-        String checkoutUrl,String failureReason,OffsetDateTime createdAt,OffsetDateTime settledAt){}
+        String checkoutUrl,String failureReason,OffsetDateTime createdAt,OffsetDateTime settledAt,
+        String refundReference,OffsetDateTime refundedAt){}
     record PayrollExportRow(UUID paymentId,String employeeEmail,String employeeName,UUID orderId,BigDecimal amount,OffsetDateTime createdAt){}
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
@@ -198,6 +199,7 @@ class PaymentController {
         db.query("select id from ordering.orders where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,orderId);
         LedgerAccount source;
         UUID holder=null;
+        String providerRef=null;
         if(provider.equals("CASH")) {
             source=LedgerAccount.CASH_ON_HAND; holder=originalCollector;
             if(holder==null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Original cash collector is missing");
@@ -205,12 +207,17 @@ class PaymentController {
         else if(provider.equals("PAYROLL")) source=LedgerAccount.PAYMENT_CLEARING;
         else {
             var gateway=gateways.find(provider).orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,"This gateway requires its provider-specific refund adapter"));
-            gateway.refund((String)row[6],amount);   // the provider must accept the refund before any money is booked back
+            // The provider must accept the refund before any money is booked back, and its own reference is what a
+            // reviewer looks for afterwards. Finance typing a reference was the only thing kept before this.
+            providerRef=gateway.refund((String)row[6],amount);
             source=LedgerAccount.PAYMENT_CLEARING;
         }
         var payout=ledger.postRefundPayout(tenant,employee,orderId,Money.of(amount,Money.EGP),source,holder,actor,"payment-refund:"+id);
+        // The provider's reference when it gives one, the one finance typed when it does not: a refund without a trace
+        // is a refund nobody can reconcile.
+        String reference = providerRef != null && !providerRef.isBlank() ? providerRef : request.settlementReference();
         db.update("update payment_intents set status='REFUNDED',refund_ledger_transaction_id=?,refund_reason=?,refund_reference=?,refunded_at=now(),refunded_by=?,updated_at=now() where tenant_id=? and id=?",
-            payout.transactionId(),request.reason(),request.settlementReference(),actor,tenant,id);
+            payout.transactionId(),request.reason(),reference,actor,tenant,id);
         BigDecimal remaining=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status='PAID'",
             BigDecimal.class,tenant,orderId);
         BigDecimal due=db.queryForObject("select employee_pays from ordering.orders where tenant_id=? and id=?",BigDecimal.class,tenant,orderId);
@@ -229,7 +236,8 @@ class PaymentController {
     private PaymentView map(java.sql.ResultSet rs,int n)throws java.sql.SQLException{
         return new PaymentView(rs.getObject("id",UUID.class),rs.getString("provider"),rs.getString("provider_reference"),rs.getBigDecimal("amount"),
             rs.getString("currency"),rs.getString("status"),rs.getString("checkout_url"),rs.getString("failure_reason"),
-            rs.getObject("created_at",OffsetDateTime.class),rs.getObject("settled_at",OffsetDateTime.class));
+            rs.getObject("created_at",OffsetDateTime.class),rs.getObject("settled_at",OffsetDateTime.class),
+            rs.getString("refund_reference"),rs.getObject("refunded_at",OffsetDateTime.class));
     }
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
     private UUID employeeId(UUID tenant){
