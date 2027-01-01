@@ -124,8 +124,8 @@ class UnifiedReportController {
 
         // What is still owed comes from the ledger, the same answer the wallet gives: the reservations table says what was
         // booked, the ledger says what is still on the person, and only one of them can be the number on a screen.
-        Map<UUID, com.app.ledger.OwedBreakdown> owed = ledger.owedByEmployee(tenant, start.toInstant(), end.toInstant());
-        for (Map.Entry<UUID, com.app.ledger.OwedBreakdown> e : owed.entrySet()) {
+        Map<UUID, com.app.ledger.OwedBreakdown> owedByPerson = ledger.owedByEmployee(tenant, start.toInstant(), end.toInstant());
+        for (Map.Entry<UUID, com.app.ledger.OwedBreakdown> e : owedByPerson.entrySet()) {
             Row row = rows.computeIfAbsent(e.getKey(), k -> new Row("-", ""));
             row.owed(e.getValue().orders(), e.getValue().buffet(), e.getValue().group(), e.getValue().other());
         }

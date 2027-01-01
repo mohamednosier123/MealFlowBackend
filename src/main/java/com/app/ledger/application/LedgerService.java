@@ -145,7 +145,7 @@ class LedgerService implements LedgerApi {
         // thing they were for, and payments or reversals by the bucket of what they settle. Summing only the charges left
         // the payments out of every number on the screen, so the buckets did not add up to what the person owed.
         record Split(Money charged, Money settled, Money orders, Money buffet, Money group, Money other, Money ordersTotal, Money ordersPaidCash) {
-            Money outstanding() { return orders.add(buffet).add(group).add(other); }
+            Money outstanding() { return orders.plus(buffet).plus(group).plus(other); }
         }
         Split split = db.query("""
                 with classified as (
