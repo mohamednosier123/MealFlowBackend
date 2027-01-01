@@ -48,9 +48,11 @@ class SupplierSettlementService implements VendorSettlementApi {
 
         BigDecimal commission = amount.multiply(rate).setScale(2, RoundingMode.HALF_EVEN);
         UUID id = UUID.randomUUID();
-        db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by) "
-                        + "values (?,?,?,?,?,?,?,?,?,?,1,'DRAFT',?)",
-                id, tenantId, vendorId, vendorName.trim(), serviceDate, serviceDate, amount, rate, commission, amount.subtract(commission), actorId);
+        // The kind is the source's own: a gift campaign is settled as GIFTS, never under the restaurant's meals.
+        db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by,kind) "
+                        + "values (?,?,?,?,?,?,?,?,?,?,1,'DRAFT',?,?)",
+                id, tenantId, vendorId, vendorName.trim(), serviceDate, serviceDate, amount, rate, commission, amount.subtract(commission), actorId,
+                SettlementKind.ofSource(sourceType).name());
         db.update("insert into vendor_settlement_orders(settlement_id,source_type,source_id,amount) values (?,?,?,?)", id, sourceType, sourceId, amount);
         audit.record(actorId, "SUPPLIER_SETTLEMENT_DRAFTED", "vendor_settlement", id.toString(),
                 "{\"source\":\"" + sourceType + "\",\"net\":\"" + amount.subtract(commission).toPlainString() + "\"}");

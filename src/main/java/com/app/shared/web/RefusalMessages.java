@@ -101,6 +101,13 @@ public final class RefusalMessages {
                 "مفيش خصم على ده، فمفيش حاجة تترد.");
         put("PAYMENT_INVALID", "That payment is not valid for this order.", "الدفعة دي مش صحيحة للطلب ده.");
         put("ALREADY_DELIVERED", "This was already delivered.", "ده اتسلّم خلاص.");
+        put("SETTLEMENT_KIND_INVALID", "That is not a kind of settlement.", "نوع التسوية ده مش موجود.");
+        put("SETTLEMENT_KIND_AUTOMATIC", "A gift campaign and a catered event are billed from their own screens, not by hand.",
+                "حملة الهدايا والمناسبات بتتسجل من شاشتها، مش بإيد.");
+        put("SETTLEMENT_KIND_NO_SOURCE", "Nothing is recorded for this kind yet, so there is nothing to settle.",
+                "مفيش حاجة مسجّلة من النوع ده لسه، فمفيش حاجة تتسوّى.");
+        put("SETTLEMENT_NOTHING_TO_SETTLE", "There is nothing unsettled for this supplier in this period.",
+                "مفيش حاجة مستحقة للمورد ده في الفترة دي.");
         put("SERVER_ERROR", "The server is not answering. Try again in a minute.",
                 "السيرفر مش بيرد دلوقتي. جرّب تاني بعد شوية.");
     }

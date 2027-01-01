@@ -194,8 +194,8 @@ class CateringController {
         UUID settlementId = UUID.randomUUID();
         int created = db.update("""
                 insert into vendor_settlements(id, tenant_id, vendor_id, vendor_name, period_start, period_end, gross_amount,
-                       commission_rate, commission_amount, net_amount, order_count, status, created_by)
-                select ?,?,?,?,?,?,?,?,?,?,1,'DRAFT',?
+                       commission_rate, commission_amount, net_amount, order_count, status, created_by, kind)
+                select ?,?,?,?,?,?,?,?,?,?,1,'DRAFT',?,'CATERING'
                  where not exists (select 1 from vendor_settlement_orders o where o.source_type='CATERING' and o.source_id=?)
                 """, settlementId, tenant, vendorId, vendorName, received.date(), received.date(), gross,
                 commissionRate, commission, net, actor(), received.id());

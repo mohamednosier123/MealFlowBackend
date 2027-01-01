@@ -49,13 +49,13 @@ import org.springframework.web.server.ResponseStatusException;
 class VendorSettlementController {
 
     /**
-     * One period of one supplier. {@code kind} says what is being settled: ORDERS for the food a restaurant sold,
-     * MAINTENANCE for the jobs a workshop finished and was paid for. They are never mixed: a meal and a repair are not
-     * the same money, and a workshop sells no meals at all.
+     * One period of one supplier. {@code kind} says what is being settled: the food a restaurant sold, the office stock a
+     * supplier delivered, the jobs a workshop finished and was paid for. They are never mixed: a meal and a repair are
+     * not the same money, and a supplier sells one kind of thing, not all of them.
      */
     record PeriodRequest(@NotNull UUID vendorId, @NotNull LocalDate from, @NotNull LocalDate to,
                          @NotNull @DecimalMin("0") @DecimalMax("0.5") BigDecimal commissionRate, String kind) {
-        String settledKind() { return kind == null || kind.isBlank() ? "ORDERS" : kind.trim().toUpperCase(java.util.Locale.ROOT); }
+        SettlementKind settledKind() { return SettlementKind.parse(kind); }
     }
     record PayRequest(@NotBlank @Size(max = 180) String payoutReference) {}
     record VoidRequest(@NotBlank @Size(max = 500) String reason) {}
@@ -121,11 +121,12 @@ class VendorSettlementController {
                     "SETTLEMENT_PERIOD_IN_FUTURE: the period ends " + r.to() + " and today is " + today);
         String vendorName = vendorName(tenant, r.vendorId());
         List<Source> sources = candidates(tenant, r);
-        if (sources.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "No unsettled delivered orders for this vendor in the period");
+        if (sources.isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "SETTLEMENT_NOTHING_TO_SETTLE: no unsettled " + r.settledKind() + " for this supplier in the period");
         Preview p = toPreview(tenant, r, vendorName, sources);
         UUID id = UUID.randomUUID();
         db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by,kind) values (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?)",
-                id, tenant, r.vendorId(), vendorName, r.from(), r.to(), p.gross(), r.commissionRate(), p.commission(), p.net(), sources.size(), actor, r.settledKind());
+                id, tenant, r.vendorId(), vendorName, r.from(), r.to(), p.gross(), r.commissionRate(), p.commission(), p.net(), sources.size(), actor, r.settledKind().name());
         try {
             for (Source s : sources) {
                 db.update("insert into vendor_settlement_orders(settlement_id,source_type,source_id,amount) values (?,?,?,?)", id, s.type(), s.id(), s.amount());
@@ -176,11 +177,20 @@ class VendorSettlementController {
         PeriodRequest period = new PeriodRequest(vendor, start, end, commissionRate, kind);
         String name = vendorName(tenant, vendor);
         Preview p = toPreview(tenant, period, name, candidates(tenant, period));
-        List<StatementLine> lines = List.of(
-                new StatementLine("TOTAL_ORDERS", "إجمالي طلباتك في الفترة", p.gross()),
-                new StatementLine("COMMISSION", "عمولة المنصة", p.commission()),
-                new StatementLine("CASH_COLLECTED", "اللي قبضته كاش من الموظفين", p.cashCollected()),
-                new StatementLine("NET", p.net().signum() < 0 ? "عليك للمنصة" : "لك عند المنصة", p.net().abs()));
+        // The first line says what was counted, because a workshop's jobs are not a restaurant's orders and a box of tea
+        // is neither. Cash at the counter only exists where an employee pays one, which is the restaurant's meals.
+        String grossLabel = switch (period.settledKind()) {
+            case ORDERS -> "إجمالي طلباتك في الفترة";
+            case MAINTENANCE -> "إجمالي أعمال الصيانة في الفترة";
+            case SUPPLIES -> "إجمالي مشتريات المكتب في الفترة";
+            default -> "إجمالي المستحق في الفترة";
+        };
+        List<StatementLine> lines = new java.util.ArrayList<>();
+        lines.add(new StatementLine("TOTAL_ORDERS", grossLabel, p.gross()));
+        lines.add(new StatementLine("COMMISSION", "عمولة المنصة", p.commission()));
+        if (period.settledKind() == SettlementKind.ORDERS)
+            lines.add(new StatementLine("CASH_COLLECTED", "اللي قبضته كاش من الموظفين", p.cashCollected()));
+        lines.add(new StatementLine("NET", p.net().signum() < 0 ? "عليك للمنصة" : "لك عند المنصة", p.net().abs()));
         String note = p.net().signum() < 0
                 ? "المبلغ اللي عليك يتحوّل تحويل بنكي أو إنستاباي، أو يتخصم من التسوية الجاية."
                 : "المبلغ اللي لك بيتحوّل في التسوية، أو بيتخصم من أي مبلغ عليك.";
@@ -205,10 +215,15 @@ class VendorSettlementController {
                 (rs, n) -> rs.getObject(1, UUID.class), tenant, employee));
     }
 
+    /** Every settlement, newest first. A kind narrows it to one kind: meals, supplies, repairs, gifts or catering. */
     @GetMapping
     @Transactional(readOnly = true)
-    List<SettlementView> list() {
-        return db.query("select * from vendor_settlements where tenant_id=? order by created_at desc limit 200", this::map, TenantContext.require());
+    List<SettlementView> list(@RequestParam(required = false) String kind) {
+        UUID tenant = TenantContext.require();
+        if (kind == null || kind.isBlank())
+            return db.query("select * from vendor_settlements where tenant_id=? order by created_at desc limit 200", this::map, tenant);
+        return db.query("select * from vendor_settlements where tenant_id=? and kind=? order by created_at desc limit 200", this::map, tenant,
+                SettlementKind.parse(kind).name());
     }
 
     @GetMapping("/{id}")
@@ -300,18 +315,29 @@ class VendorSettlementController {
         return new ResponseStatusException(HttpStatus.CONFLICT, "Settlement " + id + " is not " + expected);
     }
 
+    /**
+     * What this kind of settlement collects from the period. Each kind reads its own sources, so a settlement of one kind
+     * can never pick up the money of another, and a source that is already inside a settlement is never collected twice.
+     */
     List<Source> candidates(UUID tenant, PeriodRequest r) {
         if (r.to().isBefore(r.from())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The period end is before its start");
         Timestamp from = Timestamp.from(r.from().atStartOfDay(zone).toInstant());
         Timestamp to = Timestamp.from(r.to().plusDays(1).atStartOfDay(zone).toInstant());
-        if ("MAINTENANCE".equals(r.settledKind())) {
-            // The jobs this workshop finished and finance paid for in the period, at the price that was approved, and
-            // never a job that is already inside another settlement.
-            return db.query(MAINTENANCE_CANDIDATES, (rs, n) -> new Source(rs.getString(1), (UUID) rs.getObject(2), rs.getBigDecimal(3)),
-                    tenant, r.vendorId(), from, to);
-        }
-        return db.query(CANDIDATES, (rs, n) -> new Source(rs.getString(1), (UUID) rs.getObject(2), rs.getBigDecimal(3)),
-                tenant, r.vendorId(), from, to, tenant, r.vendorId(), from, to);
+        org.springframework.jdbc.core.RowMapper<Source> row = (rs, n) -> new Source(rs.getString(1), (UUID) rs.getObject(2), rs.getBigDecimal(3));
+        return switch (r.settledKind()) {
+            // The meals the restaurant delivered in the period, and the shared orders it hosted.
+            case ORDERS -> db.query(CANDIDATES, row, tenant, r.vendorId(), from, to, tenant, r.vendorId(), from, to);
+            // The jobs this workshop finished and finance paid for in the period, at the price that was approved.
+            case MAINTENANCE -> db.query(MAINTENANCE_CANDIDATES, row, tenant, r.vendorId(), from, to);
+            // Nothing records what the company bought from a supplier of office stock yet: the subscriptions carry the
+            // supplier's name as free text, and what the office boy buys himself outside the app is not recorded at all.
+            // Until a purchase against a registered supplier exists, this kind has no source to collect and says so.
+            case SUPPLIES -> throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SETTLEMENT_KIND_NO_SOURCE: nothing is recorded as bought from a supplier of supplies yet, so there is nothing to settle");
+            // A gift campaign and a catered event are billed by the flow that owns them, at the total that was approved.
+            case GIFTS, CATERING -> throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SETTLEMENT_KIND_AUTOMATIC: a gift campaign and a catered event are billed from their own screens, not collected here");
+        };
     }
 
     Preview toPreview(UUID tenant, PeriodRequest r, String vendorName, List<Source> sources) {
@@ -320,7 +346,7 @@ class VendorSettlementController {
         // Cash the restaurant already took at the counter is not money the company owes it; it is subtracted here and
         // a negative net carries over to the next settlement instead of being paid twice.
         // A workshop takes no cash at a counter, so there is nothing to subtract there.
-        BigDecimal cash = "MAINTENANCE".equals(r.settledKind()) ? BigDecimal.ZERO : db.query("""
+        BigDecimal cash = r.settledKind() != SettlementKind.ORDERS ? BigDecimal.ZERO : db.query("""
                 select coalesce(sum(o.items_total + o.delivery_fee - o.company_subsidy),0) from ordering.orders o
                  where o.tenant_id=? and o.vendor_id=? and o.status='DELIVERED' and o.payment_mode='CASH'
                    and o.delivered_at >= ? and o.delivered_at < ?
