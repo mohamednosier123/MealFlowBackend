@@ -52,7 +52,7 @@ class LedgerController {
     record EntryResponse(UUID transactionId, String type, String account, UUID orderId, MoneyDto amount, String memo,
                          Instant createdAt) {}
 
-    record AllowanceRequest(@PositiveOrZero BigDecimal monthlyAmount, @PositiveOrZero BigDecimal dailyAmount, @PositiveOrZero BigDecimal perOrderCap) {}
+    record AllowanceRequest(@PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal monthlyAmount, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal dailyAmount, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal perOrderCap) {}
 
     private final LedgerApi ledger;
     private final CompanyApi company;

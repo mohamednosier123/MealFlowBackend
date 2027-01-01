@@ -30,7 +30,7 @@ class PaymentController {
     PaymentController(JdbcTemplate db,com.app.audit.AuditService audit,LedgerApi ledger,PaymentGateways gateways){this.db=db;this.audit=audit;this.ledger=ledger;this.gateways=gateways;}
 
     record CreatePayment(@NotBlank @Pattern(regexp="(?i)CARD|FAWRY|INSTAPAY|PAYROLL|CASH") String provider,
-        @NotNull @DecimalMin("0.01") BigDecimal amount,@NotBlank @Size(max=120) String idempotencyKey,@NotNull UUID orderId){}
+        @NotNull @DecimalMin("0.01") @Digits(integer=12,fraction=2) BigDecimal amount,@NotBlank @Size(max=120) String idempotencyKey,@NotNull UUID orderId){}
     record ConfirmSettlement(@NotBlank @Size(max=180) String settlementReference){}
     record RefundRequest(@NotBlank @Size(max=500) String reason,@NotBlank @Size(max=180) String settlementReference){}
     record PaymentView(UUID id,String provider,String providerReference,BigDecimal amount,String currency,String status,
@@ -44,11 +44,16 @@ class PaymentController {
         UUID tenant=TenantContext.require(),actor=actor(),employee=employeeId(tenant);
         var existing=db.query("select * from payment_intents where tenant_id=? and idempotency_key=? and employee_id=?",this::map,tenant,r.idempotencyKey(),employee);
         if(!existing.isEmpty()) return existing.get(0);
-        var order=db.query("select employee_pays,payment_status from ordering.orders where tenant_id=? and employee_id=? and id=? for update",
-            (rs,n)->new Object[]{rs.getBigDecimal(1),rs.getString(2)},tenant,employee,r.orderId());
+        var order=db.query("select employee_pays,payment_status,status from ordering.orders where tenant_id=? and employee_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getBigDecimal(1),rs.getString(2),rs.getString(3)},tenant,employee,r.orderId());
         if(order.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found");
         BigDecimal due=(BigDecimal)order.get(0)[0];
         String orderPaymentStatus=(String)order.get(0)[1];
+        // A cancelled or refused order owes nothing: taking money for it left a payment waiting on a meal nobody will cook.
+        String orderStatus=(String)order.get(0)[2];
+        if("CANCELLED".equals(orderStatus)||"REJECTED".equals(orderStatus))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "ORDER_CANCELLED: the order is "+orderStatus.toLowerCase(java.util.Locale.ROOT)+" and owes nothing");
         if("PAID".equals(orderPaymentStatus)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Order is already paid");
         BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PENDING_PROVIDER','PAID')",
             BigDecimal.class,tenant,r.orderId());
@@ -83,11 +88,14 @@ class PaymentController {
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
         // An order the person does not own is not "not found": finance and an administrator may read it, and anybody
         // else is told they may not - a 404 told finance the order did not exist while the employee was looking at it.
-        var row=db.query("select employee_id,employee_pays from ordering.orders where tenant_id=? and id=?",
-            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getBigDecimal(2)},tenant,orderId).stream().findFirst()
+        var row=db.query("select employee_id,employee_pays,status from ordering.orders where tenant_id=? and id=?",
+            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getBigDecimal(2),rs.getString(3)},tenant,orderId).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"ORDER_NOT_FOUND"));
         if(!row[0].equals(employee) && !isFinance()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"FORBIDDEN");
         BigDecimal due=(BigDecimal)row[1];
+        // A cancelled order owes nothing: the remaining balance is zero, whatever was reserved against it before.
+        if("CANCELLED".equals(row[2])||"REJECTED".equals(row[2]))
+            return new PaymentBalance(orderId,due,BigDecimal.ZERO,BigDecimal.ZERO);
         // The same reservations the payment itself counts, provider pending included: a balance that ignored the payment
         // in flight promised an amount the next press refused.
         BigDecimal reserved=db.queryForObject("select coalesce(sum(amount),0) from payment_intents where tenant_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PENDING_PROVIDER','PAID')",

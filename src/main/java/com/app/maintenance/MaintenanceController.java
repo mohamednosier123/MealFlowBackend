@@ -63,7 +63,7 @@ class MaintenanceController {
                          UUID vendorId, OffsetDateTime visitAt) {}
     record MaintenanceAssignRequest(@NotNull UUID vendorId, @NotNull OffsetDateTime visitAt) {}
     /** A second offer is a new price after the visit, and it has to say why the first one no longer stands. */
-    record MaintenanceQuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note,
+    record MaintenanceQuoteRequest(@NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal amount, @Size(max = 300) String note,
                                    @Size(max = 300) String reason,
                                    /** The visit's own price, declared with the first offer. Null means the visit is free. */
                                    @PositiveOrZero BigDecimal inspectionFee) {}
@@ -194,6 +194,9 @@ class MaintenanceController {
             Integer n = db.queryForObject("select count(*) from office.locations where tenant_id=? and id=?", Integer.class, tenant, r.locationId());
             if (n == null || n == 0) throw new NotFoundException("Location not found");
         }
+        if (r.visitAt() != null && !r.visitAt().isAfter(java.time.OffsetDateTime.now()))
+            throw new com.app.shared.DomainException("VISIT_IN_PAST: the visit time " + r.visitAt()
+                    + " has already passed; pick a coming day");
         String urgency = r.urgency() == null || r.urgency().isBlank() ? "NORMAL" : r.urgency().toUpperCase();
         if (!List.of("LOW", "NORMAL", "URGENT").contains(urgency)) urgency = "NORMAL";
         // A workshop named here is invited in the same breath. Before this the field was ignored, so a request arrived
@@ -280,6 +283,9 @@ class MaintenanceController {
         if (!List.of("REQUESTED", "APPROVED", "DECLINED", "ASSIGNED", "QUOTED").contains(from))
             throw new ConflictException("INVALID_TRANSITION: " + from + " -> ASSIGNED");
         if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator invites a vendor");
+        if (r.visitAt() == null || !r.visitAt().isAfter(java.time.OffsetDateTime.now()))
+            throw new com.app.shared.DomainException("VISIT_IN_PAST: the visit time "
+                    + (r.visitAt() == null ? "is missing" : r.visitAt() + " has already passed") + "; pick a coming day");
         db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,status) values (?,?,?,?,'INVITED') "
                         + "on conflict (request_id, vendor_id) where status in ('INVITED','OFFERED','SELECTED') "
                         + "do update set status=case when maintenance.offers.status='OFFERED' "

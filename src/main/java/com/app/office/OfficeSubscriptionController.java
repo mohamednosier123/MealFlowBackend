@@ -42,7 +42,7 @@ import org.springframework.web.bind.annotation.RestController;
 class OfficeSubscriptionController {
 
     record OfficeSubscriptionCreateRequest(@NotNull UUID productId, @NotBlank @Size(max = 160) String vendorName, @Min(1) @Max(10000) int quantity,
-                         @NotNull @DecimalMin("0") BigDecimal unitPrice, @Min(1) @Max(28) int deliveryDay, @NotNull UUID locationId,
+                         @NotNull @DecimalMin("0") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal unitPrice, @Min(1) @Max(28) int deliveryDay, @NotNull UUID locationId,
                          UUID providerEmployeeId, @Size(max = 500) String note, LocalDate startsOn, LocalDate endsOn) {}
 
     record PatchRequest(@Size(max = 160) String vendorName, @Min(1) @Max(10000) Integer quantity, @DecimalMin("0") BigDecimal unitPrice,
@@ -92,6 +92,11 @@ class OfficeSubscriptionController {
         String product = db.query("select name from office.products where tenant_id=? and id=?", (rs, n) -> rs.getString(1), c.tenant(), r.productId())
                 .stream().findFirst().orElseThrow(() -> new NotFoundException("Product not found"));
         if (r.providerEmployeeId() != null) requireProvider(c.tenant(), r.providerEmployeeId());
+        // A subscription that began in the past would be raised with deliveries already owed; both dates must be coming.
+        if (r.startsOn() != null && r.startsOn().isBefore(LocalDate.now()))
+            throw new com.app.shared.DomainException("SUBSCRIPTION_START_IN_PAST: " + r.startsOn() + " has already passed; pick today or a coming day");
+        if (r.endsOn() != null && r.endsOn().isBefore(LocalDate.now()))
+            throw new com.app.shared.DomainException("SUBSCRIPTION_END_IN_PAST: " + r.endsOn() + " has already passed; pick today or a coming day");
 
         UUID id = UUID.randomUUID();
         db.update("insert into office.subscriptions(id,tenant_id,product_id,vendor_name,quantity,unit_price,delivery_day,location_id,provider_employee_id,status,starts_on,ends_on,note,created_by) "

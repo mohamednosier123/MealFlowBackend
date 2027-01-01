@@ -41,7 +41,7 @@ class BuffetController {
     /** bookedSeats and seatsLeft are what a supervisor reads at the door: how many people have a place, out of how many. */
     record SessionView(UUID id,UUID vendorId,String name,String nameEn,String description,String descriptionEn,OffsetDateTime startsAt,OffsetDateTime endsAt,int capacity,String status,int bookedSeats,int seatsLeft) {}
     record CreateItem(@NotBlank @Size(max=160) String name,String nameEn,@Size(max=1000) String description,String descriptionEn,
-        @NotNull @DecimalMin("0.00") BigDecimal price,@PositiveOrZero int quantity,UUID stockItemId,
+        @NotNull @DecimalMin("0.00") @Digits(integer=12,fraction=2) BigDecimal price,@PositiveOrZero int quantity,UUID stockItemId,
         @DecimalMin("0.0001") BigDecimal perPersonQuantity) {}
     record ItemView(UUID id,UUID sessionId,String name,String nameEn,String description,String descriptionEn,BigDecimal price,int quantity,boolean active,
         UUID stockItemId,BigDecimal perPersonQuantity) {}
@@ -86,6 +86,8 @@ class BuffetController {
     @PostMapping @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER','SUPER_ADMIN','BUFFET_OPERATOR')")
     SessionView create(@Valid @RequestBody CreateSession r) {
         if(!r.endsAt().isAfter(r.startsAt())) throw new IllegalArgumentException("Buffet end must be after start");
+        if(!r.startsAt().isAfter(OffsetDateTime.now()))
+            throw new com.app.shared.DomainException("SESSION_IN_PAST: the session starts at "+r.startsAt()+" which has already passed; pick a coming day");
         UUID tenant=TenantContext.require();
         if(isOperator()&&!r.vendorId().equals(myBuffetVendor(tenant))) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"You can only run a buffet for your own vendor");
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0)

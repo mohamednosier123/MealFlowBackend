@@ -43,11 +43,11 @@ class OfficeAccountController {
     record EntryView(UUID id, String kind, BigDecimal amount, String refType, UUID refId, String memo, OffsetDateTime at) {}
     record StatementView(String period, LocalDate start, LocalDate end, BigDecimal openingBalance, BigDecimal charges, BigDecimal payments, BigDecimal refunds, BigDecimal closingBalance,
                          BigDecimal outstandingFromPeriod, List<EntryView> entries) {}
-    record PaymentRequest(@NotNull @Positive BigDecimal amount, @NotBlank String method, @Size(max = 180) String reference, @NotBlank @Size(max = 100) String idempotencyKey) {}
+    record PaymentRequest(@NotNull @Positive @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal amount, @NotBlank String method, @Size(max = 180) String reference, @NotBlank @Size(max = 100) String idempotencyKey) {}
     record PaymentView(UUID paymentId, BigDecimal amount, boolean replay, BigDecimal balanceAfter) {}
     /** Named apart from the payment module\'s RefundRequest: two records with one name left the OpenAPI document describing
      * this body with the other one, and a client following the document sent no idempotency key and got a 400. */
-    record OfficeRefundRequest(BigDecimal amount, @NotBlank @Size(max = 300) String reason, @NotBlank @Size(max = 100) String idempotencyKey, Boolean restock) {}
+    record OfficeRefundRequest(@jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal amount, @NotBlank @Size(max = 300) String reason, @NotBlank @Size(max = 100) String idempotencyKey, Boolean restock) {}
     record RefundView(UUID entryId, BigDecimal amount, BigDecimal balanceAfter) {}
     record AccountRow(UUID employeeId, String fullName, BigDecimal balance, BigDecimal overdue) {}
     record SettlementRow(UUID employeeId, String fullName, BigDecimal charged, BigDecimal paid, BigDecimal refunded, BigDecimal balance) {}

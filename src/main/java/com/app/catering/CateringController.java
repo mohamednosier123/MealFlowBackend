@@ -40,7 +40,7 @@ class CateringController {
     record CreateEvent(@NotBlank @Size(max = 160) String title, @NotNull LocalDate date, @Positive int headcount,
                        @NotNull @DecimalMin("0.00") BigDecimal perPersonBudget) {}
 
-    record CreateOffer(@NotNull UUID vendorId, @NotNull BigDecimal perPerson,
+    record CreateOffer(@NotNull UUID vendorId, @NotNull @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal perPerson,
                        @Size(max = 1000) String menuSummary) {}
 
     private final JdbcTemplate db;
@@ -72,6 +72,9 @@ class CateringController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize(COORD)
     EventView create(@Valid @RequestBody CreateEvent r) {
+        // An event that already happened cannot be catered: the date is checked before anything is written.
+        if (r.date().isBefore(LocalDate.now(java.time.ZoneId.of("Africa/Cairo"))))
+            throw new DomainException("EVENT_DATE_IN_PAST: " + r.date() + " has already passed; pick a coming day");
         UUID tenant = TenantContext.require();
         UUID id = UUID.randomUUID();
         db.update("insert into catering.events(id,tenant_id,title,event_date,headcount,per_person_budget,status) values(?,?,?,?,?,?,'DRAFT')",

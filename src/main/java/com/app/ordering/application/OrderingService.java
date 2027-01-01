@@ -179,6 +179,11 @@ class OrderingService implements OrderingApi {
             Optional<Order> existing = orders.findByIdempotencyKey(tenantId, employeeId, idempotencyKey);
             if (existing.isPresent()) return view(tenantId, existing.get());
         }
+        // A time that has already gone cannot be delivered: refusing it here keeps a past order from reaching a vendor's
+        // screen, where it would sit as a job nobody can cook.
+        if (cmd.scheduledFor() != null && !cmd.scheduledFor().isAfter(java.time.Instant.now()))
+            throw new com.app.shared.DomainException("SCHEDULE_IN_PAST: the delivery time "
+                    + cmd.scheduledFor() + " has already passed; send a coming time");
         Computed c = compute(tenantId, employeeId, cmd);
         ParticipantAllocation mine = c.allocated().lines().get(0);
 

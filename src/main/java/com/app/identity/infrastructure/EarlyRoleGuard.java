@@ -46,6 +46,9 @@ class EarlyRoleGuard extends OncePerRequestFilter {
             // The money desk pays the subscription invoices: it is the one who holds the money, so it is let in at this
             // door too, before the broader office-admin rule below shuts it out.
             new Rule("/api/v1/office/admin/subscriptions/invoices/*/pay", ADMIN_OR_FINANCE),
+            // A refund is the money desk's work too: the refund service lets finance in, so this door must not shut it out.
+            new Rule("/api/v1/office/admin/orders/*/refund", ADMIN_OR_FINANCE),
+            new Rule("/api/v1/office/admin/requests/*/refund", ADMIN_OR_FINANCE),
             new Rule("/api/v1/office/admin/**", ADMIN),
             new Rule("/api/v1/employees/**", ADMIN),
             new Rule("/api/v1/reports/**", ADMIN_OR_FINANCE),

@@ -56,7 +56,7 @@ class GiftsController {
                           @Min(0) @Max(120) Integer reminderLeadDays, @Size(max = 120) String idempotencyKey) {}
 
     /** supplierVendorId is optional: the supplier sending the price is the caller, so the server takes it from his own vendor. */
-    record QuoteRequest(UUID supplierVendorId, @NotNull @PositiveOrZero BigDecimal unitPrice, @NotNull LocalDate promisedDate, @Size(max = 300) String note) {}
+    record QuoteRequest(UUID supplierVendorId, @NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal unitPrice, @NotNull LocalDate promisedDate, @Size(max = 300) String note) {}
 
     record ApproveRequest(@DecimalMin("0") @DecimalMax("0.5") BigDecimal marginRate) {}
 

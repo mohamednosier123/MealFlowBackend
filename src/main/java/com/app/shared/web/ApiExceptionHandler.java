@@ -125,8 +125,16 @@ class ApiExceptionHandler {
     @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
     ProblemDetail unreadableBody(org.springframework.http.converter.HttpMessageNotReadableException e) {
         String detail = "the request body could not be read";
-        String message = String.valueOf(e.getMostSpecificCause().getMessage());
-        java.util.regex.Matcher field = java.util.regex.Pattern.compile("\"([A-Za-z0-9_]+)\"[^\n]*").matcher(message);
+        // Every cause in the chain, not only the deepest: Jackson puts the wanted type in the outer message and the
+        // parser's complaint in the innermost one, and the field is only in the reference chain.
+        StringBuilder all = new StringBuilder();
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            all.append(t.getMessage()).append(" | ");
+            if (t.getCause() == t) break;
+        }
+        String message = all.toString();
+        // The field is named in the reference chain, as ["visitAt"]; the bare quoted strings in the message are values.
+        java.util.regex.Matcher field = java.util.regex.Pattern.compile("\\[\"([A-Za-z0-9_]+)\"\\]").matcher(message);
         if (message.contains("OffsetDateTime") || message.contains("LocalDate") || message.contains("Instant")) {
             detail = "a date and time needs the time zone as well: send 2027-01-05T09:00:00Z or 2027-01-05T09:00:00+02:00, "
                     + "not a date on its own";
@@ -135,7 +143,7 @@ class ApiExceptionHandler {
         } else if (message.contains("Cannot deserialize value of type")) {
             detail = "one of the values in the body is not of the expected type";
         }
-        if (field.find() && !message.contains("JSON parse error") ) detail = detail + " (field: " + field.group(1) + ")";
+        if (field.find()) detail = detail + " (field: " + field.group(1) + ")";
         var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
         pd.setProperty("code", "VALIDATION_FAILED");
         return pd;
