@@ -374,9 +374,10 @@ class BuffetController {
     }
 
     /**
-     * The week's cash arriving. Whoever runs the buffet takes the money and marks it here: the person's account is
-     * credited, so the amount they owe goes down by exactly what was handed over. Pressing it twice does not collect
-     * twice, and it only ever applies to a reservation that asked for the week.
+     * The counter taking the money. Two ways a reservation is paid in cash: CASH at the moment the order is confirmed -
+     * the money is handed over then, so it is recorded and the order is closed without a second posting - and the week's
+     * cash (CASH_IN_A_WEEK / CREDIT_WEEK), which the counter collects after the meal and which credits the person's
+     * account. A DEFERRED order is the company's: nothing is collected at the counter, it is settled with the operator.
      */
     @PostMapping("/{sessionId}/reservations/{reservationId}/collect-cash")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER')")
@@ -391,19 +392,36 @@ class BuffetController {
                 rs.getObject(4,OffsetDateTime.class),rs.getString(5)},tenant,sessionId,reservationId);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
-        if(!weekCash((String)row[2])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
-            "NOT_WEEK_CASH: this reservation is "+row[2]+", so there is no week's cash to collect");
+        String mode=(String)row[2];
+        boolean cashAtTheCounter="CASH".equals(mode), weekCash=weekCash(mode);
+        if(!cashAtTheCounter&&!weekCash){
+            if("DEFERRED".equals(mode)||"TAB".equals(mode))
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                    "DEFERRED_PAYMENT: the company pays this buffet order, and it is settled with the operator in the settlement; nothing is collected at the counter");
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "NOT_CASH_PAYMENT: this reservation is "+mode+", so there is no cash to collect at the counter");
+        }
         // The second press is not a second collection: it says so, the way a repeated credit collection does.
         if(row[3]!=null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "ALREADY_COLLECTED: the week's cash for this reservation was collected on "+row[3]);
         if("CANCELLED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "RESERVATION_CANCELLED: nothing was consumed");
-        // No money changes hands for a meal that was never handed over: the week's cash is collected at the counter, and
-        // until the food is in the person's hands there is nothing to collect.
-        if(!"DELIVERED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+        // The week's cash is money handed over after the meal, so there is nothing to collect until the food is in the
+        // person's hands. Cash paid at the counter is handed over when the order is confirmed, so it is collectable then.
+        if(weekCash&&!"DELIVERED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "NOT_DELIVERED: the reservation is "+row[4]+"; collect the week's cash after the meal is handed over");
         java.math.BigDecimal pays=(java.math.BigDecimal)row[1];
         if(pays==null||pays.signum()<=0) return oneReservation(tenant,sessionId,reservationId);
+        if(cashAtTheCounter){
+            // The money was handed over when the order was placed: record that it arrived and close the order. No second
+            // posting - the charge for the meal is the one that was already made, and a second one would bill it twice.
+            UUID collectedBy=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+                (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst().orElse(null);
+            db.update("update buffet_reservations set cash_collected_at=now(),cash_collected_by=? where tenant_id=? and id=?",
+                collectedBy,tenant,reservationId);
+            audit.record(user,"BUFFET_CASH_COLLECTED","BUFFET_RESERVATION",reservationId.toString(),"{\"amount\":\""+pays.toPlainString()+"\"}");
+            return oneReservation(tenant,sessionId,reservationId);
+        }
         UUID me=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
             (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst().orElse(null);
         var posted=ledger.postPayment(tenant,(UUID)row[0],reservationId,com.app.shared.Money.of(pays,com.app.shared.Money.EGP),
