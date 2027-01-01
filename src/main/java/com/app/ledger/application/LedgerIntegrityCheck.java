@@ -24,36 +24,47 @@ import org.springframework.stereotype.Component;
 class LedgerIntegrityCheck {
     private static final Logger log = LoggerFactory.getLogger(LedgerIntegrityCheck.class);
 
-    /** The four things a ledger entry can belong to, and whether one of them still exists. */
-    private static final String NO_OWNER = """
-               not exists (select 1 from ordering.orders o where o.id=e.order_id)
-               and not exists (select 1 from ordering.group_orders g where g.id=e.order_id)
-               and not exists (select 1 from buffet_reservations r where r.id=e.order_id)
-               and not exists (select 1 from office.orders o where o.id=e.order_id)""";
-
     /** An owner row that is gone and was not deleted on record: an entry nobody can explain. */
-    private static final String UNEXPLAINED = "select count(*) from ledger.ledger_entries e where e.tenant_id=?"
-            + NO_OWNER
-            + """
+    private static final String UNEXPLAINED = """
+            select count(*) from ledger.ledger_entries e
+             where e.tenant_id = ?
+               and not exists (select 1 from ordering.orders o where o.id = e.order_id)
+               and not exists (select 1 from ordering.group_orders g where g.id = e.order_id)
+               and not exists (select 1 from buffet_reservations r where r.id = e.order_id)
+               and not exists (select 1 from office.orders o where o.id = e.order_id)
                and not exists (select 1 from audit_log a
-                                where a.tenant_id=e.tenant_id and right(a.action,8)='_DELETED'
-                                  and a.resource_id=e.order_id::text)""";
+                                where a.tenant_id = e.tenant_id
+                                  and right(a.action, 8) = '_DELETED'
+                                  and a.resource_id = e.order_id::text)
+            """;
 
-    private static final String UNEXPLAINED_SAMPLE = "select distinct left(e.order_id::text,8) from ledger.ledger_entries e where e.tenant_id=?"
-            + NO_OWNER
-            + """
+    private static final String UNEXPLAINED_SAMPLE = """
+            select distinct left(e.order_id::text, 8) from ledger.ledger_entries e
+             where e.tenant_id = ?
+               and not exists (select 1 from ordering.orders o where o.id = e.order_id)
+               and not exists (select 1 from ordering.group_orders g where g.id = e.order_id)
+               and not exists (select 1 from buffet_reservations r where r.id = e.order_id)
+               and not exists (select 1 from office.orders o where o.id = e.order_id)
                and not exists (select 1 from audit_log a
-                                where a.tenant_id=e.tenant_id and right(a.action,8)='_DELETED'
-                                  and a.resource_id=e.order_id::text)
-             limit 10""";
+                                where a.tenant_id = e.tenant_id
+                                  and right(a.action, 8) = '_DELETED'
+                                  and a.resource_id = e.order_id::text)
+             limit 10
+            """;
 
     /** An owner row that is gone, and the deletion is on record: explainable, so not an error. */
-    private static final String DELETED_ON_RECORD = "select count(*) from ledger.ledger_entries e where e.tenant_id=?"
-            + NO_OWNER
-            + """
+    private static final String DELETED_ON_RECORD = """
+            select count(*) from ledger.ledger_entries e
+             where e.tenant_id = ?
+               and not exists (select 1 from ordering.orders o where o.id = e.order_id)
+               and not exists (select 1 from ordering.group_orders g where g.id = e.order_id)
+               and not exists (select 1 from buffet_reservations r where r.id = e.order_id)
+               and not exists (select 1 from office.orders o where o.id = e.order_id)
                and exists (select 1 from audit_log a
-                            where a.tenant_id=e.tenant_id and right(a.action,8)='_DELETED'
-                              and a.resource_id=e.order_id::text)""";
+                            where a.tenant_id = e.tenant_id
+                              and right(a.action, 8) = '_DELETED'
+                              and a.resource_id = e.order_id::text)
+            """;
 
     private final JdbcTemplate db;
 
