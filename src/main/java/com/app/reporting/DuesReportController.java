@@ -150,7 +150,7 @@ class DuesReportController {
         if (from != null && to != null && to.isBefore(from)) throw new IllegalArgumentException("End date must not be before start date");
     }
 
-    private static ResponseEntity<byte[]> workbook(String sheetName, String[] headers, List<String[]> rows, String[] totals, String filename)
+    static ResponseEntity<byte[]> workbook(String sheetName, String[] headers, List<String[]> rows, String[] totals, String filename)
             throws IOException {
         try (XSSFWorkbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet(sheetName);

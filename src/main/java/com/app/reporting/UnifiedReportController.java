@@ -139,6 +139,28 @@ class UnifiedReportController {
                 new Totals(consumption, allowances, rest, buf, office, owed), out);
     }
 
+    /** The same table as a spreadsheet, with the row the owner signs. */
+    @GetMapping("/unified.xlsx")
+    @PreAuthorize(ACCOUNTS)
+    org.springframework.http.ResponseEntity<byte[]> unifiedXlsx(@RequestParam(required = false) LocalDate from,
+                                                                @RequestParam(required = false) LocalDate to) throws java.io.IOException {
+        UnifiedReport r = unified(from, to);
+        String[] headers = {"employee", "email", "restaurants_spent", "restaurants_owed", "buffet_spent", "buffet_owed",
+                "office_spent", "office_owed", "allowance_used", "total_spent", "total_owed"};
+        List<String[]> data = new ArrayList<>();
+        for (EmployeeRow e : r.rows()) {
+            data.add(new String[]{e.employee(), e.email(), e.restaurantsSpent().toPlainString(), e.restaurantsOwed().toPlainString(),
+                    e.buffetSpent().toPlainString(), e.buffetOwed().toPlainString(), e.officeSpent().toPlainString(),
+                    e.officeOwed().toPlainString(), e.allowanceUsed().toPlainString(), e.totalSpent().toPlainString(),
+                    e.totalOwed().toPlainString()});
+        }
+        Totals t = r.totals();
+        String[] totals = {"total", "", t.restaurantsSpent().toPlainString(), "", t.buffetSpent().toPlainString(), "",
+                t.officeSpent().toPlainString(), "", t.allowances().toPlainString(), t.consumption().toPlainString(),
+                t.owedByEmployees().toPlainString()};
+        return DuesReportController.workbook("Unified", headers, data, totals, "mealflow-unified.xlsx");
+    }
+
     private static final class Row {
         final String name;
         final String email;
