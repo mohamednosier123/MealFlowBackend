@@ -62,7 +62,9 @@ class MaintenanceController {
                          UUID locationId, @Size(max = 300) String locationNote, @Size(max = 16) String urgency,
                          UUID vendorId, OffsetDateTime visitAt) {}
     record MaintenanceAssignRequest(@NotNull UUID vendorId, @NotNull OffsetDateTime visitAt) {}
-    record MaintenanceQuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note) {}
+    /** A second offer is a new price after the visit, and it has to say why the first one no longer stands. */
+    record MaintenanceQuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note,
+                                   @Size(max = 300) String reason) {}
     record MaintenanceCompleteRequest(@Size(max = 500) String photoUrl) {}
     record MaintenanceReasonRequest(@Size(max = 300) String reason) {}
     record MaintenanceEventView(String from, String to, OffsetDateTime at, String note) {}
@@ -312,18 +314,35 @@ class MaintenanceController {
         UUID tenant = TenantContext.require();
         var m = lock(id);
         if (!List.of("ASSIGNED", "QUOTED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
+        // The technician who finds more than he priced does not start the work: he sends a new price with the reason, and
+        // the person who asked decides. The reason is what the employee reads before he pays more than he agreed to.
+        boolean revised = "QUOTED".equals(m.status());
+        if (revised && (r.reason() == null || r.reason().isBlank()))
+            throw new ConflictException("QUOTE_REASON_REQUIRED: a new price after the visit has to say why the first one changed");
         assertMyOffer(id);
         int mine = db.update("update maintenance.offers set amount=?,note=?,status='OFFERED',updated_at=now() "
                         + "where tenant_id=? and request_id=? and vendor_id = any(?)",
                 r.amount(), r.note(), tenant, id, myVendors().toArray(new UUID[0]));
         if (mine == 0) throw new ConflictException("NOT_ALLOWED: this vendor was not invited to this request");
-        db.update("update maintenance.requests set quote_amount=?,quote_note=?,status='QUOTED',updated_at=now() where tenant_id=? and id=?",
-                r.amount(), r.note(), tenant, id);
-        event(tenant, id, m.status(), "QUOTED", "Vendor sent a price");
-        audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\"}");
-        notifyStep(tenant, coordinators(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
-                titleOf(tenant, id) + " · " + r.amount().toPlainString() + " EGP",
-                titleOf(tenant, id) + " · " + r.amount().toPlainString() + " جنيه", id);
+        // A revised price comes from the workshop already assigned, so it is selected on arrival and waits for the
+        // requester's decision instead of another round of choosing.
+        db.update("update maintenance.requests set quote_amount=?,quote_note=?,status=?,updated_at=now() where tenant_id=? and id=?",
+                r.amount(), r.note(), revised ? "SELECTED" : "QUOTED", tenant, id);
+        if (revised) db.update("update maintenance.offers set status='SELECTED',updated_at=now() where tenant_id=? and request_id=? and vendor_id = any(?)",
+                tenant, id, myVendors().toArray(new UUID[0]));
+        event(tenant, id, m.status(), revised ? "SELECTED" : "QUOTED", revised ? r.reason().trim() : "Vendor sent a price");
+        audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\""
+                + (revised ? ",\"revised\":true,\"reason\":\"" + r.reason().trim().replace("\"", "'") + "\"" : "") + "}");
+        if (revised) {
+            UUID requester = db.query("select e.id from company.employees e join maintenance.requests m on m.created_by=e.user_id and m.tenant_id=e.tenant_id "
+                            + "where m.tenant_id=? and m.id=?", (rs, n) -> rs.getObject(1, UUID.class), tenant, id).stream().findFirst().orElse(null);
+            if (requester != null) notifyStep(tenant, List.of(requester), "A new price is waiting for your answer", "عرض سعر جديد مستني موافقتك",
+                    titleOf(tenant, id) + " · " + r.amount().toPlainString() + " EGP", titleOf(tenant, id) + " · " + r.amount().toPlainString() + " جنيه", id);
+        } else {
+            notifyStep(tenant, coordinators(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
+                    titleOf(tenant, id) + " · " + r.amount().toPlainString() + " EGP",
+                    titleOf(tenant, id) + " · " + r.amount().toPlainString() + " جنيه", id);
+        }
         return load(id);
     }
 
