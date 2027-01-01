@@ -427,8 +427,8 @@ class OfficeRequestController {
             java.time.LocalDate due = r.method().equals("CREDIT_WEEK") ? s.dueDate(s.settings(c.tenant()), "WEEK") : java.time.LocalDate.now();
             s.providerCreditForRequest(c.tenant(), r.employee(), provider, r.id(), total, r.method(), due, c.userId());
             s.recordPlatformFee(c.tenant(), "PROVIDER", "REQUEST", r.id(), total, s.settings(c.tenant()).platformRateProvider());
-            s.notify(c.tenant(), List.of(r.employee()), r.method().equals("CASH") ? "Cash recorded for your request" : "Your request is on credit with the office boy",
-                    r.method().equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي", OfficeSupport.money(total).toPlainString() + " EGP",
+            s.notify(c.tenant(), List.of(r.employee()), r.method().equals("CASH") ? "Pay the office boy in cash" : "Your request is on credit with the office boy",
+                    r.method().equals("CASH") ? "ادفع تمن طلبك كاش للأوفيس بوي" : "طلبك آجل عند الأوفيس بوي", OfficeSupport.money(total).toPlainString() + " EGP",
                     OfficeSupport.money(total).toPlainString() + " جنيه", "OFFICE_REQUEST", r.id());
             return;
         }

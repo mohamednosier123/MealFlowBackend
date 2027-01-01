@@ -140,14 +140,15 @@ class OfficeServicesTests {
     }
 
     @Test
-    void anImmediatePaymentOrderLeavesNothingOwed() throws Exception {
+    void aCashOrderIsOwedToTheOfficeBoyAndNotToTheSalaryTab() throws Exception {
         World w = new World(5, null);
         Res placed = w.order(w.eveT, w.floor, "IMMEDIATE", null, w.water, "2");
         assertThat(w.deliver(placed.id()).status_()).isEqualTo("DELIVERED");
         Res account = call("GET", "/api/v1/office/account", w.eveT, null);
         assertThat(account.num("balance")).isEqualByComparingTo("0");
-        assertThat(account.num("totalPurchases")).isEqualByComparingTo("16");
-        assertThat(account.num("totalPaid")).isEqualByComparingTo("16");
+        assertThat(account.num("totalPurchases")).isEqualByComparingTo("0");   // cash never touches the salary tab
+        Res credit = call("GET", "/api/v1/office/credit/me", w.eveT, null);
+        assertThat(credit.num("outstanding")).isEqualByComparingTo("16");       // due until the office boy has it
     }
 
     @Test
@@ -392,6 +393,27 @@ class OfficeServicesTests {
     }
 
     @Test
+    void aSpecialRequestPaidInCashCanBeHandedOverAndItsMoneyConfirmedOnce() throws Exception {
+        World w = new World(5, null);
+        for (String method : List.of("CASH", "CASH_IN_A_WEEK")) {
+            String id = call("POST", "/api/v1/office/requests", w.eveT, "{\"name\":\"Desk lamp\",\"quantity\":1,\"locationId\":\"" + w.floor + "\",\"paymentMethod\":\"" + method + "\"}").id();
+            Res quoted = call("POST", "/api/v1/office/provider/requests/" + id + "/quotation", w.omarT, "{\"total\":90}");
+            String q = quoted.body().path("quotations").path(0).path("id").asString();
+            call("POST", "/api/v1/office/requests/" + id + "/approve-price", w.eveT, "{\"quotationId\":\"" + q + "\"}");
+            call("POST", "/api/v1/office/provider/requests/" + id + "/purchase", w.omarT, null);
+            call("POST", "/api/v1/office/provider/requests/" + id + "/ready", w.omarT, "{\"finalTotal\":90}");
+            Res delivered = call("POST", "/api/v1/office/provider/requests/" + id + "/deliver", w.omarT, null);
+            assertThat(delivered.status()).as(method + ": " + delivered.raw()).isEqualTo(200);
+        }
+        Res credit = call("GET", "/api/v1/office/credit/me", w.eveT, null);
+        assertThat(credit.num("outstanding")).isEqualByComparingTo("180");
+        String row = credit.body().path("rows").path(0).path("id").asString();
+        assertThat(call("POST", "/api/v1/office/provider/credit/" + row + "/paid", w.omarT, null).status()).isEqualTo(200);
+        assertThat(call("POST", "/api/v1/office/provider/credit/" + row + "/paid", w.omarT, null).status()).isEqualTo(409);
+        assertThat(call("GET", "/api/v1/office/credit/me", w.eveT, null).num("outstanding")).isEqualByComparingTo("90");
+    }
+
+    @Test
     void theSettlementOverviewAndReportsShowWhatWasSoldAndWhoOwes() throws Exception {
         World w = new World(50, null);
         w.deliver(w.order(w.eveT, w.floor, "TAB", null, w.tea, "2").id());
@@ -409,8 +431,8 @@ class OfficeServicesTests {
         assertThat(report.body().path("topProducts").path(0).path("product").asString()).isEqualTo("Tea");
         assertThat(report.body().path("outstandingBalances").size()).isEqualTo(2);
         assertThat(report.body().path("providers").path(0).path("completed").asInt()).isEqualTo(2);
-        Res performance = call("GET", "/api/v1/office/provider/performance", w.omarT, null);
-        assertThat(performance.num("totalSales")).isEqualByComparingTo("38");
+        Res sales = call("GET", "/api/v1/office/provider/my-sales", w.omarT, null);
+        assertThat(sales.num("totalSales")).isEqualByComparingTo("38");
         assertThat(call("GET", "/api/v1/office/provider/accounts", w.omarT, null).body().size()).isEqualTo(2);
     }
 }

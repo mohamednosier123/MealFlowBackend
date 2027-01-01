@@ -330,11 +330,10 @@ class OfficeSupport {
      */
     UUID providerCreditForRequest(UUID tenant, UUID employee, UUID provider, UUID requestId, BigDecimal amount, String method, LocalDate due, UUID by) {
         UUID id = UUID.randomUUID();
-        boolean cash = "CASH".equals(method);
+        // Same rule as a catalogue order: cash too stays due until the office boy says he has it.
         List<UUID> inserted = db.query("insert into office.provider_credit(id,tenant_id,employee_id,provider_employee_id,request_id,amount,due_date,status,paid_at,recorded_by,source) "
-                        + "values (?,?,?,?,?,?,?,?,'DUE',null,null,'REQUEST') on conflict (tenant_id,request_id) do nothing returning id",
-                (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, requestId, amount, due, cash ? "PAID" : "DUE",
-                cash ? java.time.OffsetDateTime.now() : null, cash ? by : null);
+                        + "values (?,?,?,?,?,?,?,'DUE',null,null,'REQUEST') on conflict (tenant_id,request_id) do nothing returning id",
+                (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, requestId, amount, due);
         if (inserted.isEmpty()) return db.queryForObject("select id from office.provider_credit where tenant_id=? and request_id=?", UUID.class, tenant, requestId);
         return id;
     }
