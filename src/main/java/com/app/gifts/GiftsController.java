@@ -152,9 +152,19 @@ class GiftsController {
     @GetMapping("/campaigns")
     List<CampaignView> list(@RequestParam(required = false) String status, @RequestParam(defaultValue = "100") int limit,
                             @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.staff(jwt, auth);
+        var c = s.caller(jwt, auth);
         int max = Math.min(Math.max(limit, 1), 300);
         String f = status == null || status.isBlank() ? null : status.trim().toUpperCase();
+        // A gift shop is not office staff: he sees the campaigns he is invited to price - the ones still open, and the
+        // ones he has already priced - and nothing else of the company's.
+        if (!c.admin() && !c.provider() && !c.coordinator()) {
+            java.util.List<UUID> mine = s.myVendorsOfType(c, com.app.vendor.VendorType.GIFT_SHOP);
+            if (mine.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "OFFICE_STAFF_ONLY");
+            return attach(c.tenant(), db.query(SELECT + "where c.tenant_id=? and (c.status in ('DRAFT','QUOTED') "
+                            + "or exists (select 1 from gifts.quotes q where q.campaign_id=c.id and q.supplier_vendor_id=?)) "
+                            + "and (?::text is null or c.status=?) order by c.delivery_date desc, c.created_at desc limit ?",
+                    this::header, c.tenant(), mine.get(0), f, f, max));
+        }
         return attach(c.tenant(), db.query(SELECT + "where c.tenant_id=? and (?::text is null or c.status=?) order by c.delivery_date desc, c.created_at desc limit ?",
                 this::header, c.tenant(), f, f, max));
     }
@@ -165,7 +175,14 @@ class GiftsController {
         CampaignView v = load(c.tenant(), id);
         if (!c.admin() && !c.provider()) {
             Integer mine = db.queryForObject("select count(*) from gifts.campaign_recipients where campaign_id=? and employee_id=?", Integer.class, id, c.employeeId());
-            if (mine == null || mine == 0) throw new NotFoundException("Campaign not found");
+            if (mine == null || mine == 0) {
+                // The invited gift shop reads the campaign it has to price, and the ones still open for a price.
+                java.util.List<UUID> shops = s.myVendorsOfType(c, com.app.vendor.VendorType.GIFT_SHOP);
+                Integer priced = shops.isEmpty() ? 0 : db.queryForObject(
+                        "select count(*) from gifts.quotes where campaign_id=? and supplier_vendor_id=?", Integer.class, id, shops.get(0));
+                boolean open = "DRAFT".equals(v.status());
+                if ((priced == null || priced == 0) && !open) throw new NotFoundException("Campaign not found");
+            }
         }
         return v;
     }
