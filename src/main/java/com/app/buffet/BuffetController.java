@@ -59,7 +59,8 @@ class BuffetController {
     record StaffReservationView(UUID id,UUID sessionId,UUID employeeId,String employeeName,int headCount,String status,
                                 OffsetDateTime createdAt,OffsetDateTime deliveredAt,String deliveredBy,
                                 BigDecimal chargeAmount,BigDecimal companySubsidy,BigDecimal employeePays,
-                                String paymentMode,OffsetDateTime cashDueAt,OffsetDateTime cashCollectedAt) {}
+                                String paymentMode,OffsetDateTime cashDueAt,OffsetDateTime cashCollectedAt,
+                                Integer attendedCount,OffsetDateTime attendedAt,String attendedBy) {}
     record ConsumptionLine(String name,int quantity,BigDecimal amount) {}
     record ConsumptionRow(UUID reservationId,String employeeName,int headCount,OffsetDateTime deliveredAt,String deliveredBy,
                           BigDecimal itemsTotal,List<ConsumptionLine> lines) {}
@@ -296,7 +297,9 @@ class BuffetController {
         return db.query("""
             select r.id,r.session_id,r.employee_id,e.full_name,r.head_count,r.status,r.created_at,r.delivered_at,
                    (select d.full_name from company.employees d where d.id=r.delivered_by) as delivered_by_name,
-                   r.charge_amount,r.company_subsidy,r.employee_pays,r.payment_mode,r.cash_due_at,r.cash_collected_at
+                   r.charge_amount,r.company_subsidy,r.employee_pays,r.payment_mode,r.cash_due_at,r.cash_collected_at,
+                   r.attended_count,r.attended_at,
+                   (select a.full_name from company.employees a where a.id=r.attended_by) as attended_by_name
             from buffet_reservations r
             join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
             where r.tenant_id=? and r.session_id=? and (?::text is null or r.status=?)
@@ -304,7 +307,44 @@ class BuffetController {
             """,(rs,n)->new StaffReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getObject(3,UUID.class),
                 rs.getString(4),rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),
                 rs.getString(9),rs.getBigDecimal(10),rs.getBigDecimal(11),rs.getBigDecimal(12),rs.getString(13),
-                rs.getObject(14,OffsetDateTime.class),rs.getObject(15,OffsetDateTime.class)),tenant,sessionId,status,status);
+                rs.getObject(14,OffsetDateTime.class),rs.getObject(15,OffsetDateTime.class),
+                rs.getObject(16,Integer.class),rs.getObject(17,OffsetDateTime.class),rs.getString(18)),tenant,sessionId,status,status);
+    }
+
+    record AttendRequest(@Min(0) Integer count) {}
+
+    /**
+     * Who came. The operator marks the person in on the order, with the number of people who actually turned up - the
+     * number the kitchen counts at the counter. It is a record, not a re-price: the charge stays what the order was
+     * priced at, and marking the same order again corrects the number instead of adding a second attendance.
+     */
+    @PostMapping("/{sessionId}/reservations/{reservationId}/attend")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
+    @Transactional
+    StaffReservationView attend(@PathVariable UUID sessionId,@PathVariable UUID reservationId,@RequestBody(required=false) AttendRequest r) {
+        UUID tenant=TenantContext.require(), user=actor();
+        requireOwnBuffet(tenant,sessionId);
+        var rows=db.query("""
+            select r.head_count,r.status from buffet_reservations r
+            where r.tenant_id=? and r.session_id=? and r.id=? for update
+            """,(rs,n)->new Object[]{rs.getInt(1),rs.getString(2)},tenant,sessionId,reservationId);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        Object[] row=rows.get(0);
+        if("CANCELLED".equals(row[1])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "RESERVATION_CANCELLED: nothing was consumed");
+        int booked=(Integer)row[0];
+        int count=r==null||r.count()==null?booked:r.count();
+        // The order was priced for the people it was booked for: somebody who came with a friend is a second order, not
+        // a number this button can invent.
+        if(count<0||count>booked) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "ATTENDED_COUNT_INVALID: the order is for "+booked+" people, so the number who came is between 0 and "+booked);
+        UUID me=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst().orElse(null);
+        db.update("update buffet_reservations set attended_count=?,attended_at=now(),attended_by=? where tenant_id=? and id=?",
+            count,me,tenant,reservationId);
+        audit.record(user,"BUFFET_RESERVATION_ATTENDED","BUFFET_RESERVATION",reservationId.toString(),
+            "{\"attended\":"+count+",\"booked\":"+booked+"}");
+        return oneReservation(tenant,sessionId,reservationId);
     }
 
     /** Handing one reservation over. The second press is not a second handover: it says ALREADY_DELIVERED. */
