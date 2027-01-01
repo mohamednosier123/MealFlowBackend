@@ -64,7 +64,9 @@ class MaintenanceController {
     record MaintenanceAssignRequest(@NotNull UUID vendorId, @NotNull OffsetDateTime visitAt) {}
     /** A second offer is a new price after the visit, and it has to say why the first one no longer stands. */
     record MaintenanceQuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note,
-                                   @Size(max = 300) String reason) {}
+                                   @Size(max = 300) String reason,
+                                   /** The visit's own price, declared with the first offer. Null means the visit is free. */
+                                   @PositiveOrZero BigDecimal inspectionFee) {}
     record MaintenanceCompleteRequest(@Size(max = 500) String photoUrl) {}
     record MaintenanceReasonRequest(@Size(max = 300) String reason) {}
     record MaintenanceEventView(String from, String to, OffsetDateTime at, String note) {}
@@ -74,11 +76,12 @@ class MaintenanceController {
                        UUID vendorId, String vendorName, String status, String urgency, BigDecimal quoteAmount, String quoteNote,
                        OffsetDateTime scheduledAt, OffsetDateTime completedAt, String completionPhotoUrl, OffsetDateTime paidAt,
                        String rejectReason, OffsetDateTime createdAt, boolean mine, UUID confirmedBy, String confirmedByName,
-                       OffsetDateTime confirmedAt, List<MaintenanceEventView> events, List<MaintenanceOfferView> offers) {}
+                       OffsetDateTime confirmedAt, List<MaintenanceEventView> events, List<MaintenanceOfferView> offers,
+                       BigDecimal inspectionFee) {}
 
     private static final String SELECT = "select m.id,m.title,m.description,m.photo_url,m.location_id,l.name,m.location_note,m.vendor_id,"
             + "coalesce(v.name_ar, v.name, m.vendor_name),m.status,m.urgency,m.quote_amount,m.quote_note,m.scheduled_at,m.completed_at,"
-            + "m.completion_photo_url,m.paid_at,m.reject_reason,m.created_at,m.created_by,"
+            + "m.completion_photo_url,m.paid_at,m.reject_reason,m.created_at,m.created_by,m.inspection_fee,"
             + "(select e.full_name from company.employees e where e.user_id=m.confirmed_by and e.tenant_id=m.tenant_id limit 1),"
             + "m.confirmed_by,m.confirmed_at "
             + "from maintenance.requests m left join office.locations l on l.id=m.location_id "
@@ -326,8 +329,8 @@ class MaintenanceController {
         if (mine == 0) throw new ConflictException("NOT_ALLOWED: this vendor was not invited to this request");
         // A revised price comes from the workshop already assigned, so it is selected on arrival and waits for the
         // requester's decision instead of another round of choosing.
-        db.update("update maintenance.requests set quote_amount=?,quote_note=?,status=?,updated_at=now() where tenant_id=? and id=?",
-                r.amount(), r.note(), revised ? "SELECTED" : "QUOTED", tenant, id);
+        db.update("update maintenance.requests set quote_amount=?,quote_note=?,status=?,inspection_fee=coalesce(?,inspection_fee),updated_at=now() where tenant_id=? and id=?",
+                r.amount(), r.note(), revised ? "SELECTED" : "QUOTED", revised ? null : r.inspectionFee(), tenant, id);
         if (revised) db.update("update maintenance.offers set status='SELECTED',updated_at=now() where tenant_id=? and request_id=? and vendor_id = any(?)",
                 tenant, id, myVendors().toArray(new UUID[0]));
         event(tenant, id, m.status(), revised ? "SELECTED" : "QUOTED", revised ? r.reason().trim() : "Vendor sent a price");
@@ -489,6 +492,7 @@ class MaintenanceController {
         db.update("update maintenance.requests set status='REJECTED',reject_reason=?,updated_at=now() where tenant_id=? and id=?", reason, tenant, id);
         event(tenant, id, m.status(), "REJECTED", reason);
         audit.record(me, "MAINTENANCE_REJECTED", "MAINTENANCE", id.toString(), "{\"from\":\"" + m.status() + "\",\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
+        chargeInspectionFee(tenant, id, reason);
         return load(id);
     }
 
@@ -517,7 +521,28 @@ class MaintenanceController {
         db.update("update maintenance.requests set status='CANCELLED',reject_reason=?,updated_at=now() where tenant_id=? and id=?", reason, tenant, id);
         event(tenant, id, m.status(), "CANCELLED", reason);
         audit.record(me, "MAINTENANCE_CANCELLED", "MAINTENANCE", id.toString(), "{\"from\":\"" + m.status() + "\",\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
+        chargeInspectionFee(tenant, id, reason);
         return load(id);
+    }
+
+    /**
+     * The visit happened and the work does not: the workshop is owed the visit's own price, and only when it declared one
+     * with its first offer. It goes on the company's account, not on the employee's salary - the fault was the company's
+     * building, not his lunch. A job that goes ahead charges nothing here: the work price covers the visit.
+     */
+    private void chargeInspectionFee(UUID tenant, UUID requestId, String why) {
+        List<Object[]> row = db.query("select inspection_fee from maintenance.requests where tenant_id=? and id=?",
+                (rs, n) -> new Object[] {rs.getBigDecimal(1)}, tenant, requestId);
+        if (row.isEmpty()) return;
+        BigDecimal fee = (BigDecimal) row.get(0)[0];
+        if (fee == null || fee.signum() <= 0) return;
+        String memo = "رسوم معاينة صيانة" + (why == null || why.isBlank() ? "" : " - " + why);
+        int charged = db.update("insert into office.company_account_entries(id,tenant_id,kind,amount,ref_type,ref_id,idempotency_key,memo) "
+                        + "values (?,?,'INVOICE',?,'MAINTENANCE',?,?,?) on conflict (tenant_id,idempotency_key) do nothing",
+                UUID.randomUUID(), tenant, fee, requestId, "maintenance-inspection:" + requestId,
+                memo.length() > 300 ? memo.substring(0, 300) : memo);
+        if (charged > 0) audit.record(actor(), "MAINTENANCE_INSPECTION_FEE_CHARGED", "MAINTENANCE", requestId.toString(),
+                "{\"amount\":\"" + fee.toPlainString() + "\"}");
     }
 
     // ---- internals
@@ -593,14 +618,14 @@ class MaintenanceController {
                 rs.getBigDecimal(12), rs.getString(13), rs.getObject(14, OffsetDateTime.class), rs.getObject(15, OffsetDateTime.class),
                 rs.getString(16), rs.getObject(17, OffsetDateTime.class), rs.getString(18), rs.getObject(19, OffsetDateTime.class),
                 me != null && me.equals(createdBy), rs.getObject(22, UUID.class), rs.getString(21), rs.getObject(23, OffsetDateTime.class),
-                List.of(), List.of());
+                List.of(), List.of(), rs.getBigDecimal(24));
     }
 
     private MaintenanceRequestView attach(MaintenanceRequestView v, List<MaintenanceEventView> events) {
         return new MaintenanceRequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(),
                 v.vendorId(), v.vendorName(), v.status(), v.urgency(), v.quoteAmount(), v.quoteNote(), v.scheduledAt(), v.completedAt(),
                 v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), v.confirmedBy(), v.confirmedByName(),
-                v.confirmedAt(), events, offers(v.id()));
+                v.confirmedAt(), events, offers(v.id()), v.inspectionFee());
     }
 
     private MaintenanceRequestView load(UUID id) {
