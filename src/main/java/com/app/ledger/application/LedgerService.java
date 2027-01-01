@@ -36,10 +36,12 @@ class LedgerService implements LedgerApi {
 
     private final LedgerRepository ledger;
     private final AllowanceRepository allowances;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
-    LedgerService(LedgerRepository ledger, AllowanceRepository allowances) {
+    LedgerService(LedgerRepository ledger, AllowanceRepository allowances, org.springframework.jdbc.core.JdbcTemplate db) {
         this.ledger = ledger;
         this.allowances = allowances;
+        this.db = db;
     }
 
     @Override
@@ -60,6 +62,11 @@ class LedgerService implements LedgerApi {
                                                     java.util.Map<UUID, com.app.shared.Money> allowanceByMember, UUID actorId, String key) {
         return post(tenantId, key, () -> com.app.ledger.domain.Postings.organizerReceivable(tenantId, groupOrderId, organizerId,
                 allowanceByMember, actorId, key, Instant.now()));
+    }
+
+    @Override
+    public PostedTransaction postBuffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult allocation, UUID actorId, String key) {
+        return post(tenantId, key, () -> Postings.buffetReservationCharge(tenantId, reservationId, allocation, actorId, key, Instant.now()));
     }
 
     @Override
@@ -103,8 +110,26 @@ class LedgerService implements LedgerApi {
         WalletCalculator.Wallet w = WalletCalculator.compute(entries, Money.EGP);
         AllowancePolicy policy = policyFor(tenantId, employeeId);
         RemainingAllowance remaining = AllowanceCalculator.remaining(policy, entries, at);
+        // What the one number is made of: food orders, buffet reservations, and the members' shares of group orders.
+        record Split(Money orders, Money buffet, Money group, Money ordersTotal) {}
+        Split split = db.query("""
+                select
+                  coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.orders o where o.id=en.order_id and o.tenant_id=en.tenant_id) then en.amount else 0 end),0),
+                  coalesce(sum(case when en.transaction_type='BUFFET_CHARGE'
+                                     or (en.transaction_type='ORDER_CHARGE' and exists (select 1 from buffet_reservations r where r.id=en.order_id and r.tenant_id=en.tenant_id))
+                                   then en.amount else 0 end),0),
+                  coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then en.amount else 0 end),0),
+                  coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
+                              and o.status not in ('CANCELLED','REJECTED','SHARED')),0)
+                from ledger.ledger_entries en
+                where en.tenant_id=? and en.employee_id=? and en.account='EMPLOYEE_RECEIVABLE'
+                """,(rs,n)->new Split(Money.of(rs.getBigDecimal(1),Money.EGP),Money.of(rs.getBigDecimal(2),Money.EGP),
+                    Money.of(rs.getBigDecimal(3),Money.EGP),Money.of(rs.getBigDecimal(4),Money.EGP)),
+                tenantId, employeeId, tenantId, employeeId).stream().findFirst()
+                .orElse(new Split(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
         return new WalletView(w.totalSpending(), w.amountPaid(), w.outstanding(), w.companyContributions(),
-                policy == null ? null : policy.monthlyAmount(), remaining.monthly(), remaining.daily());
+                policy == null ? null : policy.monthlyAmount(), remaining.monthly(), remaining.daily(),
+                split.orders(), split.buffet(), split.group(), split.ordersTotal());
     }
 
     @Override

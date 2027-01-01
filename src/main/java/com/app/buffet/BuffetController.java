@@ -179,7 +179,7 @@ class BuffetController {
                 UUID.randomUUID(),tenant,rid,p.id(),p.quantity());
         }
         if(employeePays.isPositive()||companySubsidy.isPositive()) {
-            var posted=ledger.postOrderCharge(tenant,rid,allocated,user,"buffet-reservation:"+rid);
+            var posted=ledger.postBuffetReservationCharge(tenant,rid,allocated,user,"buffet-reservation:"+rid);
             db.update("update buffet_reservations set charge_transaction_id=? where tenant_id=? and id=?",posted.transactionId(),tenant,rid);
         }
         List<com.app.inventory.StockReservationView.Line> stockLines=db.query(

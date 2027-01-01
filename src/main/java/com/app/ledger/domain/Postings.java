@@ -29,6 +29,20 @@ public final class Postings {
      * Per participant: receivable +pays, subsidy +company share, vendor payable -subtotal. Each participant's three legs
      * sum to zero (pays + subsidy = subtotal), so the whole transaction does too.
      */
+    /**
+     * A buffet reservation: the same shape as an order charge, but its own transaction type, so the ledger says
+     * whether a pound was food or a buffet without anyone having to look the id up somewhere else.
+     */
+    public static LedgerTransaction buffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult a, UUID actorId, String key, Instant at) {
+        List<Leg> legs = new ArrayList<>();
+        for (ParticipantAllocation l : a.lines()) {
+            legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), reservationId, l.employeePays()));
+            legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), reservationId, l.companySubsidy()));
+            legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), reservationId, l.subtotal().negate()));
+        }
+        return build(tenantId, TransactionType.BUFFET_CHARGE, key, reservationId, actorId, null, at, legs, "Buffet reservation charge");
+    }
+
     public static LedgerTransaction orderCharge(UUID tenantId, UUID orderId, AllocationResult a, UUID actorId, String key, Instant at) {
         List<Leg> legs = new ArrayList<>();
         for (ParticipantAllocation l : a.lines()) {
