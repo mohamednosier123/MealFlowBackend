@@ -31,7 +31,7 @@ public final class NotificationTemplates {
             case CALL_OUTCOME -> ar ? new String[] {"{actor} كلم المطعم", "{detail}"} : new String[] {"{actor} spoke with the vendor", "{detail}"};
             case VENDOR_ORDER_UPDATED -> ar ? new String[] {"تم تعديل طلب", "{actor} غيّر «{title}»: {detail}"}
                     : new String[] {"An order was updated", "{actor} changed \"{title}\": {detail}"};
-            case OFFICE_UPDATE, MAINTENANCE_UPDATE -> new String[] {"", ""};   // the office module already wrote the text in both languages (t_en, t_ar, b_en, b_ar)
+            case OFFICE_UPDATE, MAINTENANCE_UPDATE, DELIVERY_ASSIGNED -> new String[] {"", ""};   // the office module already wrote the text in both languages (t_en, t_ar, b_en, b_ar)
             case LOW_STOCK -> ar ? new String[] {"المخزون قرب يخلص", "{title} · المتاح {detail}"}
                     : new String[] {"Low stock alert", "{title} · available {detail}"};
             case OFFICE_LOCATION_MISSING -> ar ? new String[] {"موقع المكتب مش متحدد", "تتبع المندوب مش هيشتغل غير لما تحدد موقع المكتب من الإعدادات"}
