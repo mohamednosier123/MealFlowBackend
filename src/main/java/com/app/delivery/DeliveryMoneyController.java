@@ -1,9 +1,7 @@
 package com.app.delivery;
 
-import com.app.delivery.application.DeliveryModeService;
 import com.app.shared.TenantContext;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -15,44 +13,22 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 /**
- * The delivery money, seen from both ends: the company chooses who delivers, and the driver sees what he is owed
- * for the deliveries he made while an administrator sees every driver's.
+ * The delivery money: the driver sees what he is owed for the deliveries he made, and the administrator sees
+ * every driver's. Who delivers is the restaurant's decision, not a company setting.
  */
 @RestController
 @RequestMapping("/api/v1")
 class DeliveryMoneyController {
 
     private final JdbcTemplate db;
-    private final DeliveryModeService modes;
 
-    DeliveryMoneyController(JdbcTemplate db, DeliveryModeService modes) {
+    DeliveryMoneyController(JdbcTemplate db) {
         this.db = db;
-        this.modes = modes;
     }
 
-    record DeliverySettings(String mode) {}
-    record ModeRequest(@NotBlank String mode) {}
     record EarningView(UUID id, UUID deliveryId, UUID orderId, String vendorName, UUID driverUserId, String driverName,
                        BigDecimal amount, String currency, String status, OffsetDateTime createdAt, OffsetDateTime paidAt) {}
     record EarningsSummary(BigDecimal total, BigDecimal unpaid, BigDecimal paid, int count, List<EarningView> items) {}
-
-    @GetMapping("/company/delivery-settings")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
-    DeliverySettings settings() {
-        return new DeliverySettings(modes.mode(TenantContext.require()).name());
-    }
-
-    @PutMapping("/company/delivery-settings")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN')")
-    DeliverySettings setSettings(@Valid @RequestBody ModeRequest r) {
-        DeliveryModeService.DeliveryMode mode;
-        try {
-            mode = DeliveryModeService.DeliveryMode.valueOf(r.mode().trim().toUpperCase());
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("mode must be VENDOR or COMPANY_DRIVER");
-        }
-        return new DeliverySettings(modes.setMode(TenantContext.require(), mode).name());
-    }
 
     /** The driver's own statement: what each delivery paid him and what is still owed. */
     @GetMapping("/driver/earnings")

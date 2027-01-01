@@ -49,13 +49,14 @@ class DeliveryPoolScheduler {
         if (expired > 0) log.info("{} delivery offer(s) went back to the pool unanswered", expired);
     }
 
-    /** A ready order with no delivery row at all is put in the pool. */
+    /** A ready order from a restaurant that does not deliver goes into the pool; a restaurant that delivers keeps it. */
     private void fillPool() {
         db.update("""
                 insert into delivery_assignments(id, tenant_id, order_id, status)
                 select gen_random_uuid(), o.tenant_id, o.id, 'AVAILABLE'
                 from ordering.orders o
-                where o.status = 'READY'
+                join vendor.vendors v on v.id = o.vendor_id and v.tenant_id = o.tenant_id
+                where o.status = 'READY' and v.delivers = false
                   and not exists (select 1 from delivery_assignments a where a.tenant_id = o.tenant_id and a.order_id = o.id)
                 """);
     }

@@ -25,15 +25,6 @@ create policy tenant_isolation on delivery.driver_earnings
   using (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
   with check (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
--- Who delivers: the restaurant or a driver of ours. No row means VENDOR, which is how the app has always worked.
-create table delivery.company_delivery_settings (
-  tenant_id     uuid primary key,
-  delivery_mode varchar(16) not null default 'VENDOR' check (delivery_mode in ('VENDOR','COMPANY_DRIVER')),
-  updated_at    timestamptz not null default now()
-);
-
-alter table delivery.company_delivery_settings enable row level security;
-alter table delivery.company_delivery_settings force row level security;
-create policy tenant_isolation on delivery.company_delivery_settings
-  using (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
-  with check (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+-- Who delivers is the restaurant's own decision, not the company's: a restaurant that delivers keeps the fee,
+-- a restaurant that does not hands the order to a driver of ours and the fee is his.
+alter table vendor.vendors add column if not exists delivers boolean not null default true;
