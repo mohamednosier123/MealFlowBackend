@@ -87,7 +87,7 @@ class VendorProfileController {
                 update vendor.vendor_profiles set
                   logo_url=coalesce(?::text,logo_url), address=coalesce(?::text,address), latitude=coalesce(?::numeric,latitude),
                   longitude=coalesce(?::numeric,longitude), manager_name=coalesce(?::text,manager_name), manager_phone=coalesce(?::text,manager_phone),
-                  opens_at=coalesce(?::time,opens_at), closes_at=coalesce(?::time,closes_at), delivers=coalesce(?::boolean,delivers),
+                  opens_at=coalesce(?::time,opens_at), closes_at=coalesce(?::time,closes_at),
                   delivery_areas=coalesce(?::text,delivery_areas), own_drivers=coalesce(?::boolean,own_drivers),
                   commission_rate=coalesce(?::numeric,commission_rate), settlement_cycle=coalesce(?::text,settlement_cycle),
                   min_order_amount=coalesce(?::numeric,min_order_amount), updated_at=now()
