@@ -136,7 +136,7 @@ class VendorSettlementController {
     @GetMapping("/mine")
     @PreAuthorize("hasAnyRole('VENDOR_MANAGER','COMPANY_ADMIN','FINANCE_ADMIN')")
     @Transactional(readOnly = true)
-    VendorStatement mine(@RequestParam LocalDate from, @RequestParam LocalDate to,
+    VendorStatement mine(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
                          @RequestParam(defaultValue = "0.1") BigDecimal commissionRate,
                          @RequestParam(required = false) UUID vendorId,
                          org.springframework.security.core.Authentication auth) {
@@ -145,7 +145,12 @@ class VendorSettlementController {
         if (mine.isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No restaurant is linked to this account");
         if (vendorId != null && !mine.contains(vendorId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This restaurant is not yours");
         UUID vendor = vendorId != null ? vendorId : mine.iterator().next();
-        PeriodRequest period = new PeriodRequest(vendor, from, to, commissionRate);
+        // A statement is asked for by a person, not by a form: without dates it is this month, so a call never fails for
+        // want of a parameter that has an obvious answer.
+        LocalDate end = to != null ? to : LocalDate.now(zone);
+        LocalDate start = from != null ? from : end.withDayOfMonth(1);
+        if (start.isAfter(end)) throw new IllegalArgumentException("SETTLEMENT_PERIOD_INVALID: the start date is after the end date");
+        PeriodRequest period = new PeriodRequest(vendor, start, end, commissionRate);
         String name = vendorName(tenant, vendor);
         Preview p = toPreview(tenant, period, name, candidates(tenant, period));
         List<StatementLine> lines = List.of(

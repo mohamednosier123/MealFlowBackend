@@ -195,6 +195,9 @@ class OrderingService implements OrderingApi {
                 cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor(), c.vendor().prepMinutes()));
         db.update("update ordering.orders set payment_mode=? where tenant_id=? and id=?", paymentMode, tenantId, orderId);
         recordHistory(tenantId, orderId, OrderStatus.SUBMITTED, employeeId, null);
+        audit(tenantId, employeeId, "ORDER_PLACED", "ORDER", orderId,
+                "{\"vendor\":\"" + c.vendor().name().replace("\"", "'") + "\",\"total\":\"" + c.itemsTotal().amount().toPlainString()
+                        + "\",\"employeePays\":\"" + mine.employeePays().amount().toPlainString() + "\",\"paymentMode\":\"" + paymentMode + "\"}");
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED, employeeId));
         return view(tenantId, order);
     }
@@ -277,6 +280,7 @@ class OrderingService implements OrderingApi {
             throw new ConflictException("NO_CANCEL_REQUEST: there is no open cancel request on this order");
         }
         db.update("update ordering.orders set cancel_request_status=? where tenant_id=? and id=?", accept ? "APPROVED" : "REJECTED", tenantId, orderId);
+        audit(tenantId, actorEmployeeId, "ORDER_CANCEL_REQUEST_" + (accept ? "ACCEPTED" : "REFUSED"), "ORDER", orderId, "{}");
         if (!accept) {
             recordHistory(tenantId, orderId, order.status(), actorEmployeeId, "CANCEL_REQUEST_REJECTED");
             events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), order.status(), actorEmployeeId));
@@ -329,6 +333,8 @@ class OrderingService implements OrderingApi {
                 same.note(), order.idempotencyKey(), charge.transactionId(), order.createdAt(), order.deliveredAt(),
                 order.deliveryLatitude(), order.deliveryLongitude(), order.deliveryLabel(), order.deliveryNote(),
                 order.scheduledFor(), order.prepMinutes()));
+        audit(tenantId, employeeId, "ORDER_EDITED", "ORDER", orderId,
+                "{\"total\":\"" + c.itemsTotal().amount().toPlainString() + "\",\"employeePays\":\"" + mine.employeePays().amount().toPlainString() + "\"}");
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, order.status(), employeeId));
         return view(tenantId, saved);
     }
@@ -356,24 +362,48 @@ class OrderingService implements OrderingApi {
         Order saved = orders.save(order.withStatus(OrderStatus.CANCELLED));
         db.update("update ordering.orders set cancellation_reason = ? where tenant_id = ? and id = ?", reason.trim(), tenantId, orderId);
         recordHistory(tenantId, orderId, OrderStatus.CANCELLED, actorEmployeeId, reason.trim());
+        audit(tenantId, actorEmployeeId, "ORDER_CANCELLED", "ORDER", orderId,
+                "{\"by\":\"vendor\",\"amount\":\"" + order.employeePays().amount().toPlainString() + "\",\"reason\":\"" + reason.trim().replace("\"", "'") + "\"}");
         events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), OrderStatus.CANCELLED, actorEmployeeId));
         return view(tenantId, saved);
     }
 
     @Override
     public OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId) {
-        return move(tenantId, load(tenantId, orderId), action, Actor.STAFF, actorEmployeeId);
+        return transition(tenantId, orderId, action, actorEmployeeId, null);
+    }
+
+    @Override
+    public OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId, String reason) {
+        return move(tenantId, load(tenantId, orderId), action, Actor.STAFF, actorEmployeeId, reason);
     }
 
     private OrderView move(UUID tenantId, Order order, OrderAction action, Actor actor, UUID actorId) {
+        return move(tenantId, order, action, actor, actorId, null);
+    }
+
+    private OrderView move(UUID tenantId, Order order, OrderAction action, Actor actor, UUID actorId, String reason) {
         OrderStatus next = OrderStateMachine.apply(order.status(), action, actor);
         if (OrderStateMachine.releasesMoney(next)) {
             ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CANCELLATION_ADJUSTMENT, actorId, "reverse-" + order.id());
         }
         Order saved = orders.save(order.withStatus(next));
-        recordHistory(tenantId, order.id(), next, actorId, null);
+        // What the person said when they refused or called it off stays on the order: a refusal with no reason tells the
+        // employee nothing, and the notification carries it too.
+        String why = reason == null || reason.isBlank() ? null : reason.trim();
+        if (why != null) db.update("update ordering.orders set cancellation_reason=? where tenant_id=? and id=?", why, tenantId, order.id());
+        recordHistory(tenantId, order.id(), next, actorId, why);
+        audit(tenantId, actorId, "ORDER_" + next.name(), "ORDER", order.id(),
+                "{\"from\":\"" + order.status() + "\",\"to\":\"" + next + "\",\"amount\":\"" + order.employeePays().amount().toPlainString() + "\""
+                        + (why == null ? "" : ",\"reason\":\"" + why.replace("\"", "'") + "\"") + "}");
         events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), next, actorId));
         return view(tenantId, saved);
+    }
+
+    /** One audit row per money event. Written here rather than through the request-scoped service so a job can record too. */
+    private void audit(UUID tenantId, UUID actorId, String action, String resourceType, UUID resourceId, String json) {
+        db.update("insert into audit_log(id,tenant_id,actor_id,action,resource_type,resource_id,details) values(?,?,?,?,?,?,cast(? as jsonb))",
+                UUID.randomUUID(), tenantId, actorId, action, resourceType, resourceId.toString(), json == null || json.isBlank() ? "{}" : json);
     }
 
     private Order load(UUID tenantId, UUID orderId) {

@@ -37,8 +37,9 @@ class DuesReportController {
     private static final MediaType XLSX = MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     private static final String ACCOUNTS = "hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')";
 
+    /** The office column is what the office boy is owed, and net is the balance now: charged minus paid plus the office. */
     record DuesRow(String employee, String email, String department, BigDecimal owedByEmployee,
-                   BigDecimal owedToEmployee, BigDecimal net) {}
+                   BigDecimal owedToEmployee, BigDecimal officeOwed, BigDecimal net) {}
 
     record DuesReport(LocalDate from, LocalDate to, List<DuesRow> rows, BigDecimal totalOwedByEmployees,
                       BigDecimal totalOwedToEmployees, BigDecimal totalNet) {}
@@ -70,18 +71,19 @@ class DuesReportController {
             throws IOException {
         requireOrdered(from, to);
         List<DuesRow> rows = duesRows(from, to);
-        String[] headers = {"employee", "email", "department", "owed_by_employee", "owed_to_employee", "net"};
+        String[] headers = {"employee", "email", "department", "charged_in_period", "paid_in_period", "office_owed", "net_balance"};
         List<String[]> data = new ArrayList<>();
-        BigDecimal by = BigDecimal.ZERO, owedTo = BigDecimal.ZERO, net = BigDecimal.ZERO;
+        BigDecimal by = BigDecimal.ZERO, owedTo = BigDecimal.ZERO, office = BigDecimal.ZERO, net = BigDecimal.ZERO;
         for (DuesRow r : rows) {
             data.add(new String[]{r.employee(), r.email(), r.department(), r.owedByEmployee().toPlainString(),
-                    r.owedToEmployee().toPlainString(), r.net().toPlainString()});
+                    r.owedToEmployee().toPlainString(), r.officeOwed().toPlainString(), r.net().toPlainString()});
             by = by.add(r.owedByEmployee());
             owedTo = owedTo.add(r.owedToEmployee());
+            office = office.add(r.officeOwed());
             net = net.add(r.net());
         }
-        return workbook("Dues", headers, data, new String[]{"total", "", "", by.toPlainString(), owedTo.toPlainString(), net.toPlainString()},
-                "mealflow-dues.xlsx");
+        return workbook("Dues", headers, data, new String[]{"total", "", "", by.toPlainString(), owedTo.toPlainString(),
+                office.toPlainString(), net.toPlainString()}, "mealflow-dues.xlsx");
     }
 
     @GetMapping("/by-vendor.xlsx")
@@ -126,24 +128,37 @@ class DuesReportController {
      * One line per person whose receivable is not zero in the period: charged is what they owe the company, credit is
      * what the company owes them (the allowance behind a shared order the organizer paid for), net is the difference.
      */
+    /**
+     * Who owes what. [charged] and [paid] are what moved in the chosen period; [office] is what is owed to the office boy
+     * and [net] is the balance now - the same number the wallet prints, from the same ledgers, so finance and the person
+     * are never looking at two different answers.
+     */
     private List<DuesRow> duesRows(LocalDate from, LocalDate to) {
         return db.query("""
                 select e.full_name, e.email, coalesce(d.name,'-') department,
-                       coalesce(sum(case when l.amount > 0 then l.amount else 0 end),0) charged,
-                       coalesce(sum(case when l.amount < 0 then -l.amount else 0 end),0) credit,
-                       coalesce(sum(l.amount),0) net
+                       coalesce((select sum(l.amount) from ledger.ledger_entries l
+                                  where l.tenant_id=e.tenant_id and l.employee_id=e.id and l.account::text='EMPLOYEE_RECEIVABLE'
+                                    and l.amount > 0
+                                    and (?::date is null or (l.created_at at time zone 'Africa/Cairo')::date >= ?)
+                                    and (?::date is null or (l.created_at at time zone 'Africa/Cairo')::date <= ?)),0) charged,
+                       coalesce((select -sum(l.amount) from ledger.ledger_entries l
+                                  where l.tenant_id=e.tenant_id and l.employee_id=e.id and l.account::text='EMPLOYEE_RECEIVABLE'
+                                    and l.amount < 0
+                                    and (?::date is null or (l.created_at at time zone 'Africa/Cairo')::date >= ?)
+                                    and (?::date is null or (l.created_at at time zone 'Africa/Cairo')::date <= ?)),0) paid,
+                       coalesce((select sum(l.amount) from ledger.ledger_entries l
+                                  where l.tenant_id=e.tenant_id and l.employee_id=e.id and l.account::text='EMPLOYEE_RECEIVABLE'),0) ledger_balance,
+                       coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0)
+                     + coalesce((select sum(c.amount) from office.provider_credit c where c.tenant_id=e.tenant_id and c.employee_id=e.id and c.status='DUE'),0) office
                 from company.employees e
-                join ledger.ledger_entries l on l.employee_id = e.id and l.tenant_id = e.tenant_id
-                     and l.account::text = 'EMPLOYEE_RECEIVABLE'
                 left join company.departments d on d.id = e.department_id and d.tenant_id = e.tenant_id
                 where e.tenant_id = ?
-                  and (?::date is null or (l.created_at at time zone 'Africa/Cairo')::date >= ?)
-                  and (?::date is null or (l.created_at at time zone 'Africa/Cairo')::date <= ?)
-                group by e.full_name, e.email, d.name
-                having coalesce(sum(l.amount),0) <> 0
-                order by coalesce(sum(l.amount),0) desc, e.full_name
+                order by e.full_name
                 """, (rs, n) -> new DuesRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBigDecimal(4),
-                rs.getBigDecimal(5), rs.getBigDecimal(6)), TenantContext.require(), from, from, to, to);
+                rs.getBigDecimal(5), rs.getBigDecimal(7), rs.getBigDecimal(6).add(rs.getBigDecimal(7))),
+                from, from, to, to, from, from, to, to, TenantContext.require())
+                .stream().filter(r -> r.owedByEmployee().signum() != 0 || r.owedToEmployee().signum() != 0
+                        || r.net().signum() != 0 || r.officeOwed().signum() != 0).toList();
     }
 
     private static void requireOrdered(LocalDate from, LocalDate to) {

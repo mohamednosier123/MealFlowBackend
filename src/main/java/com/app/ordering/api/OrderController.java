@@ -64,7 +64,7 @@ class OrderController {
                          java.math.BigDecimal deliveryLatitude, java.math.BigDecimal deliveryLongitude,
                          String deliveryLabel, String deliveryNote, Instant scheduledFor, Integer prepMinutes,
                          Instant cancellationCutoffAt, boolean canCancel, boolean canEdit, List<HistoryResponse> history,
-                         String cancelRequestStatus) {}
+                         String cancelRequestStatus, String cancellationReason) {}
     record HistoryResponse(Instant at, OrderStatus status, String by, String reason) {}
 
     record NoteResponse(UUID policyId, String policyName, String scope, String kind, java.math.BigDecimal value, MoneyDto amount) {}
@@ -188,10 +188,14 @@ class OrderController {
         return response(ordering.vendorCancel(tenant, id, me, r.reason()));
     }
 
+    /** What the kitchen says when it refuses an order or calls one off: it is kept on the order and shown to the employee. */
+    record StaffActionRequest(@jakarta.validation.constraints.Size(max = 300) String reason) {}
+
     /** Staff actions: accept, reject, prepare, ready, deliver, cancel. */
     @PostMapping("/{id}/{action}")
     @PreAuthorize(STAFF)
-    OrderResponse staffAction(@PathVariable UUID id, @PathVariable String action, @AuthenticationPrincipal Jwt jwt) {
+    OrderResponse staffAction(@PathVariable UUID id, @PathVariable String action,
+                              @RequestBody(required = false) StaffActionRequest body, @AuthenticationPrincipal Jwt jwt) {
         OrderAction a = ACTIONS.get(action);
         if (a == null) throw new NotFoundException("Unknown action");
         UUID tenant = TenantContext.require();
@@ -201,7 +205,7 @@ class OrderController {
         boolean companyAdmin = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
                 .getAuthorities().stream().anyMatch(x -> x.getAuthority().equals("ROLE_COMPANY_ADMIN"));
         if (!companyAdmin && !managedVendorIds(tenant, me).contains(o.vendorId())) throw new NotFoundException("Order not found");
-        return response(ordering.transition(tenant, id, a, me));
+        return response(ordering.transition(tenant, id, a, me, body == null ? null : body.reason()));
     }
 
     private EmployeeView employee(Jwt jwt) {
@@ -217,7 +221,8 @@ class OrderController {
                 MoneyDto.of(o.companySubsidy()), MoneyDto.of(o.employeePays()), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
                 o.prepMinutes(), o.cancellationCutoffAt(), o.canCancel(), o.canEdit(),
-                o.history().stream().map(h -> new HistoryResponse(h.at(), h.status(), h.by(), h.reason())).toList(), o.cancelRequestStatus());
+                o.history().stream().map(h -> new HistoryResponse(h.at(), h.status(), h.by(), h.reason())).toList(), o.cancelRequestStatus(),
+                o.cancellationReason());
     }
 
     private static LineResponse line(OrderLineView l) {

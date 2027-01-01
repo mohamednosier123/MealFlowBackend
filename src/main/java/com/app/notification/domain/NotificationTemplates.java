@@ -47,6 +47,9 @@ public final class NotificationTemplates {
             else if (!title.isEmpty()) body = title;
             else if (!vendor.isEmpty()) body = ar ? "من " + vendor : "From " + vendor;
             else body = ar ? "طلبك في المكتب" : "Your office order";
+            // Why it happened, when the caller knows: a refusal without a reason leaves the person guessing.
+            String why = params.getOrDefault("detail", "").trim();
+            if (!why.isEmpty()) body = body + " · " + why;
         }
         return new Rendered(fill(text[0], params), fill(body, params));
     }

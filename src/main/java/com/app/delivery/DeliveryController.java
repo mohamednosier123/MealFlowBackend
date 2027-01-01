@@ -200,6 +200,8 @@ class DeliveryController {
             status,tenant,deliveryId,driver,current);
         if(changed==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Delivery status changed concurrently");
         db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,deliveryId,status,driver);
+        // The delivery is the last leg of the money: who moved it, from what, to what, and when.
+        audit.record(driver,"DELIVERY_"+status,"DELIVERY",deliveryId.toString(),"{\"from\":\""+current+"\"}");
         UUID orderId=db.queryForObject("select order_id from delivery_assignments where tenant_id=? and id=?",UUID.class,tenant,deliveryId);
         if(status.equals("DELIVERED")){
             UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",

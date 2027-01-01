@@ -37,4 +37,12 @@ public interface OrderingApi {
 
     /** Vendor manager or administrator moves an order forward, rejects it, or cancels it. */
     OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId);
+
+    /**
+     * The same move, with the reason the person gave. A rejection with no reason tells the employee nothing, so the
+     * reason is carried through and kept on the order.
+     */
+    default OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId, String reason) {
+        return transition(tenantId, orderId, action, actorEmployeeId);
+    }
 }

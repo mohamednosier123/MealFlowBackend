@@ -48,6 +48,9 @@ class OrderEventListener {
         params.put("vendor", order.vendorName());
         params.put("title", "");
         params.put("status", e.status().name());
+        // A refusal or a cancellation carries what the restaurant said with it: the employee reads the reason, not just
+        // the state.
+        params.put("detail", order.cancellationReason() == null ? "" : order.cancellationReason());
         if (e.status() == com.app.ordering.OrderStatus.SUBMITTED) {
             params.put("actor", order.employeeName());
             params.put("detail", lines(order.lines()));

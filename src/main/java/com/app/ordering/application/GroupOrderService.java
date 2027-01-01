@@ -118,7 +118,10 @@ class GroupOrderService implements GroupOrderApi {
         GroupOrder order = new GroupOrder(UUID.randomUUID(), tenantId, organizerId, vendor.id(), vendor.name(),
                 name.length() > 120 ? name.substring(0, 120) : name, newCode(tenantId), GroupOrderStatus.OPEN, vendor.deliveryFee(), 0, null,
                 Instant.now(), closesAt, null, null, List.of(new Member(organizerId, Instant.now())), List.of(), List.of());
-        return view(tenantId, orders.save(order));
+        GroupOrder saved = orders.save(order);
+        audit(tenantId, organizerId, "GROUP_ORDER_CREATED", saved.id(),
+                "{\"vendor\":\"" + vendor.name().replace("\"", "'") + "\"}");
+        return view(tenantId, saved);
     }
 
     @Override
@@ -238,6 +241,8 @@ class GroupOrderService implements GroupOrderApi {
         GroupOrder confirmed = order.confirmed(Instant.now(), employeeId);
         GroupOrder saved = save(tenantId, reprice(tenantId, confirmed, employeeId));
         note(saved, GroupMessageKind.CONFIRMED, employeeId, null, saved.status().name());
+        audit(tenantId, employeeId, "GROUP_ORDER_CONFIRMED", saved.id(),
+                "{\"members\":" + saved.members().size() + ",\"items\":" + saved.totalQuantity() + "}");
         event(tenantId, saved, GroupOrderEvent.Type.CONFIRMED, employeeId, others(saved, employeeId), true, summary(saved));
         return view(tenantId, saved);
     }
@@ -249,6 +254,8 @@ class GroupOrderService implements GroupOrderApi {
         if (!GroupOrderRules.canOrganizerCancel(order.status())) throw new DomainException("ORDER_NOT_CANCELLABLE: the order is " + order.status());
         GroupOrder saved = save(tenantId, releaseMoney(tenantId, order, employeeId).withStatus(GroupOrderStatus.CANCELLED));
         note(saved, GroupMessageKind.CANCELLED, employeeId, null, saved.status().name());
+        audit(tenantId, employeeId, "GROUP_ORDER_CANCELLED", saved.id(),
+                "{\"items\":" + saved.totalQuantity() + ",\"by\":\"organizer\"}");
         event(tenantId, saved, GroupOrderEvent.Type.STATUS, employeeId, others(saved, employeeId), false, null);
         return view(tenantId, saved);
     }
@@ -276,8 +283,16 @@ class GroupOrderService implements GroupOrderApi {
         GroupOrder updated = GroupOrderRules.releasesMoney(next) ? releaseMoney(tenantId, order, actorEmployeeId) : order;
         GroupOrder saved = save(tenantId, updated.withStatus(next));
         note(saved, GroupMessageKind.STATUS, actorEmployeeId, null, next.name());
+        audit(tenantId, actorEmployeeId, "GROUP_ORDER_" + next.name(), saved.id(),
+                "{\"from\":\"" + order.status() + "\",\"to\":\"" + next + "\"}");
         event(tenantId, saved, GroupOrderEvent.Type.STATUS, actorEmployeeId, saved.members().stream().map(Member::employeeId).toList(), false, null);
         return view(tenantId, saved);
+    }
+
+    /** One audit row per money event, written here so a scheduled or staff path records it too. */
+    private void audit(UUID tenantId, UUID actorId, String action, UUID groupOrderId, String json) {
+        db.update("insert into audit_log(id,tenant_id,actor_id,action,resource_type,resource_id,details) values(?,?,?,?,?,?,cast(? as jsonb))",
+                UUID.randomUUID(), tenantId, actorId, action, "GROUP_ORDER", groupOrderId.toString(), json == null || json.isBlank() ? "{}" : json);
     }
 
     @Override
