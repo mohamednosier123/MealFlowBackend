@@ -78,7 +78,7 @@ class OrderingApiTests {
         assertThat(wallet.outstanding()).isEqualTo(Money.egp("92.00"));
         assertThat(wallet.companyContributions()).isEqualTo(Money.egp("18.00"));
         // The parts of the wallet are the wallet: a screen that prints them next to the total must add up.
-        assertThat(wallet.ordersOwed().plus(wallet.buffetOwed()).plus(wallet.groupOwed()).plus(wallet.settled()))
+        assertThat(wallet.ordersOwed().plus(wallet.buffetOwed()).plus(wallet.groupOwed()).plus(wallet.otherOwed()))
                 .as("the buckets sum to the outstanding amount")
                 .isEqualTo(wallet.outstanding());
         // And the report reads the same answer, so the two screens cannot tell different stories.
@@ -104,7 +104,7 @@ class OrderingApiTests {
         assertThat(cancelled.status()).isEqualTo(OrderStatus.CANCELLED);
         var afterCancel = ledger.wallet(f.company().id(), f.eve().id(), ZonedDateTime.now());
         assertThat(afterCancel.outstanding()).isEqualTo(Money.egp("0.00"));
-        assertThat(afterCancel.ordersOwed().plus(afterCancel.buffetOwed()).plus(afterCancel.groupOwed()).plus(afterCancel.settled()))
+        assertThat(afterCancel.ordersOwed().plus(afterCancel.buffetOwed()).plus(afterCancel.groupOwed()).plus(afterCancel.otherOwed()))
                 .as("a cancellation moves the buckets with the total")
                 .isEqualTo(afterCancel.outstanding());
 

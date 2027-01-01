@@ -112,11 +112,11 @@ class SubsidyEngineTests {
     }
 
     @Test
-    void deliveryFeeCanBeSubsidized() {
+    void theDeliveryFeeIsNeverSubsidised() {
         SubsidyPolicy delivery = policy("Half the delivery", PolicyScope.COMPANY, null, SubsidyKind.DELIVERY_FEE_PERCENTAGE, "50");
         Quote q = engine.quote(request(WEDNESDAY_9AM, "10", null, line("a", ServiceType.EXTERNAL_ORDER, "i", "c", "s", "80")), List.of(delivery));
-        assertEquals(egp("5"), q.deliverySubsidy());
-        assertEquals(egp("85"), q.employeePays());
+        assertEquals(egp("0"), q.deliverySubsidy());
+        assertEquals(egp("90"), q.employeePays());
     }
 
     @Test

@@ -128,7 +128,7 @@ class GroupChatAndNotificationTests {
                 assertThat(inbox(w, w.ahmed()).stream().filter(n -> n.type().equals("GROUP_STATUS")).map(NotificationView::title))
                         .contains("المطعم قبل طلبك", "جاري تحضير طلبك", "طلبك جاهز"));     // wording follows the person's language
         assertThat(inbox(w, w.mohamed()).stream().filter(n -> n.type().equals("GROUP_STATUS")).map(NotificationView::title))
-                .contains("The vendor accepted your order");                               // Mohamed has no device: English
+                .contains("المطعم قبل طلبك");                                              // no device: Arabic, the product default
     }
 
     @Test
