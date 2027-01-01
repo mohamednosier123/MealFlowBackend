@@ -70,12 +70,21 @@ public final class Postings {
         for (var e : allowanceByMember.entrySet()) {
             if (e.getValue() != null && e.getValue().isPositive()) legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, e.getKey(), groupOrderId, e.getValue()));
         }
+        Money allowances = Money.zero(total.currency());
+        for (var e : allowanceByMember.entrySet()) {
+            if (e.getValue() != null && e.getValue().isPositive()) allowances = allowances.plus(e.getValue());
+        }
         if (total.isPositive()) {
             if (cash) {
-                // The organizer paid the restaurant out of his own pocket, so the company owes him the bill.
-                legs.add(new Leg(EMPLOYEE_RECEIVABLE, organizerId, groupOrderId, total.negate()));
+                // Cash: the organizer paid the restaurant everything but the allowances, and the company pays those
+                // itself, so the organizer is owed exactly what the members still owe him.
+                Money paidByOrganizer = total.minus(allowances);
+                if (paidByOrganizer.isPositive())
+                    legs.add(new Leg(EMPLOYEE_RECEIVABLE, organizerId, groupOrderId, paidByOrganizer.negate()));
+                if (allowances.isPositive())
+                    legs.add(new Leg(VENDOR_PAYABLE, organizerId, groupOrderId, allowances.negate()));
             } else {
-                // The company pays the restaurant in its settlement; nobody is out of pocket.
+                // Deferred: the company pays the restaurant in its settlement; nobody is out of pocket.
                 legs.add(new Leg(VENDOR_PAYABLE, organizerId, groupOrderId, total.negate()));
             }
         }
