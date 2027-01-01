@@ -1,9 +1,6 @@
 package com.app.delivery;
 
 import com.app.company.CompanyApi;
-import com.app.notification.NotificationType;
-import com.app.notification.application.NotificationDispatcher;
-import java.util.Map;
 import com.app.ordering.OrderView;
 import com.app.ordering.OrderingApi;
 import com.app.shared.TenantContext;
@@ -29,11 +26,11 @@ class DeliveryController {
     private final com.app.audit.AuditService audit;
     private final double speedKmh;
     private final RouteEtaClient routes;
-    private final NotificationDispatcher dispatcher;
+    private final org.springframework.context.ApplicationEventPublisher publisher;
     DeliveryController(JdbcTemplate db,OrderingApi orders,CompanyApi company,com.app.audit.AuditService audit,RouteEtaClient routes,
-                       NotificationDispatcher dispatcher,
+                       org.springframework.context.ApplicationEventPublisher publisher,
                        @org.springframework.beans.factory.annotation.Value("${app.delivery.average-speed-kmh:25}") double speedKmh){
-        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.routes=routes;this.dispatcher=dispatcher;this.speedKmh=speedKmh;
+        this.db=db;this.orders=orders;this.company=company;this.audit=audit;this.routes=routes;this.publisher=publisher;this.speedKmh=speedKmh;
     }
 
     record DestinationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
@@ -122,7 +119,7 @@ class DeliveryController {
         if(recent!=null&&recent>0) return;
         List<UUID> admins=db.query("select e.id from company.employees e join identity.user_roles ur on ur.user_id=e.user_id where e.tenant_id=? and e.active and ur.role='COMPANY_ADMIN'",
             (rs,n)->rs.getObject(1,UUID.class),tenant);
-        dispatcher.notify(tenant,admins,NotificationType.OFFICE_LOCATION_MISSING,Map.of(),"DELIVERY_DESTINATION",null);
+        publisher.publishEvent(new OfficeLocationMissing(tenant,admins));
     }
 
     @PostMapping("/driver/deliveries/{deliveryId}/location")

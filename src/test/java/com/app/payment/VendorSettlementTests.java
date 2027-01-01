@@ -46,6 +46,8 @@ class VendorSettlementTests {
     private static final Pattern ID = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"");
 
     @Value("${local.server.port}") int port;
+    /** The company's own zone, the same setting the server reads: the test must not hard-code a city of its own. */
+    @Value("${app.business-zone:Africa/Cairo}") String businessZone;
     @Autowired CompanyApi companyApi;
     @Autowired VendorApi vendorApi;
     @Autowired OrderingApi ordering;
@@ -78,7 +80,8 @@ class VendorSettlementTests {
         assertThat(m.find()).as("login: " + login.body()).isTrue();
         String token = m.group(1);
 
-        String period = "{\"vendorId\":\"" + vendor.id() + "\",\"from\":\"" + LocalDate.now().minusDays(1) + "\",\"to\":\"" + LocalDate.now().plusDays(1) + "\",\"commissionRate\":0.10}";
+        java.time.LocalDate today = LocalDate.now(java.time.ZoneId.of(businessZone));
+        String period = "{\"vendorId\":\"" + vendor.id() + "\",\"from\":\"" + today.minusDays(1) + "\",\"to\":\"" + today + "\",\"commissionRate\":0.10}";
         HttpResponse<String> preview = call("POST", "/api/v1/settlements/vendors/preview", token, period);
         assertThat(preview.statusCode()).as(preview.body()).isEqualTo(200);
         assertThat(preview.body()).contains("\"gross\":100.00").contains("\"commission\":10.00").contains("\"net\":90.00").contains("\"orderCount\":1");   // 80 items + 20 delivery
