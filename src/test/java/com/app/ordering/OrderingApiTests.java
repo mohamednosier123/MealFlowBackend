@@ -81,6 +81,11 @@ class OrderingApiTests {
         assertThat(wallet.ordersOwed().add(wallet.buffetOwed()).add(wallet.groupOwed()).add(wallet.settled()))
                 .as("the buckets sum to the outstanding amount")
                 .isEqualTo(wallet.outstanding());
+        // And the report reads the same answer, so the two screens cannot tell different stories.
+        var owedForReport = ledger.owedByEmployee(f.company().id(), null, null).get(f.eve().id());
+        assertThat(owedForReport.total())
+                .as("the unified report's owed total is the wallet's outstanding")
+                .isEqualByComparingTo(wallet.outstanding().amount());
     }
 
     @Test

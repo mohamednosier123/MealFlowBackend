@@ -48,10 +48,12 @@ class UnifiedReportController {
     record UnifiedReport(LocalDate from, LocalDate to, Totals totals, List<EmployeeRow> rows) {}
 
     private final JdbcTemplate db;
+    private final com.app.ledger.LedgerApi ledger;
     private final ZoneId zone;
 
-    UnifiedReportController(JdbcTemplate db, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+    UnifiedReportController(JdbcTemplate db, com.app.ledger.LedgerApi ledger, @Value("${app.business-zone:Africa/Cairo}") String zone) {
         this.db = db;
+        this.ledger = ledger;
         this.zone = ZoneId.of(zone);
     }
 
@@ -119,6 +121,14 @@ class UnifiedReportController {
                     Row row = rows.computeIfAbsent(rs.getObject(1, UUID.class), k -> new Row("-", ""));
                     row.officeOwed = rs.getBigDecimal(2);
                 }, tenant, start, end);
+
+        // What is still owed comes from the ledger, the same answer the wallet gives: the reservations table says what was
+        // booked, the ledger says what is still on the person, and only one of them can be the number on a screen.
+        Map<UUID, com.app.ledger.OwedBreakdown> owed = ledger.owedByEmployee(tenant, start.toInstant(), end.toInstant());
+        for (Map.Entry<UUID, com.app.ledger.OwedBreakdown> e : owed.entrySet()) {
+            Row row = rows.computeIfAbsent(e.getKey(), k -> new Row("-", ""));
+            row.owed(e.getValue().orders(), e.getValue().buffet(), e.getValue().group(), e.getValue().other());
+        }
 
         List<EmployeeRow> out = new ArrayList<>();
         for (Map.Entry<UUID, Row> e : rows.entrySet()) {
@@ -193,6 +203,14 @@ class UnifiedReportController {
 
         Row officeSpent(BigDecimal spent) {
             officeSpent = spent;
+            return this;
+        }
+
+        /** The owed numbers, from the ledger: they replace what the per-table queries said, they do not add to them. */
+        Row owed(BigDecimal orders, BigDecimal buffet, BigDecimal group, BigDecimal other) {
+            restaurantsOwed = orders;
+            buffetOwed = buffet;
+            officeOwed = officeOwed.add(other).add(group);
             return this;
         }
     }

@@ -48,6 +48,13 @@ public interface LedgerApi {
 
     WalletView wallet(UUID tenantId, UUID employeeId, ZonedDateTime at);
 
+    /**
+     * What each person still owes for the period, split by the thing they owe it for. This is the one place the split is
+     * computed: the wallet asks it for one person and the unified report asks it for everyone, so the two agree by
+     * construction instead of each counting from its own table.
+     */
+    java.util.Map<UUID, OwedBreakdown> owedByEmployee(UUID tenantId, java.time.Instant from, java.time.Instant to);
+
     List<LedgerEntryView> history(UUID tenantId, UUID employeeId, int page, int size);
 
     RemainingAllowance remainingAllowance(UUID tenantId, UUID employeeId, ZonedDateTime at);

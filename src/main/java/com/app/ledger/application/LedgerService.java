@@ -149,23 +149,8 @@ class LedgerService implements LedgerApi {
         Split split = db.query("""
                 with classified as (
                     select en.amount,
-                           case
-                             when en.transaction_type='CANCELLATION_ADJUSTMENT' then coalesce(
-                                 (select case
-                                           when exists (select 1 from ordering.group_orders g where g.id=orig.order_id and g.tenant_id=en.tenant_id) then 'GROUP'
-                                           when exists (select 1 from buffet_reservations r where r.id=orig.order_id and r.tenant_id=en.tenant_id) then 'BUFFET'
-                                           when exists (select 1 from ordering.orders o where o.id=orig.order_id and o.tenant_id=en.tenant_id) then 'ORDERS'
-                                           else 'OTHER' end
-                                    from ledger.ledger_transactions t
-                                    join ledger.ledger_entries orig on orig.transaction_id=t.reverses_transaction_id
-                                   where t.id=en.transaction_id and orig.order_id = en.order_id
-                                   limit 1), 'OTHER')
-                             when en.transaction_type='BUFFET_CHARGE' then 'BUFFET'
-                             when exists (select 1 from buffet_reservations r where r.id=en.order_id and r.tenant_id=en.tenant_id) then 'BUFFET'
-                             when exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then 'GROUP'
-                             when exists (select 1 from ordering.orders o where o.id=en.order_id and o.tenant_id=en.tenant_id) then 'ORDERS'
-                             else 'OTHER'
-                           end as bucket
+                           (""" + BUCKET_CASE + """
+                           ) as bucket
                       from ledger.ledger_entries en
                      where en.tenant_id=? and en.employee_id=? and en.account='EMPLOYEE_RECEIVABLE'
                 )
@@ -192,6 +177,56 @@ class LedgerService implements LedgerApi {
         return new WalletView(split.charged(), split.settled(), split.outstanding(), w.company(),
                 policy == null ? null : policy.monthlyAmount(), remaining.monthly(), remaining.daily(),
                 split.orders(), split.buffet(), split.group(), split.settled(), split.ordersTotal(), split.ordersPaidCash());
+    }
+
+    /**
+     * How a receivable entry is filed: by the thing it was for, and a reversal by the thing its original was for. Written
+     * once, used by the wallet and by the unified report, so the two cannot drift apart.
+     */
+    private static final String BUCKET_CASE = """
+                           case
+                             when en.transaction_type='CANCELLATION_ADJUSTMENT' then coalesce(
+                                 (select case
+                                           when exists (select 1 from ordering.group_orders g where g.id=orig.order_id and g.tenant_id=en.tenant_id) then 'GROUP'
+                                           when exists (select 1 from buffet_reservations r where r.id=orig.order_id and r.tenant_id=en.tenant_id) then 'BUFFET'
+                                           when exists (select 1 from ordering.orders o where o.id=orig.order_id and o.tenant_id=en.tenant_id) then 'ORDERS'
+                                           else 'OTHER' end
+                                    from ledger.ledger_transactions t
+                                    join ledger.ledger_entries orig on orig.transaction_id=t.reverses_transaction_id
+                                   where t.id=en.transaction_id and orig.order_id = en.order_id
+                                   limit 1), 'OTHER')
+                             when en.transaction_type='BUFFET_CHARGE' then 'BUFFET'
+                             when exists (select 1 from buffet_reservations r where r.id=en.order_id and r.tenant_id=en.tenant_id) then 'BUFFET'
+                             when exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then 'GROUP'
+                             when exists (select 1 from ordering.orders o where o.id=en.order_id and o.tenant_id=en.tenant_id) then 'ORDERS'
+                             else 'OTHER'
+                           end
+            """;
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, OwedBreakdown> owedByEmployee(UUID tenantId, java.time.Instant from, java.time.Instant to) {
+        java.util.Map<UUID, OwedBreakdown> out = new java.util.HashMap<>();
+        db.query("""
+                with classified as (
+                    select en.employee_id, en.amount, (""" + BUCKET_CASE + """
+                           ) as bucket
+                      from ledger.ledger_entries en
+                     where en.tenant_id=? and en.account='EMPLOYEE_RECEIVABLE'
+                       and (?::timestamptz is null or en.created_at >= ?::timestamptz)
+                       and (?::timestamptz is null or en.created_at < ?::timestamptz)
+                )
+                select employee_id,
+                       coalesce(sum(amount) filter (where bucket='ORDERS'),0),
+                       coalesce(sum(amount) filter (where bucket='BUFFET'),0),
+                       coalesce(sum(amount) filter (where bucket='GROUP'),0),
+                       coalesce(sum(amount) filter (where bucket='OTHER'),0)
+                  from classified
+                 group by 1
+                """, (rs, n) -> out.put(rs.getObject(1, UUID.class), new com.app.ledger.OwedBreakdown(
+                        rs.getBigDecimal(2), rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBigDecimal(5))),
+                tenantId, from, from, to, to);
+        return out;
     }
 
     @Override
