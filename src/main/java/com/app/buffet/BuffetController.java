@@ -49,7 +49,7 @@ class BuffetController {
     /** lines is what the person actually chose; when it is empty the whole open menu is taken for every attendee. */
     /** The three choices a person has at the buffet, exactly as at the restaurant: cash now, cash in a week, or deferred. */
     record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey,List<ReserveLine> lines,
-                          @Pattern(regexp = "CASH|CASH_IN_A_WEEK|DEFERRED") String paymentMode) {}
+                          @Pattern(regexp = "CASH|CREDIT_WEEK|TAB|CASH_IN_A_WEEK|DEFERRED") String paymentMode) {}
     record ReservationView(UUID id,UUID sessionId,int headCount,String status,OffsetDateTime createdAt,BigDecimal chargeAmount,
                            BigDecimal companySubsidy,BigDecimal employeePays,OffsetDateTime deliveredAt,String deliveredBy,
                            String paymentMode,OffsetDateTime cashDueAt) {}
@@ -155,17 +155,19 @@ class BuffetController {
             if(!employee.equals(x[2]) || !id.equals(x[1]) || ((Integer)x[3])!=r.headCount()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key already used for a different reservation");
             return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8],null,null,(String)x[9],(OffsetDateTime)x[10]);
         }
-        String mode=r.paymentMode()==null?paymentModes.mode(tenant).name():r.paymentMode();
-        if("CASH_IN_A_WEEK".equals(mode)) {
+        // One meaning, one name: the buffet says CASH, CREDIT_WEEK, TAB, and the older words are turned into these
+        // before anything is stored, so the database never holds two names for the same thing.
+        String mode=normaliseMode(r.paymentMode()==null?paymentModes.mode(tenant).name():r.paymentMode());
+        if("CREDIT_WEEK".equals(mode)) {
             // The week is a favour from whoever collects, not a right: a week that is already late stops a new one, and
             // the office boy's late weeks count too, so nobody escapes by carrying two doors' worth of debt.
             Integer open=db.queryForObject("""
-                select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK'
+                select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode='CREDIT_WEEK'
                   and cash_collected_at is null and week_block_waived_at is null and status in ('CONFIRMED','DELIVERED')
                   and cash_due_at is not null and cash_due_at < now()
                 """,Integer.class,tenant,employee);
             if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
-                "CASH_IN_A_WEEK_UNSETTLED: the previous week's cash was not collected yet");
+                "CREDIT_WEEK_UNSETTLED: the previous week's cash was not collected yet");
         }
         Integer capacity=db.query("select capacity from buffet_sessions where tenant_id=? and id=? and status='OPEN' and ends_at>now() for update",
             (rs,n)->rs.getInt(1),tenant,id).stream().findFirst()
@@ -384,14 +386,14 @@ class BuffetController {
         requireOwnBuffet(tenant,sessionId);
         UUID employee=db.query("""
             select employee_id from buffet_reservations
-            where tenant_id=? and session_id=? and id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+            where tenant_id=? and session_id=? and id=? and payment_mode='CREDIT_WEEK' and cash_collected_at is null
             """,(rs,n)->rs.getObject(1,UUID.class),tenant,sessionId,reservationId).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
                 "NOT_OPEN_WEEK_CASH: only an uncollected week's cash can be waived"));
         // The block is on the person, so the waiver is on the person: every week they still owe stops blocking them.
         db.update("""
             update buffet_reservations set week_block_waived_at=now(),week_block_waived_by=?,week_block_waiver_reason=?
-            where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+            where tenant_id=? and employee_id=? and payment_mode='CREDIT_WEEK' and cash_collected_at is null
             """,user,r.reason().trim(),tenant,employee);
         audit.record(user,"BUFFET_WEEK_BLOCK_WAIVED","BUFFET_RESERVATION",reservationId.toString(),"{\"reason\":\""+r.reason().trim().replace("\"","'")+"\"}");
         return oneReservation(tenant,sessionId,reservationId);
@@ -495,6 +497,19 @@ class BuffetController {
             rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getInt("capacity"),rs.getString("status"),
             rs.getInt("booked"),rs.getInt("capacity")-rs.getInt("booked"));
     }
+    /** The buffet's three words, from whatever the caller used. */
+    private static String normaliseMode(String mode) {
+        String m = mode == null ? "" : mode.trim().toUpperCase(java.util.Locale.ROOT);
+        return switch (m) {
+            case "CASH_IN_A_WEEK", "CREDIT" -> "CREDIT_WEEK";
+            case "DEFERRED" -> "TAB";
+            case "CASH" -> "CASH";
+            case "CREDIT_WEEK" -> "CREDIT_WEEK";
+            case "TAB" -> "TAB";
+            default -> throw new IllegalArgumentException("Invalid payment mode: " + mode + " (use CASH, CREDIT_WEEK or TAB)");
+        };
+    }
+
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
 
     // ---- buffet operators: one person, one buffet

@@ -24,7 +24,7 @@ class BuffetCashReminderScheduler {
         List<Object[]> due = db.query("""
             select r.id, r.tenant_id, r.employee_id, r.employee_pays, r.cash_due_at, s.name
             from buffet_reservations r join buffet_sessions s on s.id = r.session_id and s.tenant_id = r.tenant_id
-            where r.payment_mode = 'CASH_IN_A_WEEK' and r.cash_collected_at is null
+            where r.payment_mode = 'CREDIT_WEEK' and r.cash_collected_at is null
               and r.status in ('CONFIRMED','DELIVERED') and r.cash_due_at is not null
               and r.cash_due_at <= now() + interval '2 days'
               and not exists (select 1 from notification.notifications n

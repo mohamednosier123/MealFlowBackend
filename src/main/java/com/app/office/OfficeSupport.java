@@ -106,13 +106,14 @@ class OfficeSupport {
      */
     String requirePaymentMethod(Settings s, String method) {
         String m = method == null ? "" : method.toUpperCase(Locale.ROOT);
+        // One meaning, one name: the old names are still accepted at the door and stored as the new one, because a
+        // client in someone's hands may still send them.
+        if (m.equals("IMMEDIATE") || m.equals("DEFERRED") && !s.payLater()) m = "CASH";
+        if (m.equals("CASH_IN_A_WEEK") || m.equals("CREDIT")) m = "CREDIT_WEEK";
+        if (m.equals("DEFERRED")) m = "TAB";
         if (m.equals("TAB") && s.payLater()) return "TAB";
-        if (m.equals("DEFERRED") && s.payLater()) return "TAB";
-        if (m.equals("IMMEDIATE") && s.payImmediately()) return "IMMEDIATE";
         if (m.equals("CASH") && s.allowCashToProvider()) return "CASH";
         if (m.equals("CREDIT_WEEK") && s.allowCreditWeek()) return "CREDIT_WEEK";
-        if (m.equals("CASH_IN_A_WEEK") && s.allowCreditWeek()) return "CREDIT_WEEK";
-        if (m.equals("CREDIT") && s.allowCreditWeek()) return "CREDIT_WEEK";
         throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);
     }
 
@@ -121,6 +122,17 @@ class OfficeSupport {
         if (method == null) return false;
         String m = method.trim().toUpperCase(Locale.ROOT);
         return m.equals("CASH_IN_A_WEEK") || m.equals("CREDIT") || m.equals("CREDIT_WEEK");
+    }
+
+    /**
+     * The office boy buying from an outside vendor: he pays the vendor cash now, or the company pays the vendor later.
+     * A week in between is a different arrangement and belongs to the employee paying him, not to the vendor.
+     */
+    static String requirePurchaseMethod(String method) {
+        String m = method == null || method.isBlank() ? "CASH" : method.trim().toUpperCase(Locale.ROOT);
+        if (m.equals("DEFERRED") || m.equals("TAB")) return "DEFERRED";
+        if (m.equals("CASH") || m.equals("IMMEDIATE")) return "CASH";
+        throw new DomainException("PURCHASE_PAYMENT_METHOD_NOT_ALLOWED: " + method + " (use CASH or DEFERRED)");
     }
 
     /**

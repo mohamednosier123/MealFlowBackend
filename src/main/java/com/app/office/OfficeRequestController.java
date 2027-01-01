@@ -52,10 +52,11 @@ class OfficeRequestController {
     record EventView(String from, String to, OffsetDateTime at) {}
     record RequestView(UUID id, UUID employeeId, String employeeName, String name, String description, int quantity, String photoUrl, String note, UUID locationId, String locationName,
                        String locationNote, String paymentMethod, String status, String rejectReason, String alternative, BigDecimal approvedTotal, OffsetDateTime createdAt,
-                       OffsetDateTime deliveredAt, List<QuotationView> quotations, List<EventView> events, Integer expectedMinutes, OffsetDateTime expectedAt, boolean free) {}
+                       OffsetDateTime deliveredAt, List<QuotationView> quotations, List<EventView> events, Integer expectedMinutes, OffsetDateTime expectedAt, boolean free,
+                       String purchasePaymentMethod) {}
 
     private static final String SELECT = "select r.id,r.employee_id,e.full_name,r.name,r.description,r.quantity,r.photo_url,r.note,r.location_id,l.name,r.location_note,r.payment_method,r.status,"
-            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at,r.expected_minutes,r.expected_at,r.free "
+            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at,r.expected_minutes,r.expected_at,r.free,r.purchase_payment_method "
             + "from office.requests r join company.employees e on e.id=r.employee_id join office.locations l on l.id=r.location_id ";
 
     private final OfficeSupport s;
@@ -72,7 +73,7 @@ class OfficeRequestController {
         var settings = s.requireEnabled(c.tenant());
         String method = s.requirePaymentMethod(settings, r.paymentMethod());
         if (OfficeSupport.wantsWeek(r.paymentMethod()) && s.lateWeekCash(c.tenant(), c.employeeId()) > 0)
-            throw new ConflictException("CASH_IN_A_WEEK_UNSETTLED: an earlier week's cash is late; settle it or ask an administrator to lift the block");
+            throw new ConflictException("CREDIT_WEEK_UNSETTLED: an earlier week's cash is late; settle it or ask an administrator to lift the block");
         s.requireLocation(c.tenant(), r.locationId());
         if (r.photoUrl() != null && !r.photoUrl().isBlank() && !r.photoUrl().startsWith("https://") && !r.photoUrl().startsWith("http://")) throw new DomainException("PHOTO_URL_INVALID: use an http or https link");
         String key = r.idempotencyKey() == null || r.idempotencyKey().isBlank() ? null : r.idempotencyKey().trim();
@@ -253,11 +254,18 @@ class OfficeRequestController {
         return load(c.tenant(), id);
     }
 
+    record PurchaseRequest(String paymentMethod) {}
+
     @PostMapping("/provider/requests/{id}/purchase")
     @Transactional
-    RequestView purchase(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    RequestView purchase(@PathVariable UUID id, @RequestBody(required = false) PurchaseRequest body,
+                         @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
         var r = staffLock(c, id);
+        // How the office boy pays the outside vendor: cash now, or the company pays later. Not the employee's choice.
+        String purchaseMethod = OfficeSupport.requirePurchaseMethod(body == null ? null : body.paymentMethod());
+        db.update("update office.requests set purchase_payment_method=? where tenant_id=? and id=?", purchaseMethod, c.tenant(), id);
+        s.audit(c, "OFFICE_REQUEST_PURCHASE_METHOD", "OFFICE_REQUEST", id, "{\"purchasePaymentMethod\":\"" + purchaseMethod + "\"}");
         move(c, r, "PURCHASING", c.actorForStaff(), null);
         s.notify(c.tenant(), List.of(r.employee()), "We are buying your product", "جاري شراء المنتج", "", "", "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
@@ -362,7 +370,7 @@ class OfficeRequestController {
         }
         s.lockAccount(c.tenant(), r.employee());
         UUID charge = s.postCharge(c.tenant(), r.employee(), total, "REQUEST", r.id(), "request:" + r.id() + ":charge", c.userId(), "Product request");
-        if (r.method().equals("IMMEDIATE")) s.recordPayment(c.tenant(), r.employee(), total, "IMMEDIATE", c.userId(), "Paid on delivery", "request:" + r.id() + ":immediate", charge);
+        if (r.method().equals("CASH")) s.recordPayment(c.tenant(), r.employee(), total, "CASH", c.userId(), "Paid on delivery", "request:" + r.id() + ":immediate", charge);
     }
 
     // ---- reading
@@ -370,7 +378,7 @@ class OfficeRequestController {
     private RequestView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new RequestView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getInt(6), rs.getString(7), rs.getString(8), (UUID) rs.getObject(9),
                 rs.getString(10), rs.getString(11), rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getBigDecimal(16), rs.getObject(17, OffsetDateTime.class),
-                rs.getObject(18, OffsetDateTime.class), List.of(), List.of(), rs.getObject(19, Integer.class), rs.getObject(20, OffsetDateTime.class), rs.getBoolean(21));
+                rs.getObject(18, OffsetDateTime.class), List.of(), List.of(), rs.getObject(19, Integer.class), rs.getObject(20, OffsetDateTime.class), rs.getBoolean(21), rs.getString(22));
     }
 
     RequestView load(UUID tenant, UUID id) {
@@ -392,6 +400,6 @@ class OfficeRequestController {
                 rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
         return headers.stream().map(h -> new RequestView(h.id(), h.employeeId(), h.employeeName(), h.name(), h.description(), h.quantity(), h.photoUrl(), h.note(), h.locationId(), h.locationName(),
                 h.locationNote(), h.paymentMethod(), h.status(), h.rejectReason(), h.alternative(), h.approvedTotal() == null ? null : OfficeSupport.money(h.approvedTotal()), h.createdAt(), h.deliveredAt(),
-                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()), h.expectedMinutes(), h.expectedAt(), h.free())).toList();
+                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()), h.expectedMinutes(), h.expectedAt(), h.free(), h.purchasePaymentMethod())).toList();
     }
 }

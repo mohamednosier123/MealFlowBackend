@@ -69,7 +69,7 @@ class OfficeOrderController {
         var settings = s.requireEnabled(c.tenant());
         String method = s.requirePaymentMethod(settings, r.paymentMethod());
         if (OfficeSupport.wantsWeek(r.paymentMethod()) && s.lateWeekCash(c.tenant(), c.employeeId()) > 0)
-            throw new ConflictException("CASH_IN_A_WEEK_UNSETTLED: an earlier week's cash is late; settle it or ask an administrator to lift the block");
+            throw new ConflictException("CREDIT_WEEK_UNSETTLED: an earlier week's cash is late; settle it or ask an administrator to lift the block");
         s.requireLocation(c.tenant(), r.locationId());
 
         // a retry with the same key gets the first order back instead of a second one
@@ -256,7 +256,7 @@ class OfficeOrderController {
             s.lockAccount(c.tenant(), owner);
             UUID charge = s.postCharge(c.tenant(), owner, total, "ORDER", id, "order:" + id + ":charge", c.userId(), "Office order");
             s.recordPlatformFee(c.tenant(), "COMPANY", "ORDER", id, total, s.settings(c.tenant()).platformRateCompany());
-            if (method.equals("IMMEDIATE")) s.recordPayment(c.tenant(), owner, total, "IMMEDIATE", c.userId(), "Paid on delivery", "order:" + id + ":immediate", charge);
+            if (method.equals("CASH")) s.recordPayment(c.tenant(), owner, total, "CASH", c.userId(), "Paid on delivery", "order:" + id + ":immediate", charge);
         }
         notifyStatus(c, owner, location, id, from, to, actor);
         return load(c.tenant(), id);
