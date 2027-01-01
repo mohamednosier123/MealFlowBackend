@@ -28,7 +28,9 @@ class TeamCollaborationController {
                     long totalVotes,List<OptionResult> results,String myVoteOptionId){}
     record VoteRequest(@NotBlank String optionId){}
 
+    /** A driver reads the polls and votes in them, but does not put one to the company in his own name. */
     @PostMapping("/team-polls") @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("!hasRole('DRIVER')")
     PollView create(@Valid @RequestBody CreatePoll r){
         UUID tenant=TenantContext.require(); UUID actor=actor(); UUID id=UUID.randomUUID();
         if(db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?",Integer.class,tenant,r.vendorId())==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Vendor not found");

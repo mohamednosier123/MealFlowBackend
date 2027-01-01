@@ -74,7 +74,9 @@ class VendorController {
                 (rs, n) -> rs.getObject(1, UUID.class), tenant, employee));
     }
 
+    /** A driver does not browse the suppliers: he is sent an order, he does not choose where it came from. */
     @GetMapping("/vendors")
+    @PreAuthorize("!hasRole('DRIVER')")
     List<VendorResponse> list(@org.springframework.web.bind.annotation.RequestParam(required = false) String type) {
         UUID tenant = TenantContext.require();
         List<VendorView> all = vendors.listVendors(tenant);

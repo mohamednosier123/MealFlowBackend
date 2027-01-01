@@ -27,13 +27,24 @@ import org.springframework.web.bind.annotation.*;
  * the administrator approves the price, the vendor finishes with an after photo, the administrator confirms, finance
  * pays. A vendor may decline; the coordinator then reassigns and the original visit date is kept.
  *
- * <p>An employee sees only the requests he raised. A vendor sees only what was assigned to him. The coordinator and the
- * administrators see the queue. Finance sees it too, because it records the payment.
+ * <p>An employee sees only the requests he raised. The office boy sees those waiting for a confirmation. The coordinator
+ * and the administrators see the queue, and finance sees it because it records the payment. A vendor sees only the
+ * requests an offer of his was sent to: the company's queue is not his to read. A driver is not let in at all, on any
+ * call: the maintenance queue is not his work, and his employee role must not be a way in.
  */
 @RestController
 @RequestMapping("/api/v1/maintenance")
-@PreAuthorize("hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER','SERVICE_COORDINATOR','VENDOR_MANAGER')")
+@PreAuthorize("!hasRole('DRIVER')")
 class MaintenanceController {
+
+    /**
+     * Moving a request is not reading it. The coordinator reads the queue and presses nothing in it, so he is refused
+     * here even though the class-level rule lets him read. A driver is refused in front of this too, so a driver who
+     * also carries the employee role cannot raise a request in the maintenance queue.
+     */
+    private static final String WRITERS =
+            "!hasAnyRole('DRIVER','SERVICE_COORDINATOR') and "
+                    + "hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER')";
 
     record CreateRequest(@NotBlank @Size(max = 160) String title, @Size(max = 800) String description, @Size(max = 500) String photoUrl,
                          UUID locationId, @Size(max = 300) String locationNote, @Size(max = 16) String urgency) {}
@@ -93,6 +104,7 @@ class MaintenanceController {
 
     // ---- requests
 
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests") @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     @Transactional
     RequestView create(@Valid @RequestBody CreateRequest r) {
@@ -147,6 +159,7 @@ class MaintenanceController {
     }
 
     /** 1. The administrator accepts the request. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/approve")
     @Transactional
     RequestView approve(@PathVariable UUID id) {
@@ -159,6 +172,7 @@ class MaintenanceController {
      * 2. The coordinator invites a registered vendor and sets the visit date. He may invite several: each of them sends
      * his own price and the coordinator then picks one. Allowed again after a vendor declined.
      */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/assign")
     @Transactional
     RequestView assign(@PathVariable UUID id, @Valid @RequestBody AssignRequest r) {
@@ -183,6 +197,7 @@ class MaintenanceController {
     }
 
     /** 3. The vendor says no. The visit date stays so the coordinator can hand it to somebody else. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/decline")
     @Transactional
     RequestView decline(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
@@ -198,6 +213,7 @@ class MaintenanceController {
     }
 
     /** 4. The vendor sends his own price. Nobody on the company side types it for him. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/quote")
     @Transactional
     RequestView quote(@PathVariable UUID id, @Valid @RequestBody QuoteRequest r) {
@@ -217,6 +233,7 @@ class MaintenanceController {
     }
 
     /** 4b. The coordinator compares the offers and picks one. The price is the vendor's, not his. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/offers/{offerId}/select")
     @Transactional
     RequestView selectOffer(@PathVariable UUID id, @PathVariable UUID offerId) {
@@ -239,6 +256,7 @@ class MaintenanceController {
     }
 
     /** 5. The administrator accepts the price. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/approve-price")
     @Transactional
     RequestView approvePrice(@PathVariable UUID id) {
@@ -248,6 +266,7 @@ class MaintenanceController {
     }
 
     /** 6. The vendor finishes the work and uploads the after photo. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/complete")
     @Transactional
     RequestView complete(@PathVariable UUID id, @RequestBody(required = false) CompleteRequest r) {
@@ -264,6 +283,7 @@ class MaintenanceController {
      * 7. The work is confirmed once, by the administrator or by the person who asked for it.
      * Whoever confirms, the other side sees his name and the time, and nobody confirms twice.
      */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/confirm")
     @Transactional
     RequestView confirm(@PathVariable UUID id) {
@@ -294,6 +314,7 @@ class MaintenanceController {
     }
 
     /** 8. Finance records the payment. */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/paid")
     @Transactional
     RequestView paid(@PathVariable UUID id) {
@@ -310,6 +331,7 @@ class MaintenanceController {
      * Refusing the work. The person who asked for it can refuse it as well as the administrator, but only before the
      * price is approved: once it is, the technician has a job and the way out is a cancellation, not a rejection.
      */
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/reject")
     @Transactional
     RequestView reject(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
@@ -333,6 +355,7 @@ class MaintenanceController {
         return load(id);
     }
 
+    @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/cancel")
     @Transactional
     RequestView cancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {

@@ -105,7 +105,9 @@ class CompanyController {
         return company.setActive(TenantContext.require(), employeeId, r.active());
     }
 
+    /** A driver does not read the company's departments: nothing in his day is organised by them. */
     @GetMapping("/departments")
+    @PreAuthorize("!hasRole('DRIVER')")
     List<DepartmentView> departments() {
         return company.listDepartments(TenantContext.require());
     }
