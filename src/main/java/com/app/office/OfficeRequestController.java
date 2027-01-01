@@ -368,9 +368,22 @@ class OfficeRequestController {
             }
             return;                            // nothing reaches the employee's tab
         }
+        if (!"TAB".equals(r.method())) {
+            // Cash, or a week: the office boy is the payee, exactly as for something bought from the catalogue. The
+            // company tab is not involved, so it must not be charged either.
+            UUID provider = db.query("select provider_employee_id from office.requests where tenant_id=? and id=?",
+                    (rs, n) -> (UUID) rs.getObject(1), c.tenant(), r.id()).stream().findFirst().orElse(null);
+            if (provider == null) throw new ConflictException("NO_PROVIDER: nobody is recorded as having bought this");
+            java.time.LocalDate due = r.method().equals("CREDIT_WEEK") ? s.dueDate(s.settings(c.tenant()), "WEEK") : java.time.LocalDate.now();
+            s.providerCreditForRequest(c.tenant(), r.employee(), provider, r.id(), total, r.method(), due, c.userId());
+            s.recordPlatformFee(c.tenant(), "PROVIDER", "REQUEST", r.id(), total, s.settings(c.tenant()).platformRateProvider());
+            s.notify(c.tenant(), List.of(r.employee()), r.method().equals("CASH") ? "Cash recorded for your request" : "Your request is on credit with the office boy",
+                    r.method().equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي", OfficeSupport.money(total).toPlainString() + " EGP",
+                    OfficeSupport.money(total).toPlainString() + " جنيه", "OFFICE_REQUEST", r.id());
+            return;
+        }
         s.lockAccount(c.tenant(), r.employee());
-        UUID charge = s.postCharge(c.tenant(), r.employee(), total, "REQUEST", r.id(), "request:" + r.id() + ":charge", c.userId(), "Product request");
-        if (r.method().equals("CASH")) s.recordPayment(c.tenant(), r.employee(), total, "CASH", c.userId(), "Paid on delivery", "request:" + r.id() + ":immediate", charge);
+        s.postCharge(c.tenant(), r.employee(), total, "REQUEST", r.id(), "request:" + r.id() + ":charge", c.userId(), "Product request");
     }
 
     // ---- reading

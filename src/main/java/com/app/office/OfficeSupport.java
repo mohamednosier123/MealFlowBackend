@@ -259,6 +259,21 @@ class OfficeSupport {
         return id;
     }
 
+    /**
+     * The same debt for something that was not in the catalogue: a request the office boy bought. One account, one set of
+     * states, so the employee reads a single number whether the thing came from the list or not.
+     */
+    UUID providerCreditForRequest(UUID tenant, UUID employee, UUID provider, UUID requestId, BigDecimal amount, String method, LocalDate due, UUID by) {
+        UUID id = UUID.randomUUID();
+        boolean cash = "CASH".equals(method);
+        List<UUID> inserted = db.query("insert into office.provider_credit(id,tenant_id,employee_id,provider_employee_id,request_id,amount,due_date,status,paid_at,recorded_by,source) "
+                        + "values (?,?,?,?,?,?,?,?,?,?,'REQUEST') on conflict (tenant_id,request_id) do nothing returning id",
+                (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, requestId, amount, due, cash ? "PAID" : "DUE",
+                cash ? java.time.OffsetDateTime.now() : null, cash ? by : null);
+        if (inserted.isEmpty()) return db.queryForObject("select id from office.provider_credit where tenant_id=? and request_id=?", UUID.class, tenant, requestId);
+        return id;
+    }
+
     // ---- the tab ledger
 
     /** One lock per employee account, so charges, payments and refunds of one person are applied one at a time. */

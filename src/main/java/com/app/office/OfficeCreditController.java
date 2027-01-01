@@ -24,8 +24,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/office")
 class OfficeCreditController {
 
-    record CreditView(UUID id, UUID employeeId, String employeeName, UUID providerEmployeeId, String providerName, UUID orderId,
-                      BigDecimal amount, LocalDate dueDate, String status, OffsetDateTime paidAt, boolean overdue) {}
+    /**
+     * One line of the employee's account with the office boy. [source] says where the thing came from - the catalogue or
+     * a request for something that was not in it - and nothing else about the line differs: same money, same states.
+     */
+    record CreditView(UUID id, UUID employeeId, String employeeName, UUID providerEmployeeId, String providerName, UUID orderId, UUID requestId,
+                      String source, String title, BigDecimal amount, LocalDate dueDate, String status, OffsetDateTime paidAt, boolean overdue) {}
 
     record MyCredit(BigDecimal outstanding, LocalDate nextDueDate, List<CreditView> rows) {}
 
@@ -34,7 +38,9 @@ class OfficeCreditController {
 
     OfficeCreditController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
 
-    private static final String SELECT = "select c.id,c.employee_id,e.full_name,c.provider_employee_id,p.full_name,c.order_id,c.amount,c.due_date,c.status,c.paid_at "
+    private static final String SELECT = "select c.id,c.employee_id,e.full_name,c.provider_employee_id,p.full_name,c.order_id,c.amount,c.due_date,c.status,c.paid_at,"
+            + "c.request_id,c.source,coalesce((select string_agg(i.name, ' + ' order by i.name) from office.order_items i where i.order_id=c.order_id),"
+            + "(select r.name from office.requests r where r.id=c.request_id)) "
             + "from office.provider_credit c join company.employees e on e.id=c.employee_id join company.employees p on p.id=c.provider_employee_id ";
 
     private CreditView row(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
@@ -42,6 +48,7 @@ class OfficeCreditController {
         String status = rs.getString(9);
         boolean overdue = "DUE".equals(status) && due != null && due.isBefore(LocalDate.now());
         return new CreditView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), (UUID) rs.getObject(4), rs.getString(5), (UUID) rs.getObject(6),
+                (UUID) rs.getObject(11), rs.getString(12), rs.getString(13),
                 OfficeSupport.money(rs.getBigDecimal(7)), due, status, rs.getObject(10, OffsetDateTime.class), overdue);
     }
 
