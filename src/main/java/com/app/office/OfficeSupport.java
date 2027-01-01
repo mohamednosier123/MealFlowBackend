@@ -146,7 +146,7 @@ class OfficeSupport {
                 """, Integer.class, tenant, employeeId);
         Integer buffet = db.queryForObject("""
                 select count(*) from buffet_reservations
-                 where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+                 where tenant_id=? and employee_id=? and payment_mode in ('CREDIT_WEEK','CASH_IN_A_WEEK') and cash_collected_at is null
                    and week_block_waived_at is null and status in ('CONFIRMED','DELIVERED')
                    and cash_due_at is not null and cash_due_at < now()
                 """, Integer.class, tenant, employeeId);
@@ -161,7 +161,7 @@ class OfficeSupport {
                 """, actor, reason, tenant, employeeId);
         db.update("""
                 update buffet_reservations set week_block_waived_at=now(), week_block_waived_by=?, week_block_waiver_reason=?
-                 where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK' and cash_collected_at is null
+                 where tenant_id=? and employee_id=? and payment_mode in ('CREDIT_WEEK','CASH_IN_A_WEEK') and cash_collected_at is null
                    and week_block_waived_at is null
                 """, actor, reason, tenant, employeeId);
     }

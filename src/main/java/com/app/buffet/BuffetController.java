@@ -185,7 +185,7 @@ class BuffetController {
         UUID rid=UUID.randomUUID();
         db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount,company_subsidy,employee_pays,payment_mode,cash_due_at) values(?,?,?,?,?,?,?,?,?,?,?)",
             rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),mode,
-            "CASH_IN_A_WEEK".equals(mode)?now.toOffsetDateTime().plusDays(7):null);
+            "CREDIT_WEEK".equals(mode)?now.toOffsetDateTime().plusDays(7):null);
         for(Picked p:picked) {
             db.update("update buffet_items set quantity=quantity-? where tenant_id=? and id=?",p.quantity(),tenant,p.id());
             db.update("insert into buffet_reservation_items(id,tenant_id,reservation_id,buffet_item_id,quantity) values(?,?,?,?,?)",
@@ -205,7 +205,7 @@ class BuffetController {
         }
         audit.record(user,"BUFFET_RESERVED","BUFFET_SESSION",id.toString(),"{\"headCount\":"+r.headCount()+"}");
         return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),null,null,mode,
-            "CASH_IN_A_WEEK".equals(mode)?OffsetDateTime.now().plusDays(7):null);
+            "CREDIT_WEEK".equals(mode)?OffsetDateTime.now().plusDays(7):null);
     }
 
     /** The price the person sees before confirming: same engine, same order, nothing booked. */
@@ -349,7 +349,7 @@ class BuffetController {
                 rs.getObject(4,OffsetDateTime.class),rs.getString(5)},tenant,sessionId,reservationId);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
-        if(!"CASH_IN_A_WEEK".equals(row[2])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+        if(!"CREDIT_WEEK".equals(row[2])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "NOT_WEEK_CASH: this reservation is "+row[2]+", so there is no week's cash to collect");
         if(row[3]!=null) return oneReservation(tenant,sessionId,reservationId);   // already collected
         if("CANCELLED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
