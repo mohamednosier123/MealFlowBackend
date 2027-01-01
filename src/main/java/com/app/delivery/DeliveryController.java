@@ -110,7 +110,7 @@ class DeliveryController {
         db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,id,"ASSIGNED",UUID.fromString(jwt.getSubject()));
         audit.record(UUID.fromString(jwt.getSubject()),"DELIVERY_ASSIGNED","DELIVERY",id.toString(),"{}");
         if(db.queryForObject("select count(*) from delivery_destinations where tenant_id=?",Integer.class,tenant)==0) noticeOfficeLocationMissing(tenant);
-        return tracking(orderId,jwt);
+        return failedView != null ? failedView : tracking(orderId,jwt);
     }
 
     /** One notice a day to the people who can fix it, not a new one on every assignment. */
@@ -203,6 +203,9 @@ class DeliveryController {
         // The delivery is the last leg of the money: who moved it, from what, to what, and when.
         audit.record(driver,"DELIVERY_"+status,"DELIVERY",deliveryId.toString(),"{\"from\":\""+current+"\"}");
         UUID orderId=db.queryForObject("select order_id from delivery_assignments where tenant_id=? and id=?",UUID.class,tenant,deliveryId);
+        // The answer is read before the row is handed back to the pool: after the reset the delivery is nobody's, and
+        // asking for it as this driver answered 404 to the very press that reported the failure.
+        TrackingView failedView = status.equals("FAILED") ? tracking(orderId, jwt) : null;
         if(status.equals("FAILED")){
             // A failed hand-over is not the end of the order: it goes back to the pool so another driver can take it, and
             // the failure stays in the delivery's own history. Before this the order stayed with the failed driver for

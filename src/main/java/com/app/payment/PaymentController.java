@@ -109,15 +109,23 @@ class PaymentController {
         db.query("select id from ordering.orders where tenant_id=? and employee_id=? and id=? for update",
             (rs,n)->rs.getObject(1,UUID.class),tenant,employee,orderId).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Order not found"));
-        int changed=db.update("update payment_intents set status='CANCELLED',updated_at=now() where tenant_id=? and employee_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')",
+        // Every pending intent, the provider's included: the balance counts all of them as reserved, so a cancellation
+        // that skipped one left the person unable to pay at all - the screen said nothing was left to pay and the
+        // payment refused for exceeding it.
+        int changed=db.update("update payment_intents set status='CANCELLED',updated_at=now() where tenant_id=? and employee_id=? and order_id=? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PENDING_PROVIDER','REQUIRES_PROVIDER_CONFIGURATION')",
             tenant,employee,orderId);
         if(changed>0) audit.record(actor(),"PENDING_PAYMENT_CANCELLED","ORDER",orderId.toString(),"{}");
     }
 
     @GetMapping("/{id}") PaymentView get(@PathVariable UUID id){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
+        // The money desk reads any payment in the company; anybody else reads only his own, and is told which it is.
+        if (isFinance()) {
+            return db.query("select * from payment_intents where tenant_id=? and id=?", this::map, tenant, id)
+                    .stream().findFirst().orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "PAYMENT_NOT_FOUND"));
+        }
         return db.query("select * from payment_intents where tenant_id=? and id=? and employee_id=?",this::map,tenant,id,employee)
-            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND));
+            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "PAYMENT_NOT_FOUND"));
     }
 
     @PostMapping("/{id}/confirm-settlement")

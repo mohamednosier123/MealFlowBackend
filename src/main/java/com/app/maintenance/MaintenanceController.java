@@ -84,8 +84,67 @@ class MaintenanceController {
 
     private final JdbcTemplate db;
     private final AuditService audit;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
-    MaintenanceController(JdbcTemplate db, AuditService audit) { this.db = db; this.audit = audit; }
+    MaintenanceController(JdbcTemplate db, AuditService audit, org.springframework.context.ApplicationEventPublisher events) {
+        this.db = db; this.audit = audit; this.events = events;
+    }
+
+    // ---- telling the person whose turn it is
+
+    /**
+     * A maintenance request moved and somebody has to know. The rule every step here follows: the notice goes to
+     * whoever has to act next, never to the person who just acted - the dispatcher drops the actor from the recipients
+     * by itself, so the call sites only name the role that owns the next step.
+     */
+    private void notifyStep(UUID tenant, java.util.Collection<UUID> people, String titleEn, String titleAr,
+                            String bodyEn, String bodyAr, UUID requestId) {
+        if (people == null || people.isEmpty()) return;
+        java.util.Map<String, String> params = new java.util.HashMap<>();
+        params.put("t_en", titleEn); params.put("t_ar", titleAr);
+        params.put("b_en", bodyEn); params.put("b_ar", bodyAr);
+        events.publishEvent(new com.app.office.OfficeNotification(tenant, people, params, "MAINTENANCE_REQUEST",
+                String.valueOf(requestId), "OFFICE_UPDATE", actor()));
+    }
+
+    /** The people who own the next decision: the administrators and the service coordinator. */
+    private List<UUID> deciders(UUID tenant) {
+        return db.query("select e.id from company.employees e join identity.user_roles ur on ur.user_id=e.user_id "
+                        + "where e.tenant_id=? and e.active and ur.role in ('COMPANY_ADMIN','SUPER_ADMIN','SERVICE_COORDINATOR')",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant);
+    }
+
+    private List<UUID> financeDesk(UUID tenant) {
+        return db.query("select e.id from company.employees e join identity.user_roles ur on ur.user_id=e.user_id "
+                        + "where e.tenant_id=? and e.active and ur.role in ('FINANCE_ADMIN','COMPANY_ADMIN','SUPER_ADMIN')",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant);
+    }
+
+    private List<UUID> vendorPeople(UUID tenant, UUID vendorId) {
+        if (vendorId == null) return List.of();
+        return db.query("select employee_id from vendor.vendor_managers where tenant_id=? and vendor_id=?",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, vendorId);
+    }
+
+    private List<UUID> employeeOfUser(UUID tenant, UUID userId) {
+        if (userId == null) return List.of();
+        return db.query("select id from company.employees where tenant_id=? and user_id=?",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, userId);
+    }
+
+    /** Who can confirm the finished work: the person who asked for it, and the administrators. */
+    private List<UUID> finishConfirmers(UUID tenant, UUID requestId) {
+        List<UUID> people = new java.util.ArrayList<>(deciders(tenant));
+        db.query("select created_by from maintenance.requests where tenant_id=? and id=?",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, requestId).stream().findFirst()
+                .ifPresent(user -> people.addAll(employeeOfUser(tenant, user)));
+        return people;
+    }
+
+    private String titleOf(UUID tenant, UUID requestId) {
+        return db.query("select title from maintenance.requests where tenant_id=? and id=?",
+                (rs, n) -> rs.getString(1), tenant, requestId).stream().findFirst().orElse("");
+    }
 
     // ---- who may do what
 
@@ -152,6 +211,10 @@ class MaintenanceController {
             audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{\"vendor\":\"" + r.vendorId() + "\"}");
         }
         return load(id);
+        // Whoever has to move it next: the workshop when one was named, otherwise the coordinator and the administrators.
+        notifyStep(tenant, invited ? vendorPeople(tenant, r.vendorId()) : deciders(tenant),
+                "A fault needs a price", "عطل محتاج تسعير",
+                r.title().trim(), r.title().trim(), id);
     }
 
     @GetMapping("/requests")
@@ -225,7 +288,8 @@ class MaintenanceController {
                 r.vendorId(), r.visitAt(), tenant, id);
         event(tenant, id, from, "ASSIGNED", from.equals("DECLINED") ? "Reassigned to another vendor, same visit date" : "Vendor invited, visit date set");
         audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{}");
-        return load(id);
+        return load(id);        notifyStep(tenant, vendorPeople(tenant, r.vendorId()), "A fault needs a price", "عطل محتاج تسعير",
+                titleOf(tenant, id), titleOf(tenant, id), id);
     }
 
     /** 3. The vendor says no. The visit date stays so the coordinator can hand it to somebody else. */
@@ -261,7 +325,9 @@ class MaintenanceController {
                 r.amount(), r.note(), tenant, id);
         event(tenant, id, m.status(), "QUOTED", "Vendor sent a price");
         audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\"}");
-        return load(id);
+        return load(id);        notifyStep(tenant, deciders(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
+                titleOf(tenant, id) + " · " + r.amount().toPlainString() + " EGP",
+                titleOf(tenant, id) + " · " + r.amount().toPlainString() + " جنيه", id);
     }
 
     /** 4b. The coordinator compares the offers and picks one. The price is the vendor's, not his. */
@@ -284,7 +350,9 @@ class MaintenanceController {
                 + "where tenant_id=? and id=?", vendor, amount, chosen[2], tenant, id);
         event(tenant, id, m.status(), "SELECTED", "Offer chosen");
         audit.record(actor(), "MAINTENANCE_OFFER_SELECTED", "MAINTENANCE", id.toString(), "{\"offer\":\"" + offerId + "\"}");
-        return load(id);
+        return load(id);        notifyStep(tenant, deciders(tenant), "A price is waiting for approval", "سعر مستني اعتماد",
+                titleOf(tenant, id) + " · " + amount.toPlainString() + " EGP",
+                titleOf(tenant, id) + " · " + amount.toPlainString() + " جنيه", id);
     }
 
     /** 5. The administrator accepts the price. */
@@ -294,7 +362,9 @@ class MaintenanceController {
     MaintenanceRequestView approvePrice(@PathVariable UUID id) {
         MaintenanceRequestView v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "ADMIN");
         db.update("update maintenance.requests set price_approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
-        return load(v.id());
+        return load(v.id());        notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
+                "The price was approved, the work can start", "السعر اتعمد، ابدأ الشغل",
+                titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
     }
 
     /** 6. The vendor finishes the work and uploads the after photo. */
@@ -308,7 +378,9 @@ class MaintenanceController {
         db.update("update maintenance.requests set status='DONE',completed_at=now(),completion_photo_url=coalesce(?,completion_photo_url),updated_at=now() "
                 + "where tenant_id=? and id=?", r == null ? null : r.photoUrl(), TenantContext.require(), id);
         event(TenantContext.require(), id, "PRICE_APPROVED", "DONE", "Work finished");
-        return load(id);
+        return load(id);        notifyStep(TenantContext.require(), finishConfirmers(TenantContext.require(), id),
+                "The work is done, it needs confirming", "الشغل خلص، محتاج تأكيد",
+                titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
     }
 
     /**
@@ -336,7 +408,8 @@ class MaintenanceController {
         event(tenant, id, "DONE", "CONFIRMED", (admin ? "Confirmed by the administrator" : "Confirmed by the person who asked")
                 + (who == null ? "" : " - " + who));
         audit.record(me, "MAINTENANCE_CONFIRMED", "MAINTENANCE", id.toString(), "{\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
-        return load(id);
+        return load(id);        notifyStep(tenant, financeDesk(tenant), "A confirmed job is waiting to be paid", "شغل اتأكد ومستني دفع",
+                titleOf(tenant, id), titleOf(tenant, id), id);
     }
 
     private String fullName(UUID tenant, UUID userId) {
@@ -352,7 +425,9 @@ class MaintenanceController {
     MaintenanceRequestView paid(@PathVariable UUID id) {
         MaintenanceRequestView v = transition(id, "CONFIRMED", "PAID", "Vendor paid", "FINANCE");
         db.update("update maintenance.requests set paid_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
-        return load(v.id());
+        return load(v.id());        notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),
+                "You were paid for the job", "تم سداد قيمة الشغل",
+                titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
     }
 
     /** The states a request can still be refused from: everything up to the agreed price. */

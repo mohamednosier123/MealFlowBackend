@@ -139,7 +139,11 @@ class OrderController {
         OrderView o = ordering.findOrder(TenantContext.require(), id).orElseThrow(() -> new NotFoundException("ORDER_NOT_FOUND"));
         boolean companyAdmin = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_COMPANY_ADMIN"));
         boolean vendorManager = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_VENDOR_MANAGER"));
-        boolean allowed = companyAdmin
+        // The money desk and the system administrator read an order that is not theirs: they settle it and audit it,
+        // and being told "not found" about an order the employee is looking at is a wrong answer.
+        boolean finance = auth.getAuthorities().stream().anyMatch(a ->
+                java.util.Set.of("ROLE_FINANCE_ADMIN", "ROLE_SUPER_ADMIN").contains(a.getAuthority()));
+        boolean allowed = companyAdmin || finance
                 || (vendorManager && managedVendorIds(TenantContext.require(), employee(jwt).id()).contains(o.vendorId()))
                 || o.employeeId().equals(employee(jwt).id());
         if (!allowed) throw new NotFoundException("ORDER_NOT_FOUND");
