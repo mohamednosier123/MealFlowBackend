@@ -86,9 +86,13 @@ class VendorSettlementController {
                and not exists (select 1 from vendor_settlement_orders s where s.source_type='SUPPLIES' and s.source_id=p.id)
             """;
 
-    /** A workshop's paid jobs in the period, at the price that was approved for each of them. */
+    /**
+     * A workshop's paid jobs in the period, at the price that was approved for each of them plus the visit it charged.
+     * The visit is the workshop's own money - it drove out and looked - so a settlement that left it out made the
+     * inspection free for the company and paid for by the workshop.
+     */
     private static final String MAINTENANCE_CANDIDATES = """
-            select 'MAINTENANCE' t, r.id, r.quote_amount amt from maintenance.requests r
+            select 'MAINTENANCE' t, r.id, r.quote_amount + coalesce(r.inspection_fee, 0) amt from maintenance.requests r
              where r.tenant_id=? and r.vendor_id=? and r.status='PAID' and r.paid_at >= ? and r.paid_at < ?
                and r.quote_amount is not null
                and not exists (select 1 from vendor_settlement_orders s where s.source_type='MAINTENANCE' and s.source_id=r.id)

@@ -47,7 +47,7 @@ enum SettlementKind {
         try {
             return valueOf(raw.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("SETTLEMENT_KIND_INVALID: " + raw.trim());
+            throw new IllegalArgumentException("SETTLEMENT_KIND_INVALID");
         }
     }
 

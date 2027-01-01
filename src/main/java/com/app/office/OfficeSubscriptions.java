@@ -144,7 +144,8 @@ class OfficeSubscriptions {
                 .orElseThrow(() -> new NotFoundException("Invoice not found"));
         BigDecimal amount = (BigDecimal) row[0];
         String status = (String) row[1];
-        if ("PAID".equals(status)) return;
+        if ("PAID".equals(status))
+            throw new ConflictException("ALREADY_PAID: invoice " + row[2] + " was already paid; paying it again would take the money twice");
         if ("VOID".equals(status)) throw new ConflictException("INVALID_TRANSITION: the invoice is void");
         String m = method == null || method.isBlank() ? "TRANSFER" : method.toUpperCase(java.util.Locale.ROOT);
         if (!List.of("TRANSFER", "CASH", "CHEQUE").contains(m)) throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);

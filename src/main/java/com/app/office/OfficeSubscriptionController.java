@@ -46,7 +46,9 @@ class OfficeSubscriptionController {
                          UUID providerEmployeeId, @Size(max = 500) String note, LocalDate startsOn, LocalDate endsOn) {}
 
     record PatchRequest(@Size(max = 160) String vendorName, @Min(1) @Max(10000) Integer quantity, @DecimalMin("0") BigDecimal unitPrice,
-                        @Min(1) @Max(28) Integer deliveryDay, UUID providerEmployeeId, @Size(max = 500) String note, String status, LocalDate endsOn) {}
+                        @Min(1) @Max(28) Integer deliveryDay, UUID providerEmployeeId, @Size(max = 500) String note, String status, LocalDate endsOn,
+                        /** true runs the contract, false ends it: the same thing as status, said the way a screen says it. */
+                        Boolean active) {}
 
     record ConfirmRequest(@Min(0) int deliveredQuantity, @Size(max = 500) String photoUrl, @Size(max = 300) String note) {}
 
@@ -121,8 +123,21 @@ class OfficeSubscriptionController {
     SubscriptionView update(@PathVariable UUID id, @Valid @RequestBody PatchRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.admin(jwt, auth);
         SubscriptionView before = one(c.tenant(), id);
-        String status = r.status() == null || r.status().isBlank() ? before.status() : r.status().toUpperCase();
-        if (!List.of("ACTIVE", "PAUSED", "ENDED").contains(status)) throw new DomainException("STATUS_INVALID: " + r.status());
+        // "active: false" is a way of saying ENDED, and INACTIVE/CANCELLED are the words people use for the same thing.
+        // They used to be accepted and silently ignored, which told the caller the contract stopped when it had not.
+        String asked = r.status();
+        if ((asked == null || asked.isBlank()) && r.active() != null) asked = r.active() ? "ACTIVE" : "ENDED";
+        String status = asked == null || asked.isBlank() ? before.status() : asked.trim().toUpperCase();
+        status = switch (status) {
+            case "INACTIVE", "CANCELLED", "CANCELED" -> "ENDED";
+            default -> status;
+        };
+        if (!List.of("ACTIVE", "PAUSED", "ENDED").contains(status))
+            throw new DomainException("STATUS_INVALID: a contract is ACTIVE, PAUSED or ENDED; " + asked + " is none of them");
+        boolean changesSomething = r.vendorName() != null || r.quantity() != null || r.unitPrice() != null || r.deliveryDay() != null
+                || r.providerEmployeeId() != null || r.note() != null || r.endsOn() != null || !status.equals(before.status());
+        if (!changesSomething)
+            throw new ConflictException("NOTHING_TO_CHANGE: the request carried nothing this contract can change");
         if (r.providerEmployeeId() != null) requireProvider(c.tenant(), r.providerEmployeeId());
         db.update("update office.subscriptions set vendor_name=coalesce(?,vendor_name),quantity=coalesce(?,quantity),unit_price=coalesce(?,unit_price),"
                         + "delivery_day=coalesce(?,delivery_day),provider_employee_id=coalesce(?,provider_employee_id),note=coalesce(?,note),status=?,ends_on=coalesce(?,ends_on),"
@@ -131,6 +146,24 @@ class OfficeSubscriptionController {
                 r.deliveryDay(), r.providerEmployeeId(), r.note(), status, r.endsOn(), c.tenant(), id);
         s.audit(c, "OFFICE_SUBSCRIPTION_UPDATED", "OFFICE_SUBSCRIPTION", id,
                 "{\"status\":\"" + status + "\",\"quantity\":" + (r.quantity() == null ? before.quantity() : r.quantity()) + "}");
+        return one(c.tenant(), id);
+    }
+
+    record CancelRequest(@Size(max = 300) String reason) {}
+
+    /**
+     * Ending a contract on purpose. The reason is on record and the contract ends today: the deliveries already raised
+     * stay, because the food was ordered and has to be paid for.
+     */
+    @PostMapping("/admin/subscriptions/{id}/cancel")
+    @Transactional
+    SubscriptionView cancel(@PathVariable UUID id, @RequestBody(required = false) CancelRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.admin(jwt, auth);
+        SubscriptionView before = one(c.tenant(), id);
+        if ("ENDED".equals(before.status())) throw new ConflictException("ALREADY_ENDED: this contract was ended already");
+        db.update("update office.subscriptions set status='ENDED',ends_on=coalesce(ends_on,current_date),updated_at=now() where tenant_id=? and id=?", c.tenant(), id);
+        s.audit(c, "OFFICE_SUBSCRIPTION_CANCELLED", "OFFICE_SUBSCRIPTION", id,
+                "{\"reason\":\"" + (r == null || r.reason() == null ? "" : r.reason().trim().replace("\"", "'")) + "\"}");
         return one(c.tenant(), id);
     }
 
