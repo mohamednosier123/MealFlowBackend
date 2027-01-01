@@ -45,7 +45,9 @@ class OfficeAccountController {
                          BigDecimal outstandingFromPeriod, List<EntryView> entries) {}
     record PaymentRequest(@NotNull @Positive BigDecimal amount, @NotBlank String method, @Size(max = 180) String reference, @NotBlank @Size(max = 100) String idempotencyKey) {}
     record PaymentView(UUID paymentId, BigDecimal amount, boolean replay, BigDecimal balanceAfter) {}
-    record RefundRequest(BigDecimal amount, @NotBlank @Size(max = 300) String reason, @NotBlank @Size(max = 100) String idempotencyKey, Boolean restock) {}
+    /** Named apart from the payment module\'s RefundRequest: two records with one name left the OpenAPI document describing
+     * this body with the other one, and a client following the document sent no idempotency key and got a 400. */
+    record OfficeRefundRequest(BigDecimal amount, @NotBlank @Size(max = 300) String reason, @NotBlank @Size(max = 100) String idempotencyKey, Boolean restock) {}
     record RefundView(UUID entryId, BigDecimal amount, BigDecimal balanceAfter) {}
     record AccountRow(UUID employeeId, String fullName, BigDecimal balance, BigDecimal overdue) {}
     record SettlementRow(UUID employeeId, String fullName, BigDecimal charged, BigDecimal paid, BigDecimal refunded, BigDecimal balance) {}
@@ -134,7 +136,7 @@ class OfficeAccountController {
 
     @PostMapping("/admin/orders/{id}/refund")
     @Transactional
-    RefundView refundOrder(@PathVariable UUID id, @Valid @RequestBody RefundRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    RefundView refundOrder(@PathVariable UUID id, @Valid @RequestBody OfficeRefundRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = refunder(jwt, auth);
         UUID employee = db.query("select employee_id from office.orders where tenant_id=? and id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), id).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Order not found"));
@@ -148,7 +150,7 @@ class OfficeAccountController {
 
     @PostMapping("/admin/requests/{id}/refund")
     @Transactional
-    RefundView refundRequest(@PathVariable UUID id, @Valid @RequestBody RefundRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+    RefundView refundRequest(@PathVariable UUID id, @Valid @RequestBody OfficeRefundRequest r, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = refunder(jwt, auth);
         UUID employee = db.query("select employee_id from office.requests where tenant_id=? and id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), id).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Request not found"));
@@ -161,7 +163,7 @@ class OfficeAccountController {
         return c;
     }
 
-    private RefundView refund(OfficeSupport.Caller c, UUID employee, String chargeKey, String refType, UUID refId, RefundRequest r) {
+    private RefundView refund(OfficeSupport.Caller c, UUID employee, String chargeKey, String refType, UUID refId, OfficeRefundRequest r) {
         s.lockAccount(c.tenant(), employee);
         String key = "refund:" + r.idempotencyKey().trim();
         var again = db.query("select id,amount from office.ledger_entries where tenant_id=? and idempotency_key=?", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2)}, c.tenant(), key);

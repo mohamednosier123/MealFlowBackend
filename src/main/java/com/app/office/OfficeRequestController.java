@@ -54,10 +54,10 @@ class OfficeRequestController {
     record RequestView(UUID id, UUID employeeId, String employeeName, String name, String description, int quantity, String photoUrl, String note, UUID locationId, String locationName,
                        String locationNote, String paymentMethod, String status, String rejectReason, String alternative, BigDecimal approvedTotal, OffsetDateTime createdAt,
                        OffsetDateTime deliveredAt, List<QuotationView> quotations, List<EventView> events, Integer expectedMinutes, OffsetDateTime expectedAt, boolean free,
-                       String purchasePaymentMethod) {}
+                       String purchasePaymentMethod, OffsetDateTime receivedAt) {}
 
     private static final String SELECT = "select r.id,r.employee_id,e.full_name,r.name,r.description,r.quantity,r.photo_url,r.note,r.location_id,l.name,r.location_note,r.payment_method,r.status,"
-            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at,r.expected_minutes,r.expected_at,r.free,r.purchase_payment_method "
+            + "r.reject_reason,r.alternative,(select q.total from office.quotations q where q.request_id=r.id and q.status='APPROVED'),r.created_at,r.delivered_at,r.expected_minutes,r.expected_at,r.free,r.purchase_payment_method,r.received_at "
             + "from office.requests r join company.employees e on e.id=r.employee_id join office.locations l on l.id=r.location_id ";
 
     private final OfficeSupport s;
@@ -170,7 +170,24 @@ class OfficeRequestController {
         var r = lock(c.tenant(), id);
         if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
         deliver(c, r, OfficeRules.Actor.EMPLOYEE);
+        markReceived(c, r);
         return load(c.tenant(), id);
+    }
+
+    /**
+     * The employee saying he has the item. The office boy may have handed it over already, in which case the request is
+     * already DELIVERED - the receipt is its own fact, so it goes on the timeline and on received_at instead of the press
+     * answering 200 over a request that did not change. A second press says it was already confirmed.
+     */
+    private void markReceived(OfficeSupport.Caller c, Locked r) {
+        Integer already = db.queryForObject("select count(*) from office.requests where tenant_id=? and id=? and received_at is not null",
+                Integer.class, c.tenant(), r.id());
+        if (already != null && already > 0) throw new ConflictException("ALREADY_RECEIVED: you already confirmed you have this");
+        db.update("update office.requests set received_at=now(),received_by=?,updated_at=now() where tenant_id=? and id=?",
+                c.userId(), c.tenant(), r.id());
+        db.update("insert into office.request_events(id,tenant_id,request_id,from_status,to_status,by_user,note) values (?,?,?,?,?,?,?)",
+                UUID.randomUUID(), c.tenant(), r.id(), "DELIVERED", "RECEIVED", c.userId(), null);
+        s.audit(c, "OFFICE_REQUEST_RECEIVED", "OFFICE_REQUEST", r.id(), "{}");
     }
 
     // ---- provider
@@ -222,6 +239,11 @@ class OfficeRequestController {
     @Transactional
     RequestView markFree(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.admin(jwt, auth);
+        // A request that is unavailable, rejected or cancelled has no price to cover: marking it free answered 200 and
+        // changed nothing the employee could see.
+        var before = lock(c.tenant(), id);
+        if (java.util.Set.of("UNAVAILABLE", "REJECTED", "CANCELLED").contains(before.status()))
+            throw new ConflictException("REQUEST_CLOSED: the request is " + before.status() + ", so there is nothing to cover");
         db.update("update office.requests set free=true,updated_at=now() where tenant_id=? and id=?", c.tenant(), id);
         s.audit(c, "OFFICE_REQUEST_MARKED_FREE", "OFFICE_REQUEST", id, "{}");
         var r = lock(c.tenant(), id);
@@ -441,7 +463,8 @@ class OfficeRequestController {
     private RequestView header(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new RequestView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getInt(6), rs.getString(7), rs.getString(8), (UUID) rs.getObject(9),
                 rs.getString(10), rs.getString(11), rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getBigDecimal(16), rs.getObject(17, OffsetDateTime.class),
-                rs.getObject(18, OffsetDateTime.class), List.of(), List.of(), rs.getObject(19, Integer.class), rs.getObject(20, OffsetDateTime.class), rs.getBoolean(21), rs.getString(22));
+                rs.getObject(18, OffsetDateTime.class), List.of(), List.of(), rs.getObject(19, Integer.class), rs.getObject(20, OffsetDateTime.class), rs.getBoolean(21), rs.getString(22),
+                rs.getObject(23, OffsetDateTime.class));
     }
 
     RequestView load(UUID tenant, UUID id) {
@@ -463,6 +486,7 @@ class OfficeRequestController {
                 rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);
         return headers.stream().map(h -> new RequestView(h.id(), h.employeeId(), h.employeeName(), h.name(), h.description(), h.quantity(), h.photoUrl(), h.note(), h.locationId(), h.locationName(),
                 h.locationNote(), h.paymentMethod(), h.status(), h.rejectReason(), h.alternative(), h.approvedTotal() == null ? null : OfficeSupport.money(h.approvedTotal()), h.createdAt(), h.deliveredAt(),
-                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()), h.expectedMinutes(), h.expectedAt(), h.free(), h.purchasePaymentMethod())).toList();
+                quotes.getOrDefault(h.id(), List.of()), events.getOrDefault(h.id(), List.of()), h.expectedMinutes(), h.expectedAt(), h.free(), h.purchasePaymentMethod(),
+                h.receivedAt())).toList();
     }
 }

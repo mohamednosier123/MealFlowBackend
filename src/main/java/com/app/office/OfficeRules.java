@@ -42,6 +42,9 @@ final class OfficeRules {
             "PRICE_PROPOSED", Map.of("APPROVED", E, "UNDER_REVIEW", E, "PRICE_PROPOSED", P, "REJECTED", P, "UNAVAILABLE", P, "CANCELLED", EPA),
             "APPROVED", Map.of("PURCHASING", P, "CANCELLED", EA),
             "PURCHASING", Map.of("READY", P, "PRICE_PROPOSED", P, "UNAVAILABLE", P),
+            // Nothing else was possible from UNAVAILABLE, so a request nobody could source sat there for ever: the
+            // employee closes his own, and an administrator closes any.
+            "UNAVAILABLE", Map.of("CANCELLED", EA),
             "READY", Map.of("DELIVERED", EPA));
 
     static boolean orderMove(String from, String to, Actor actor) { return allowed(ORDER, from, to, actor); }
