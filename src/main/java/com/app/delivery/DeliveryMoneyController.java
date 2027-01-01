@@ -48,7 +48,7 @@ class DeliveryMoneyController {
         String sql = """
             select e.id,e.delivery_id,e.order_id,coalesce(o.vendor_name,'-') vendor_name,e.driver_user_id,
                    coalesce(emp.full_name,'-') driver_name,e.amount,e.currency,e.status,e.created_at,e.paid_at
-              from delivery.driver_earnings e
+              from public.driver_earnings e
               left join ordering.orders o on o.id=e.order_id and o.tenant_id=e.tenant_id
               left join company.employees emp on emp.id=e.driver_employee_id and emp.tenant_id=e.tenant_id
              where e.tenant_id=?""" + (driverUserId == null ? "" : " and e.driver_user_id=?") + """

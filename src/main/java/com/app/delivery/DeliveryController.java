@@ -223,7 +223,7 @@ class DeliveryController {
         BigDecimal fee=db.query("select delivery_fee from ordering.orders where tenant_id=? and id=?",
             (rs,n)->rs.getBigDecimal(1),tenant,orderId).stream().findFirst().orElse(null);
         if(fee==null||fee.signum()<=0) return;
-        db.update("insert into delivery.driver_earnings(id,tenant_id,delivery_id,order_id,driver_user_id,driver_employee_id,amount) "
+        db.update("insert into public.driver_earnings(id,tenant_id,delivery_id,order_id,driver_user_id,driver_employee_id,amount) "
             + "values(?,?,?,?,?,?,?) on conflict (tenant_id,delivery_id) do nothing",
             UUID.randomUUID(),tenant,deliveryId,orderId,driverUser,driverEmployee,fee);
     }

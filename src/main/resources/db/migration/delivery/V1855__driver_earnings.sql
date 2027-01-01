@@ -2,7 +2,7 @@
 -- the driver when the company's own driver does. The driver's share is a debt the company owes him,
 -- kept per delivery so a second status update can never double it.
 
-create table delivery.driver_earnings (
+create table public.driver_earnings (
   id                 uuid primary key,
   tenant_id          uuid not null,
   delivery_id        uuid not null,
@@ -17,11 +17,11 @@ create table delivery.driver_earnings (
   paid_at            timestamptz,
   constraint ux_driver_earnings_delivery unique (tenant_id, delivery_id)
 );
-create index ix_driver_earnings_driver on delivery.driver_earnings (tenant_id, driver_user_id, created_at desc);
+create index ix_driver_earnings_driver on public.driver_earnings (tenant_id, driver_user_id, created_at desc);
 
-alter table delivery.driver_earnings enable row level security;
-alter table delivery.driver_earnings force row level security;
-create policy tenant_isolation on delivery.driver_earnings
+alter table public.driver_earnings enable row level security;
+alter table public.driver_earnings force row level security;
+create policy tenant_isolation on public.driver_earnings
   using (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
   with check (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
