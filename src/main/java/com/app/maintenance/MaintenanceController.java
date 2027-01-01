@@ -104,21 +104,27 @@ class MaintenanceController {
         params.put("t_en", titleEn); params.put("t_ar", titleAr);
         params.put("b_en", bodyEn); params.put("b_ar", bodyAr);
         events.publishEvent(new com.app.office.OfficeNotification(tenant, people, params, "MAINTENANCE_REQUEST",
-                String.valueOf(requestId), "OFFICE_UPDATE", actor()));
+                String.valueOf(requestId), "MAINTENANCE_UPDATE", actor()));
     }
 
-    /** The people who own the next decision: the administrators and the service coordinator. */
-    private List<UUID> deciders(UUID tenant) {
+    /**
+     * Each step has one owner, and the notice goes to that owner alone. A notice that also lands on the person who
+     * cannot press the button is a notice that teaches people to ignore the bell.
+     */
+    private List<UUID> peopleWithRole(UUID tenant, String... roles) {
         return db.query("select e.id from company.employees e join identity.user_roles ur on ur.user_id=e.user_id "
-                        + "where e.tenant_id=? and e.active and ur.role in ('COMPANY_ADMIN','SUPER_ADMIN','SERVICE_COORDINATOR')",
-                (rs, n) -> rs.getObject(1, UUID.class), tenant);
+                        + "where e.tenant_id=? and e.active and ur.role = any(?)",
+                (rs, n) -> rs.getObject(1, UUID.class), tenant, roles);
     }
 
-    private List<UUID> financeDesk(UUID tenant) {
-        return db.query("select e.id from company.employees e join identity.user_roles ur on ur.user_id=e.user_id "
-                        + "where e.tenant_id=? and e.active and ur.role in ('FINANCE_ADMIN','COMPANY_ADMIN','SUPER_ADMIN')",
-                (rs, n) -> rs.getObject(1, UUID.class), tenant);
-    }
+    /** Choosing between offers is the coordinator's own step. */
+    private List<UUID> coordinators(UUID tenant) { return peopleWithRole(tenant, "SERVICE_COORDINATOR"); }
+
+    /** Approving the price, and being told when there is nothing left to press, is the administrator's. */
+    private List<UUID> administrators(UUID tenant) { return peopleWithRole(tenant, "COMPANY_ADMIN", "SUPER_ADMIN"); }
+
+    /** Recording the payment is the money desk's. */
+    private List<UUID> financeDesk(UUID tenant) { return peopleWithRole(tenant, "FINANCE_ADMIN"); }
 
     private List<UUID> vendorPeople(UUID tenant, UUID vendorId) {
         if (vendorId == null) return List.of();
@@ -132,13 +138,11 @@ class MaintenanceController {
                 (rs, n) -> rs.getObject(1, UUID.class), tenant, userId);
     }
 
-    /** Who can confirm the finished work: the person who asked for it, and the administrators. */
-    private List<UUID> finishConfirmers(UUID tenant, UUID requestId) {
-        List<UUID> people = new java.util.ArrayList<>(deciders(tenant));
-        db.query("select created_by from maintenance.requests where tenant_id=? and id=?",
+    /** The person who reported the fault: the work is his to confirm. */
+    private List<UUID> requester(UUID tenant, UUID requestId) {
+        return db.query("select created_by from maintenance.requests where tenant_id=? and id=?",
                 (rs, n) -> rs.getObject(1, UUID.class), tenant, requestId).stream().findFirst()
-                .ifPresent(user -> people.addAll(employeeOfUser(tenant, user)));
-        return people;
+                .map(user -> employeeOfUser(tenant, user)).orElse(List.of());
     }
 
     private String titleOf(UUID tenant, UUID requestId) {
@@ -211,7 +215,7 @@ class MaintenanceController {
             audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{\"vendor\":\"" + r.vendorId() + "\"}");
         }
         // Whoever has to move it next: the workshop when one was named, otherwise the coordinator and the administrators.
-        notifyStep(tenant, invited ? vendorPeople(tenant, r.vendorId()) : deciders(tenant),
+        notifyStep(tenant, invited ? vendorPeople(tenant, r.vendorId()) : coordinators(tenant),
                 "A fault needs a price", "عطل محتاج تسعير",
                 r.title().trim(), r.title().trim(), id);
         return load(id);
@@ -225,8 +229,9 @@ class MaintenanceController {
         if (role().equals("VENDOR")) {
             List<UUID> vendors = myVendors();
             if (vendors.isEmpty()) return List.of();
-            return db.query(SELECT + "where m.tenant_id=? and exists (select 1 from maintenance.offers o where o.request_id=m.id "
-                                    + "and o.vendor_id = any(?)) and (?::text is null or m.status=?) order by m.created_at desc limit 200",
+            // The request he is on, not every request he was ever invited to: a request handed to another supplier is
+            // not his queue any more.
+            return db.query(SELECT + "where m.tenant_id=? and m.vendor_id = any(?) and (?::text is null or m.status=?) order by m.created_at desc limit 200",
                             (rs, n) -> header(rs, me), tenant, vendors.toArray(new UUID[0]), f, f)
                     .stream().map(h -> attach(h, events(h.id()))).toList();
         }
@@ -246,7 +251,7 @@ class MaintenanceController {
     MaintenanceRequestView one(@PathVariable UUID id) {
         MaintenanceRequestView v = load(id);
         if (adminLike() || v.mine()) return v;
-        if (role().equals("VENDOR") && v.vendorId() != null && myVendors().contains(v.vendorId())) return v;
+        if (role().equals("VENDOR") && v.vendorId() != null && myVendors().contains(v.vendorId())) return v;   // assigned to him
         if (role().equals("PROVIDER") && v.status().equals("DONE")) return v;
         throw new NotFoundException("Maintenance request not found");
     }
@@ -326,7 +331,7 @@ class MaintenanceController {
                 r.amount(), r.note(), tenant, id);
         event(tenant, id, m.status(), "QUOTED", "Vendor sent a price");
         audit.record(actor(), "MAINTENANCE_QUOTED", "MAINTENANCE", id.toString(), "{\"amount\":\"" + r.amount().toPlainString() + "\"}");
-        notifyStep(tenant, deciders(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
+        notifyStep(tenant, coordinators(tenant), "A price is waiting to be chosen", "عرض سعر مستني اختيار",
                 titleOf(tenant, id) + " · " + r.amount().toPlainString() + " EGP",
                 titleOf(tenant, id) + " · " + r.amount().toPlainString() + " جنيه", id);
         return load(id);
@@ -352,7 +357,7 @@ class MaintenanceController {
                 + "where tenant_id=? and id=?", vendor, amount, chosen[2], tenant, id);
         event(tenant, id, m.status(), "SELECTED", "Offer chosen");
         audit.record(actor(), "MAINTENANCE_OFFER_SELECTED", "MAINTENANCE", id.toString(), "{\"offer\":\"" + offerId + "\"}");
-        notifyStep(tenant, deciders(tenant), "A price is waiting for approval", "سعر مستني اعتماد",
+        notifyStep(tenant, administrators(tenant), "A price is waiting for approval", "سعر مستني اعتماد",
                 titleOf(tenant, id) + " · " + amount.toPlainString() + " EGP",
                 titleOf(tenant, id) + " · " + amount.toPlainString() + " جنيه", id);
         return load(id);
@@ -382,7 +387,7 @@ class MaintenanceController {
         db.update("update maintenance.requests set status='DONE',completed_at=now(),completion_photo_url=coalesce(?,completion_photo_url),updated_at=now() "
                 + "where tenant_id=? and id=?", r == null ? null : r.photoUrl(), TenantContext.require(), id);
         event(TenantContext.require(), id, "PRICE_APPROVED", "DONE", "Work finished");
-        notifyStep(TenantContext.require(), finishConfirmers(TenantContext.require(), id),
+        notifyStep(TenantContext.require(), requester(TenantContext.require(), id),
                 "The work is done, it needs confirming", "الشغل خلص، محتاج تأكيد",
                 titleOf(TenantContext.require(), id), titleOf(TenantContext.require(), id), id);
         return load(id);
@@ -502,13 +507,17 @@ class MaintenanceController {
 
     // ---- internals
 
-    /** A vendor may only act on a request he was invited to. */
+    /**
+     * A vendor works the requests assigned to him and no others. An offer row was enough before, so a manager who had
+     * ever been invited to a request - or who managed another supplier that had been - could price work that belonged
+     * to somebody else, and the price was filed under that somebody else.
+     */
     private void assertMyOffer(UUID id) {
         List<UUID> mine = myVendors();
         if (mine.isEmpty()) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
-        Integer n = db.queryForObject("select count(*) from maintenance.offers where tenant_id=? and request_id=? and vendor_id = any(?)",
+        Integer assigned = db.queryForObject("select count(*) from maintenance.requests where tenant_id=? and id=? and vendor_id = any(?)",
                 Integer.class, TenantContext.require(), id, mine.toArray(new UUID[0]));
-        if (n == null || n == 0) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
+        if (assigned == null || assigned == 0) throw new ConflictException("NOT_ALLOWED: this request is assigned to another supplier");
     }
 
     private List<MaintenanceOfferView> offers(UUID requestId) {

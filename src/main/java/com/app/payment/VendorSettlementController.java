@@ -133,8 +133,12 @@ class VendorSettlementController {
                            BigDecimal commission, BigDecimal cashCollected, BigDecimal net, String position, int orderCount,
                            List<StatementLine> lines, String paymentNote, List<SettlementView> settlements) {}
 
+    /**
+     * The supplier's own statement. Only a supplier asks for it: an administrator or finance reading "mine" was handed
+     * the first supplier in the company, which is neither theirs nor the one they meant.
+     */
     @GetMapping("/mine")
-    @PreAuthorize("hasAnyRole('VENDOR_MANAGER','COMPANY_ADMIN','FINANCE_ADMIN')")
+    @PreAuthorize("hasRole('VENDOR_MANAGER')")
     @Transactional(readOnly = true)
     VendorStatement mine(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
                          @RequestParam(defaultValue = "0.1") BigDecimal commissionRate,

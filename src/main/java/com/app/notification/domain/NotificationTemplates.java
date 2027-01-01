@@ -29,13 +29,14 @@ public final class NotificationTemplates {
             case CALL_OUTCOME -> ar ? new String[] {"{actor} كلم المطعم", "{detail}"} : new String[] {"{actor} spoke with the vendor", "{detail}"};
             case VENDOR_ORDER_UPDATED -> ar ? new String[] {"تم تعديل طلب", "{actor} غيّر «{title}»: {detail}"}
                     : new String[] {"An order was updated", "{actor} changed \"{title}\": {detail}"};
-            case OFFICE_UPDATE -> new String[] {"", ""};   // the office module already wrote the text in both languages (t_en, t_ar, b_en, b_ar)
+            case OFFICE_UPDATE, MAINTENANCE_UPDATE -> new String[] {"", ""};   // the office module already wrote the text in both languages (t_en, t_ar, b_en, b_ar)
             case LOW_STOCK -> ar ? new String[] {"المخزون قرب يخلص", "{title} · المتاح {detail}"}
                     : new String[] {"Low stock alert", "{title} · available {detail}"};
             case OFFICE_LOCATION_MISSING -> ar ? new String[] {"موقع المكتب مش متحدد", "تتبع المندوب مش هيشتغل غير لما تحدد موقع المكتب من الإعدادات"}
                     : new String[] {"Office location is not set", "Driver tracking stays empty until you set the office location in settings"};
         };
-        if (type == NotificationType.OFFICE_UPDATE) return new Rendered(params.getOrDefault(ar ? "t_ar" : "t_en", ""), params.getOrDefault(ar ? "b_ar" : "b_en", ""));
+        if (type == NotificationType.OFFICE_UPDATE || type == NotificationType.MAINTENANCE_UPDATE)
+            return new Rendered(params.getOrDefault(ar ? "t_ar" : "t_en", ""), params.getOrDefault(ar ? "b_ar" : "b_en", ""));
         String body = text[1];
         if (type == NotificationType.CALL_OUTCOME) body = outcomeText(params.getOrDefault("outcome", ""), params.getOrDefault("eta", ""), ar);
         if (type == NotificationType.GROUP_STATUS || type == NotificationType.ORDER_STATUS) {
