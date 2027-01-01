@@ -110,18 +110,8 @@ public final class SubsidyEngine {
             notes.add(note(p, Money.sum(parts, c)));
         }
 
-        // 3. delivery fee subsidy
+        // 3. the delivery fee is never subsidised: the allowance is for the food, and whoever ordered pays the delivery
         Money deliverySubsidy = Money.zero(c);
-        Optional<SubsidyPolicy> deliveryPolicy = eligible.stream()
-                .filter(SubsidyPolicy::isDeliveryPolicy)
-                .filter(p -> appliesToOrder(p, lines, req.departmentId()))
-                .max(PRECEDENCE);
-        if (deliveryPolicy.isPresent() && req.deliveryFee().isPositive()) {
-            SubsidyPolicy p = deliveryPolicy.get();
-            deliverySubsidy = req.deliveryFee().times(p.value().divide(HUNDRED));
-            if (p.maxPerOrder() != null) deliverySubsidy = deliverySubsidy.min(p.maxPerOrder());
-            notes.add(note(p, deliverySubsidy));
-        }
 
         // 4. employee limits cap the company's total
         List<Money> components = new ArrayList<>(List.of(lineSubsidy));
@@ -129,8 +119,7 @@ public final class SubsidyEngine {
         Money total = Money.sum(components, c);
         Money allowed = allowedTotal(req.limits());
         if (allowed != null && total.compareTo(allowed) > 0) {
-            boolean block = byId.values().stream().anyMatch(SubsidyPolicy::blockWhenExceeded)
-                    || (deliveryPolicy.isPresent() && deliveryPolicy.get().blockWhenExceeded());
+            boolean block = byId.values().stream().anyMatch(SubsidyPolicy::blockWhenExceeded);
             if (block) throw new LimitExceededException("subsidy " + total + " exceeds the remaining limit " + allowed);
             components = allowed.allocate(components.stream().map(Money::amount).toList());
             notes.add(new com.app.pricing.SubsidyNote(null, null, null, "COMPANY", "LIMIT_CAP", null, allowed));
