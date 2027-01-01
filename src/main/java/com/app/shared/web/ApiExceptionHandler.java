@@ -40,13 +40,14 @@ class ApiExceptionHandler {
         return pd;
     }
 
-    private static String codeFor(org.springframework.http.HttpStatus status) {
-        return switch (status) {
-            case BAD_REQUEST -> "BAD_REQUEST";
-            case UNAUTHORIZED -> "AUTHENTICATION_REQUIRED";
-            case FORBIDDEN -> "FORBIDDEN";
-            case NOT_FOUND -> "NOT_FOUND";
-            case CONFLICT -> "CONFLICT";
+    private static String codeFor(org.springframework.http.HttpStatusCode status) {
+        return switch (status.value()) {
+            case 400 -> "BAD_REQUEST";
+            case 401 -> "AUTHENTICATION_REQUIRED";
+            case 403 -> "FORBIDDEN";
+            case 404 -> "NOT_FOUND";
+            case 409 -> "CONFLICT";
+            case 429 -> "TOO_MANY_REQUESTS";
             default -> "REFUSED";
         };
     }
