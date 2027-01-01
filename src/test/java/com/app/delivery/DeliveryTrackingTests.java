@@ -90,6 +90,11 @@ class DeliveryTrackingTests {
         assertThat(id.find()).isTrue();
         String delivery = id.group(1);
 
+        // the driver cannot open the order, so his own list has to say what to collect and for whom
+        HttpResponse<String> mine = call("GET", "/api/v1/driver/deliveries", dan, null);
+        assertThat(mine.statusCode()).as(mine.body()).isEqualTo(200);
+        assertThat(mine.body()).contains("\"vendorName\":\"Cafe " + s + "\"").contains("\"employeeName\":\"Eve\"");
+
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/status", dan, "{\"status\":\"PICKED_UP\"}").statusCode()).isEqualTo(200);
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/status", dan, "{\"status\":\"EN_ROUTE\"}").statusCode()).isEqualTo(200);
         assertThat(call("POST", "/api/v1/driver/deliveries/" + delivery + "/location", dan, "{\"latitude\":30.0500,\"longitude\":31.2300,\"accuracyMeters\":8}").statusCode()).isIn(200, 204);

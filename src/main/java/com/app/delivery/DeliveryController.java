@@ -76,7 +76,9 @@ class DeliveryController {
     }
     record EventView(String status,OffsetDateTime at){}
     record PointView(BigDecimal latitude,BigDecimal longitude,OffsetDateTime at){}
-    record DriverDeliveryView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,OffsetDateTime updatedAt){}
+    // The driver may not read the order itself, so what he needs to do the job travels with the delivery.
+    record DriverDeliveryView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,OffsetDateTime updatedAt,
+                              String vendorName,String employeeName,String deliveryLabel){}
 
     @PostMapping("/orders/{orderId}/delivery/assign")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')")
@@ -263,9 +265,16 @@ class DeliveryController {
     @GetMapping("/driver/deliveries")
     @PreAuthorize("hasRole('DRIVER')")
     List<DriverDeliveryView> myDeliveries(@AuthenticationPrincipal Jwt jwt){
-        return db.query("select id,order_id,status,estimated_at,updated_at from delivery_assignments where tenant_id=? and driver_user_id=? order by updated_at desc",
-            (rs,n)->new DriverDeliveryView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
-                rs.getObject(4,OffsetDateTime.class),rs.getObject(5,OffsetDateTime.class)),TenantContext.require(),UUID.fromString(jwt.getSubject()));
+        return db.query("""
+            select d.id,d.order_id,d.status,d.estimated_at,d.updated_at,o.vendor_name,e.full_name,o.delivery_label
+              from delivery_assignments d
+              join ordering.orders o on o.id=d.order_id and o.tenant_id=d.tenant_id
+              left join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
+             where d.tenant_id=? and d.driver_user_id=?
+             order by d.updated_at desc
+            """,(rs,n)->new DriverDeliveryView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                rs.getObject(4,OffsetDateTime.class),rs.getObject(5,OffsetDateTime.class),rs.getString(6),rs.getString(7),rs.getString(8)),
+            TenantContext.require(),UUID.fromString(jwt.getSubject()));
     }
 
     @GetMapping("/orders/{orderId}/tracking")
