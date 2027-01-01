@@ -115,7 +115,7 @@ class VendorSettlementController {
             for (Source s : sources) {
                 db.update("insert into vendor_settlement_orders(settlement_id,source_type,source_id,amount) values (?,?,?,?)", id, s.type(), s.id(), s.amount());
             }
-        } catch (DuplicateKeyException | org.springframework.dao.DataIntegrityViolationException e) {
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
             // Not a race and not retryable: an order in this period is already inside another settlement. Saying
             // "conflicting concurrent update, retry" sent finance round the same loop for ever.
             throw new ResponseStatusException(HttpStatus.CONFLICT,
