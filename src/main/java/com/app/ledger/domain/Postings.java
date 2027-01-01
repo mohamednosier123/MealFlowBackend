@@ -1,6 +1,7 @@
 package com.app.ledger.domain;
 
 import static com.app.ledger.LedgerAccount.CASH_ON_HAND;
+import static com.app.ledger.LedgerAccount.CATERING_EXPENSE;
 import static com.app.ledger.LedgerAccount.COMPANY_SUBSIDY_EXPENSE;
 import static com.app.ledger.LedgerAccount.EMPLOYEE_RECEIVABLE;
 import static com.app.ledger.LedgerAccount.PAYMENT_CLEARING;
@@ -171,6 +172,18 @@ public final class Postings {
                 new Leg(VENDOR_PAYABLE, null, orderId, amount),
                 new Leg(source, source == CASH_ON_HAND ? holderEmployeeId : null, orderId, amount.negate()));
         return build(tenantId, TransactionType.VENDOR_SETTLEMENT, key, orderId, actorId, null, at, legs, "Vendor settlement");
+    }
+
+    /**
+     * A catering event the company received: the cost is the company's, and it owes that restaurant the same amount until
+     * finance pays it. No employee is involved, so no leg touches a wallet.
+     */
+    public static LedgerTransaction cateringExpense(UUID tenantId, UUID eventId, Money amount, UUID actorId, String key, Instant at) {
+        requirePositive(amount);
+        List<Leg> legs = List.of(
+                new Leg(CATERING_EXPENSE, null, eventId, amount),
+                new Leg(VENDOR_PAYABLE, null, eventId, amount.negate()));
+        return build(tenantId, TransactionType.CATERING_EXPENSE, key, eventId, actorId, null, at, legs, "Catering event");
     }
 
     /** Pays money back to an employee whose receivable is negative (a credit). */

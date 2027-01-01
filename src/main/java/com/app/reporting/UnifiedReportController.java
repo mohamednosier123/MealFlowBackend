@@ -43,7 +43,7 @@ class UnifiedReportController {
      * money the wallet calls outstanding, so the two can be read side by side.
      */
     record Totals(BigDecimal consumption, BigDecimal allowances, BigDecimal restaurantsSpent, BigDecimal buffetSpent,
-                  BigDecimal officeSpent, BigDecimal owedByEmployees) {}
+                  BigDecimal officeSpent, BigDecimal cateringSpent, BigDecimal cateringOwed, BigDecimal owedByEmployees) {}
 
     record UnifiedReport(LocalDate from, LocalDate to, Totals totals, List<EmployeeRow> rows) {}
 
@@ -150,8 +150,14 @@ class UnifiedReportController {
             office = office.add(r.officeSpent());
             owed = owed.add(r.totalOwed());
         }
+        // Catering is the company's own spend, never an employee's: it is a total, not a column on somebody's line.
+        BigDecimal cateringSpent = db.queryForObject("select coalesce(sum(o.total),0) from catering.events e join catering.offers o on o.event_id=e.id and o.selected "
+                + "where e.tenant_id=? and e.status='RECEIVED' and e.received_at>=? and e.received_at<?", BigDecimal.class, tenant, start, end);
+        BigDecimal cateringOwed = db.queryForObject("select coalesce(sum(o.amount),0) from vendor_settlement_orders o join vendor_settlements s on s.id=o.settlement_id "
+                + "where s.tenant_id=? and o.source_type='CATERING' and s.status in ('DRAFT','APPROVED')", BigDecimal.class, tenant);
         return new UnifiedReport(start.toLocalDate(), end.minusDays(1).toLocalDate(),
-                new Totals(consumption, allowances, rest, buf, office, owed), out);
+                new Totals(consumption, allowances, rest, buf, office, cateringSpent == null ? BigDecimal.ZERO : cateringSpent,
+                        cateringOwed == null ? BigDecimal.ZERO : cateringOwed, owed), out);
     }
 
     /** The same table as a spreadsheet, with the row the owner signs. */

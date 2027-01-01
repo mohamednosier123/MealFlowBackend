@@ -43,8 +43,16 @@ class CateringController {
                        @Size(max = 1000) String menuSummary) {}
 
     private final JdbcTemplate db;
+    private final com.app.ledger.LedgerApi ledger;
+    /** Zero until the company agrees a catering commission; a setting, not a constant, so it can change without a build. */
+    private final java.math.BigDecimal commissionRate;
 
-    CateringController(JdbcTemplate db) { this.db = db; }
+    CateringController(JdbcTemplate db, com.app.ledger.LedgerApi ledger,
+                       @org.springframework.beans.factory.annotation.Value("${app.catering.commission-rate:0}") java.math.BigDecimal commissionRate) {
+        this.db = db;
+        this.ledger = ledger;
+        this.commissionRate = commissionRate;
+    }
 
     /** Catering is the coordinator's work: a price per person, an offer, an invoice. Not for every role in the company. */
     @GetMapping("/events")
@@ -130,6 +138,7 @@ class CateringController {
         String invoice = "CAT-" + LocalDate.now().getYear() + "-" + id.toString().substring(0, 6).toUpperCase();
         db.update("update catering.events set status='RECEIVED', received_at=now(), invoice_number=?, updated_at=now() where tenant_id=? and id=?",
                 invoice, tenant, id);
+        bill(tenant, one(id));
         return one(id);
     }
 
@@ -138,10 +147,50 @@ class CateringController {
     EventView cancel(@PathVariable UUID id) {
         UUID tenant = TenantContext.require();
         EventView event = one(id);
-        if (event.status().equals("RECEIVED"))
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_ALREADY_RECEIVED: a received event cannot be cancelled");
+        if (event.status().equals("RECEIVED")) {
+            // The food arrived and the bill exists: cancelling the event takes the bill back, unless it was already paid.
+            // Money that has left the company is not undone here; finance settles that by hand.
+            int paid = db.queryForObject("select count(*) from vendor_settlements s join vendor_settlement_orders o on o.settlement_id=s.id "
+                    + "where s.tenant_id=? and o.source_type='CATERING' and o.source_id=? and s.status='PAID'", Integer.class, tenant, id);
+            if (paid != null && paid > 0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_ALREADY_PAID: the bill for this event was paid; finance has to correct it");
+            db.update("update vendor_settlements s set status='VOID', void_reason=?, voided_by=?, voided_at=now() "
+                    + "where s.tenant_id=? and s.status in ('DRAFT','APPROVED') and exists "
+                    + "(select 1 from vendor_settlement_orders o where o.settlement_id=s.id and o.source_type='CATERING' and o.source_id=?)",
+                    "The catering event was cancelled after it was received", actor(), tenant, id);
+        }
         db.update("update catering.events set status='CANCELLED', updated_at=now() where tenant_id=? and id=?", tenant, id);
         return one(id);
+    }
+
+    /**
+     * A received event becomes a bill: one settlement row for the restaurant, with no commission, and one ledger posting
+     * that makes it the company's cost and its debt to that restaurant until finance pays it. Pressing receive twice
+     * changes nothing - the settlement line is unique per event, and the ledger key is the event's.
+     */
+    private void bill(UUID tenant, EventView received) {
+        if (received.offerTotal() == null || received.offerTotal().amount() == null || received.offerTotal().amount().signum() <= 0) return;
+        java.util.List<Object[]> vendor = db.query("select vendor_id, vendor_name, total from catering.offers where tenant_id=? and event_id=? and selected",
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getBigDecimal(3)}, tenant, received.id());
+        if (vendor.isEmpty()) return;
+        UUID vendorId = (UUID) vendor.get(0)[0];
+        String vendorName = (String) vendor.get(0)[1];
+        java.math.BigDecimal gross = ((java.math.BigDecimal) vendor.get(0)[2]).setScale(2, java.math.RoundingMode.HALF_EVEN);
+        java.math.BigDecimal commission = gross.multiply(commissionRate).setScale(2, java.math.RoundingMode.HALF_EVEN);
+        java.math.BigDecimal net = gross.subtract(commission);
+        UUID settlementId = UUID.randomUUID();
+        int created = db.update("""
+                insert into vendor_settlements(id, tenant_id, vendor_id, vendor_name, period_start, period_end, gross_amount,
+                       commission_rate, commission_amount, net_amount, order_count, status, created_by)
+                select ?,?,?,?,?,?,?,?,?,?,1,'DRAFT',?
+                 where not exists (select 1 from vendor_settlement_orders o where o.source_type='CATERING' and o.source_id=?)
+                """, settlementId, tenant, vendorId, vendorName, received.date(), received.date(), gross,
+                commissionRate, commission, net, actor(), received.id());
+        if (created == 0) return;                 // this event already has its bill
+        db.update("insert into vendor_settlement_orders(settlement_id, source_type, source_id, amount) values (?,?,?,?)",
+                settlementId, "CATERING", received.id(), gross);
+        ledger.postCateringExpense(tenant, received.id(), com.app.shared.Money.of(gross, com.app.shared.Money.EGP), actor(),
+                "catering-expense:" + received.id());
     }
 
     private EventView one(UUID id) {

@@ -39,6 +39,9 @@ public interface LedgerApi {
     PostedTransaction postVendorSettlement(UUID tenantId, UUID orderId, Money amount, LedgerAccount source,
                                            UUID holderEmployeeId, UUID actorId, String idempotencyKey);
 
+    /** A received catering event: the company's cost, and what it owes that restaurant until it is paid. */
+    PostedTransaction postCateringExpense(UUID tenantId, UUID eventId, Money amount, UUID actorId, String idempotencyKey);
+
     /** Pays money back to an employee who has a credit balance. */
     PostedTransaction postRefundPayout(UUID tenantId, UUID employeeId, UUID orderId, Money amount, LedgerAccount source,
                                        UUID holderEmployeeId, UUID actorId, String idempotencyKey);

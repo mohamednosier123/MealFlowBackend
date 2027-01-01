@@ -89,6 +89,11 @@ class LedgerService implements LedgerApi {
     }
 
     @Override
+    public PostedTransaction postCateringExpense(UUID tenantId, UUID eventId, Money amount, UUID actorId, String key) {
+        return post(tenantId, key, () -> Postings.cateringExpense(tenantId, eventId, amount, actorId, key, Instant.now()));
+    }
+
+    @Override
     public PostedTransaction postRefundPayout(UUID tenantId, UUID employeeId, UUID orderId, Money amount, LedgerAccount source,
                                               UUID holderEmployeeId, UUID actorId, String key) {
         return post(tenantId, key, () -> Postings.refundPayout(tenantId, employeeId, orderId, amount, source, holderEmployeeId, actorId, key, Instant.now()));
