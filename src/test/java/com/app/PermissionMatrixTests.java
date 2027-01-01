@@ -88,7 +88,7 @@ class PermissionMatrixTests {
 
         assertThat(get("/api/v1/maintenance/requests", coord).statusCode()).isEqualTo(200);
         assertThat(post("/api/v1/maintenance/requests", coord, "{\"title\":\"Broken tap\"}").statusCode()).isEqualTo(403);
-        assertThat(post("/api/v1/maintenance/requests/" + UUID.randomUUID() + "/approve", coord, null).statusCode()).isEqualTo(403);
+        assertThat(post("/api/v1/maintenance/requests/" + UUID.randomUUID() + "/confirm", coord, null).statusCode()).isEqualTo(403);
 
         assertThat(get("/api/v1/maintenance/requests", officeBoy).statusCode()).isEqualTo(200);
         assertThat(post("/api/v1/maintenance/requests", officeBoy, "{\"title\":\"Broken tap\"}").statusCode()).isEqualTo(201);

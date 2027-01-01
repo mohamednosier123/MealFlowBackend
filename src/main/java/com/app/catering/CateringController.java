@@ -122,6 +122,10 @@ class CateringController {
     EventView approve(@PathVariable UUID id) {
         UUID tenant = TenantContext.require();
         EventView event = one(id);
+        // What the event is comes first: a cancelled event answered "choose an offer", which is advice about an event
+        // that is not happening.
+        if (java.util.Set.of("CANCELLED", "RECEIVED").contains(event.status()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_EVENT_CLOSED: the event is " + event.status());
         if (event.offerId() == null || !event.status().equals("OFFER_SELECTED"))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_NO_SELECTED_OFFER: choose an offer before approving");
         db.update("update catering.events set status='APPROVED', approved_by=?, approved_at=now(), updated_at=now() where tenant_id=? and id=?",

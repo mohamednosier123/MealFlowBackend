@@ -256,16 +256,6 @@ class MaintenanceController {
         throw new NotFoundException("Maintenance request not found");
     }
 
-    /** 1. The administrator accepts the request. */
-    @PreAuthorize(COORDINATOR_STEPS)
-    @PostMapping("/requests/{id}/approve")
-    @Transactional
-    MaintenanceRequestView approve(@PathVariable UUID id) {
-        MaintenanceRequestView v = transition(id, "REQUESTED", "APPROVED", "Approved", "ADMIN");
-        db.update("update maintenance.requests set approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
-        return load(v.id());
-    }
-
     /**
      * 2. The coordinator invites a registered vendor and sets the visit date. He may invite several: each of them sends
      * his own price and the coordinator then picks one. Allowed again after a vendor declined.

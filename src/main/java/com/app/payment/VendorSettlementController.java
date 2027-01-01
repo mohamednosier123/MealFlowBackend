@@ -115,8 +115,11 @@ class VendorSettlementController {
             for (Source s : sources) {
                 db.update("insert into vendor_settlement_orders(settlement_id,source_type,source_id,amount) values (?,?,?,?)", id, s.type(), s.id(), s.amount());
             }
-        } catch (DuplicateKeyException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Some orders were settled by someone else at the same time; try again");
+        } catch (DuplicateKeyException | org.springframework.dao.DataIntegrityViolationException e) {
+            // Not a race and not retryable: an order in this period is already inside another settlement. Saying
+            // "conflicting concurrent update, retry" sent finance round the same loop for ever.
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "SETTLEMENT_ORDER_ALREADY_SETTLED: an order in this period is already in another settlement; void that one first");
         }
         audit.record(actor, "VENDOR_SETTLEMENT_CREATED", "vendor_settlement", id.toString(), "{\"net\":\"" + p.net().toPlainString() + "\",\"orders\":" + sources.size() + "}");
         return get(id);
@@ -165,10 +168,11 @@ class VendorSettlementController {
         String note = p.net().signum() < 0
                 ? "المبلغ اللي عليك يتحوّل تحويل بنكي أو إنستاباي، أو يتخصم من التسوية الجاية."
                 : "المبلغ اللي لك بيتحوّل في التسوية، أو بيتخصم من أي مبلغ عليك.";
+        // Every settlement of his, newest first. The dates above narrow the preview, and they used to narrow this list
+        // too - so a supplier who asked without dates was told he had no settlements at all, after being paid.
         List<SettlementView> settlements = db.query("""
-                select * from vendor_settlements where tenant_id=? and vendor_id=? and period_start>=? and period_end<=?
-                order by created_at desc limit 50
-                """, this::map, tenant, vendor, from, to);
+                select * from vendor_settlements where tenant_id=? and vendor_id=? order by created_at desc limit 50
+                """, this::map, tenant, vendor);
         return new VendorStatement(vendor, name, from, to, p.gross(), p.commission(), p.cashCollected(), p.net(),
                 p.position(), p.orderCount(), lines, note, settlements);
     }
