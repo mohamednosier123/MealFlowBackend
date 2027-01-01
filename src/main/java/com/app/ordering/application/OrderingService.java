@@ -419,6 +419,12 @@ class OrderingService implements OrderingApi {
         // employee nothing, and the notification carries it too.
         String why = reason == null || reason.isBlank() ? null : reason.trim();
         if (why != null) db.update("update ordering.orders set cancellation_reason=? where tenant_id=? and id=?", why, tenantId, order.id());
+        // An order that is delivered is over: a cancel request still open on it is answered by the fact itself, so it is
+        // closed here instead of staying PENDING on an order nobody can cancel any more.
+        if (next == OrderStatus.DELIVERED && "PENDING".equals(cancelRequestStatus(tenantId, order.id()))) {
+            db.update("update ordering.orders set cancel_request_status='REJECTED' where tenant_id=? and id=?", tenantId, order.id());
+            recordHistory(tenantId, order.id(), next, actorId, "CANCEL_REQUEST_CLOSED_BY_DELIVERY");
+        }
         recordHistory(tenantId, order.id(), next, actorId, why);
         audit(tenantId, actorId, "ORDER_" + next.name(), "ORDER", order.id(),
                 "{\"from\":\"" + order.status() + "\",\"to\":\"" + next + "\",\"amount\":\"" + order.employeePays().amount().toPlainString() + "\""

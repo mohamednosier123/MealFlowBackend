@@ -151,7 +151,8 @@ class PaymentController {
         UUID tenant=TenantContext.require(),actor=actor();
         var rows=db.query("select employee_id,order_id,provider,amount,status from payment_intents where tenant_id=? and id=? for update",
             (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5)},tenant,id);
-        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,
+            "PAYMENT_NOT_FOUND: there is no payment with this id in this company");
         Object[] row=rows.get(0);
         UUID employee=(UUID)row[0],orderId=(UUID)row[1];String provider=(String)row[2];BigDecimal amount=(BigDecimal)row[3];String status=(String)row[4];
         if(!List.of("CASH","PAYROLL").contains(provider)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"This provider requires a configured gateway webhook");

@@ -63,7 +63,7 @@ class DeliveryController {
     }
 
     record AssignRequest(@NotNull UUID driverUserId,OffsetDateTime estimatedAt){}
-    record LocationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
+    record DriverLocationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") BigDecimal latitude,
         @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") BigDecimal longitude,@PositiveOrZero Double accuracyMeters){}
     record StatusRequest(@NotBlank String status){}
     record TrackingView(UUID id,UUID orderId,String status,OffsetDateTime estimatedAt,BigDecimal latitude,
@@ -112,6 +112,16 @@ class DeliveryController {
         db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,id,"ASSIGNED",UUID.fromString(jwt.getSubject()));
         audit.record(UUID.fromString(jwt.getSubject()),"DELIVERY_ASSIGNED","DELIVERY",id.toString(),"{}");
         if(db.queryForObject("select count(*) from delivery_destinations where tenant_id=?",Integer.class,tenant)==0) noticeOfficeLocationMissing(tenant);
+        // The driver is the one who has to move: the assignment was written and nobody told him, so his bell stayed empty.
+        UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,r.driverUserId()).stream().findFirst().orElse(null);
+        if(driverEmployee!=null){
+            java.util.Map<String,String> params=new java.util.HashMap<>();
+            params.put("t_en","A delivery is waiting for you"); params.put("t_ar","فيه توصيلة مستنياك");
+            params.put("b_en","Order "+orderId); params.put("b_ar","طلب "+orderId);
+            publisher.publishEvent(new com.app.office.OfficeNotification(tenant,List.of(driverEmployee),params,
+                    "DELIVERY",orderId.toString(),"DELIVERY_ASSIGNED",UUID.fromString(jwt.getSubject())));
+        }
         return tracking(orderId,jwt);
     }
 
@@ -128,7 +138,7 @@ class DeliveryController {
     @PreAuthorize("hasRole('DRIVER')")
     @org.springframework.transaction.annotation.Transactional
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void updateLocation(@PathVariable UUID deliveryId,@Valid @RequestBody LocationRequest r,@AuthenticationPrincipal Jwt jwt){
+    void updateLocation(@PathVariable UUID deliveryId,@Valid @RequestBody DriverLocationRequest r,@AuthenticationPrincipal Jwt jwt){
         UUID tenant=TenantContext.require(),driver=UUID.fromString(jwt.getSubject());
         int updated=db.update("update delivery_assignments set latitude=?,longitude=?,accuracy_meters=?,last_location_at=now(),updated_at=now() where tenant_id=? and id=? and driver_user_id=? and status in ('ASSIGNED','PICKED_UP','EN_ROUTE','ARRIVED')",
             r.latitude(),r.longitude(),r.accuracyMeters(),tenant,deliveryId,driver);

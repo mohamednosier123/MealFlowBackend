@@ -81,6 +81,13 @@ class ApiExceptionHandler {
     ProblemDetail integrity(DataIntegrityViolationException e) {
         // A conflict with no reason in the log is a conflict nobody can fix: name the constraint that refused the write.
         log.warn("Data integrity violation: {}", mostSpecific(e).getMessage());
+        // One order is settled once. When that is what refused the write, "conflicting concurrent update, retry" is a lie
+        // that sends finance round the same loop for ever: the answer is the settlement it is already inside.
+        String detail = mostSpecific(e).getMessage() == null ? "" : mostSpecific(e).getMessage();
+        if (detail.contains("uq_settled_source"))
+            return withCode(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
+                            "an order in this period is already in another settlement; void that one first"),
+                    "SETTLEMENT_ORDER_ALREADY_SETTLED", "SETTLEMENT_ORDER_ALREADY_SETTLED");
         return withCode(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Conflicting concurrent update, retry the request"),
                 null, "CONFLICT");
     }
