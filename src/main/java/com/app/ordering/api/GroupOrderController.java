@@ -59,7 +59,7 @@ class GroupOrderController {
     record GroupResponse(UUID me, UUID id, String title, String shareCode, UUID organizerId, String organizerName, UUID vendorId,
                          String vendorName, GroupOrderStatus status, boolean canAddItems, boolean canReduceItems, MoneyDto deliveryFee,
                          List<LineResponse> consolidated, List<MemberResponse> members, MoneyDto itemsTotal, MoneyDto companySubsidy,
-                         MoneyDto employeesPay, Instant createdAt, Instant closesAt, Instant confirmedAt) {}
+                         MoneyDto employeesPay, Instant createdAt, Instant closesAt, Instant confirmedAt, String paymentMode) {}
     record SendRequest(@NotBlank String text) {}
     record MessageResponse(UUID id, GroupMessageKind kind, UUID senderId, String senderName, String text, String payload, String status, Instant createdAt) {}
     record SummaryResponse(UUID id, String title, String vendorName, GroupOrderStatus status, String organizerName, int memberCount,
@@ -152,10 +152,10 @@ class GroupOrderController {
     }
 
     record PaymentModeRequest(@NotBlank String mode) {}
-    record MemberDebt(UUID employeeId, String employeeName, java.math.BigDecimal cashShare, java.math.BigDecimal allowance,
-                      boolean paidToOrganizer) {}
-    record SettlementView(String paymentMode, java.math.BigDecimal total, java.math.BigDecimal organizerPaidToVendor,
-                          java.math.BigDecimal companyPaysVendor, java.util.List<MemberDebt> members) {}
+    /** Every amount is a MoneyDto here too, so one client type reads the order and its settlement. */
+    record MemberDebt(UUID employeeId, String employeeName, MoneyDto cashShare, MoneyDto allowance, boolean paidToOrganizer, MoneyDto paidAmount) {}
+    record SettlementView(String paymentMode, MoneyDto total, MoneyDto organizerPaidToVendor, MoneyDto companyPaysVendor,
+                          java.util.List<MemberDebt> members) {}
 
     /** Cash or deferred: who is out of pocket until the money lands. The organizer sets it before confirming. */
     @PutMapping("/{id}/payment-mode")
@@ -173,41 +173,30 @@ class GroupOrderController {
         return response(me, groups.find(tenant, id).orElseThrow());
     }
 
-    /** The money picture of a shared order: what each member owes the organizer, and who already handed it over. */
+    /**
+     * The money picture of a shared order: the bill, who pays it, and what each member handed the organizer. The numbers
+     * come from the order itself, so a shared order that is not confirmed yet still shows what it will cost instead of
+     * zero; what is already recorded per member says whether the money has been collected.
+     */
     @GetMapping("/{id}/settlement")
     SettlementView settlement(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         UUID tenant = TenantContext.require();
-        UUID me = employee(jwt).id();
-        groups.find(tenant, id).orElseThrow();
-        String mode = db.query("select payment_mode from ordering.group_orders where tenant_id=? and id=?",
-                (rs, n) -> rs.getString(1), tenant, id).stream().findFirst().orElse("DEFERRED");
-        java.util.List<MemberDebt> members = db.query("""
-                select e.id, e.full_name,
-                       coalesce((select sum(l.amount) from ledger.ledger_entries l where l.tenant_id=g.tenant_id and l.order_id=g.id
-                                  and l.employee_id=e.id and l.account='EMPLOYEE_RECEIVABLE'),0) cash_share,
-                       coalesce((select sum(l.amount) from ledger.ledger_entries l where l.tenant_id=g.tenant_id and l.order_id=g.id
-                                  and l.employee_id=e.id and l.account='COMPANY_SUBSIDY_EXPENSE'),0) allowance,
-                       coalesce((select m2.paid_to_owner_at is not null from ordering.group_order_members m2
-                                  where m2.group_order_id=g.id and m2.employee_id=e.id), false) paid
-                  from ordering.group_order_members m
-                  join ordering.group_orders g on g.id=m.group_order_id
-                  join company.employees e on e.id=m.employee_id and e.tenant_id=g.tenant_id
-                 where g.tenant_id=? and g.id=?
-                 order by e.full_name
-                """, (rs, n) -> new MemberDebt(rs.getObject(1, UUID.class), rs.getString(2), rs.getBigDecimal(3),
-                rs.getBigDecimal(4), rs.getBoolean(5)), tenant, id);
-        java.math.BigDecimal total = java.math.BigDecimal.ZERO, allowance = java.math.BigDecimal.ZERO;
-        for (MemberDebt m : members) {
-            total = total.add(m.cashShare() == null ? java.math.BigDecimal.ZERO : m.cashShare());
-            allowance = allowance.add(m.allowance() == null ? java.math.BigDecimal.ZERO : m.allowance());
-        }
-        java.math.BigDecimal bill = total.add(allowance);
-        return new SettlementView(mode, bill, "CASH".equals(mode) ? total : java.math.BigDecimal.ZERO,
-                "CASH".equals(mode) ? allowance : bill, members);
+        employee(jwt);
+        com.app.ordering.GroupOrderView g = groups.find(tenant, id).orElseThrow();
+        String mode = g.paymentMode() == null ? "DEFERRED" : g.paymentMode();
+        com.app.shared.Money bill = g.itemsTotal().plus(g.deliveryFee());
+        java.util.List<MemberDebt> members = g.members().stream()
+                .map(m -> new MemberDebt(m.employeeId(), m.employeeName(), MoneyDto.of(m.employeePays()), MoneyDto.of(m.companySubsidy()),
+                        m.paidToOwnerAt() != null, m.paidToOwnerAmount() == null ? null : MoneyDto.of(m.paidToOwnerAmount())))
+                .toList();
+        boolean cash = "CASH".equals(mode);
+        return new SettlementView(mode, MoneyDto.of(bill),
+                MoneyDto.of(cash ? g.employeesPay() : com.app.shared.Money.zero(bill.currency())),
+                MoneyDto.of(cash ? g.companySubsidy() : bill), members);
     }
 
     /** The organizer records that a member handed over their share. Safe to press twice. */
-    @PostMapping("/{id}/members/{employeeId}/paid")
+    @PostMapping({"/{id}/members/{employeeId}/paid", "/{id}/members/{employeeId}/payment"})
     GroupResponse memberPaid(@PathVariable UUID id, @PathVariable UUID employeeId, @AuthenticationPrincipal Jwt jwt) {
         return response(TenantContext.require(), groups.markPaidToOwner(TenantContext.require(), employee(jwt).id(), id, employeeId));
     }
@@ -245,7 +234,7 @@ class GroupOrderController {
         return new GroupResponse(me, g.id(), g.title(), g.shareCode(), g.organizerId(), g.organizerName(), g.vendorId(), g.vendorName(), g.status(),
                 g.canAddItems(), g.canReduceItems(), MoneyDto.of(g.deliveryFee()), g.consolidated().stream().map(GroupOrderController::line).toList(),
                 g.members().stream().map(GroupOrderController::member).toList(), MoneyDto.of(g.itemsTotal()), MoneyDto.of(g.companySubsidy()),
-                MoneyDto.of(g.employeesPay()), g.createdAt(),g.closesAt(), g.confirmedAt());
+                MoneyDto.of(g.employeesPay()), g.createdAt(),g.closesAt(), g.confirmedAt(), g.paymentMode());
     }
 
     private static MemberResponse member(GroupMemberView m) {

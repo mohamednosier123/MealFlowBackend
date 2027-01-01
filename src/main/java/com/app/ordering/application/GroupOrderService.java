@@ -536,9 +536,12 @@ class GroupOrderService implements GroupOrderApi {
         Money items = zero, subsidy = zero, pay = zero;
         for (Share s : o.shares()) { items = items.plus(s.itemsTotal()); subsidy = subsidy.plus(s.companySubsidy()); pay = pay.plus(s.employeePays()); }
         boolean deadlineOpen=o.closesAt()==null||o.closesAt().isAfter(Instant.now());
+        // How it is paid belongs to the shared order, so the screen reads it with the order instead of asking a second endpoint.
+        String paymentMode=db.query("select payment_mode from ordering.group_orders where tenant_id=? and id=?",
+                (rs,n)->rs.getString(1),tenantId,o.id()).stream().findFirst().orElse("DEFERRED");
         return new GroupOrderView(o.id(), o.title(), o.shareCode(), o.organizerId(), name(tenantId, o.organizerId()), o.vendorId(), o.vendorName(),
                 o.status(), deadlineOpen&&GroupOrderRules.canAddItems(o.status()), deadlineOpen&&GroupOrderRules.canReduceItems(o.status()), o.deliveryFee(),
-                GroupCosting.consolidate(all), members, items, subsidy, pay, o.createdAt(),o.closesAt(), o.confirmedAt());
+                GroupCosting.consolidate(all), members, items, subsidy, pay, o.createdAt(),o.closesAt(), o.confirmedAt(), paymentMode);
     }
 
     /**
