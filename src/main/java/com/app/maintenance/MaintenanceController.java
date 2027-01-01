@@ -302,12 +302,35 @@ class MaintenanceController {
         return load(v.id());
     }
 
+    /** The states a request can still be refused from: everything up to the agreed price. */
+    private static final java.util.Set<String> REJECTABLE =
+            java.util.Set.of("REQUESTED", "APPROVED", "DECLINED", "ASSIGNED", "QUOTED", "SELECTED");
+
+    /**
+     * Refusing the work. The person who asked for it can refuse it as well as the administrator, but only before the
+     * price is approved: once it is, the technician has a job and the way out is a cancellation, not a rejection.
+     */
     @PostMapping("/requests/{id}/reject")
     @Transactional
     RequestView reject(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
-        RequestView v = transition(id, null, "REJECTED", r == null ? null : r.reason(), "ADMIN");
-        db.update("update maintenance.requests set reject_reason=? where tenant_id=? and id=?", r == null ? null : r.reason(), TenantContext.require(), id);
-        return load(v.id());
+        UUID tenant = TenantContext.require();
+        UUID me = actor();
+        record Locked(UUID id, String status, UUID createdBy) {}
+        var m = db.query("select id,status,created_by from maintenance.requests where tenant_id=? and id=? for update",
+                (rs, n) -> new Locked(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class)), tenant, id)
+                .stream().findFirst().orElseThrow(() -> new NotFoundException("Maintenance request not found"));
+        if (!REJECTABLE.contains(m.status()))
+            throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> REJECTED; a request is rejected only from "
+                    + String.join(", ", REJECTABLE.stream().sorted().toList()));
+        boolean admin = role().equals("ADMIN");
+        boolean requester = m.createdBy() != null && m.createdBy().equals(me);
+        if (!admin && !requester)
+            throw new ConflictException("NOT_ALLOWED: only the person who asked for this work or an administrator can reject it");
+        String reason = r == null ? null : r.reason();
+        db.update("update maintenance.requests set status='REJECTED',reject_reason=?,updated_at=now() where tenant_id=? and id=?", reason, tenant, id);
+        event(tenant, id, m.status(), "REJECTED", reason);
+        audit.record(me, "MAINTENANCE_REJECTED", "MAINTENANCE", id.toString(), "{\"from\":\"" + m.status() + "\",\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
+        return load(id);
     }
 
     @PostMapping("/requests/{id}/cancel")
