@@ -93,7 +93,7 @@ class VendorProfileController {
                   min_order_amount=coalesce(?::numeric,min_order_amount), updated_at=now()
                 where tenant_id=? and vendor_id=?
                 """, r.logoUrl(), r.address(), r.latitude(), r.longitude(), r.managerName(), r.managerPhone(),
-                r.opensAt(), r.closesAt(), r.delivers(), r.deliveryAreas(), r.ownDrivers(),
+                r.opensAt(), r.closesAt(), r.deliveryAreas(), r.ownDrivers(),
                 r.commissionRate(), r.settlementCycle() == null ? null : r.settlementCycle().toUpperCase(),
                 r.minOrderAmount(), tenant, id);
         if (r.delivers() != null) setDelivers(tenant, id, r.delivers());
