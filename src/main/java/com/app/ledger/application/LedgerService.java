@@ -120,7 +120,7 @@ class LedgerService implements LedgerApi {
                                    then en.amount else 0 end),0),
                   coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then en.amount else 0 end),0),
                   coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
-                              and o.status not in ('CANCELLED','REJECTED','SHARED')),0)
+                              and o.status not in ('CANCELLED','REJECTED','SHARED') and o.payment_mode <> 'CASH'),0)
                 from ledger.ledger_entries en
                 where en.tenant_id=? and en.employee_id=? and en.account='EMPLOYEE_RECEIVABLE'
                 """,(rs,n)->new Split(Money.of(rs.getBigDecimal(1),Money.EGP),Money.of(rs.getBigDecimal(2),Money.EGP),
