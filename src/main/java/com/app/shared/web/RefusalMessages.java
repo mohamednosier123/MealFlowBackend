@@ -106,6 +106,8 @@ public final class RefusalMessages {
         put("NOTHING_TO_CHANGE", "The request did not ask to change anything.", "الطلب مفيهوش أي تغيير.");
         put("ALREADY_ENDED", "This contract was ended already.", "العقد ده اتقفل خلاص.");
         put("ALREADY_PAID", "This invoice was paid already.", "الفاتورة دي متدفعة خلاص.");
+        put("SETTLEMENT_NET_NEGATIVE", "The supplier already took more cash than it sold in this period.",
+                "المورد خد كاش أكتر من قيمة اللي باعه في الفترة دي.");
         put("SETTLEMENT_KIND_AUTOMATIC", "A gift campaign and a catered event are billed from their own screens, not by hand.",
                 "حملة الهدايا والمناسبات بتتسجل من شاشتها، مش بإيد.");
         put("SETTLEMENT_KIND_NO_SOURCE", "Nothing is recorded for this kind yet, so there is nothing to settle.",

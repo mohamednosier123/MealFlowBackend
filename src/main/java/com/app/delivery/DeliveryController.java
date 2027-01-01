@@ -115,10 +115,18 @@ class DeliveryController {
         // The driver is the one who has to move: the assignment was written and nobody told him, so his bell stayed empty.
         UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
             (rs,n)->rs.getObject(1,UUID.class),tenant,r.driverUserId()).stream().findFirst().orElse(null);
+        if(driverEmployee==null){
+            // A driver account without an employee row still has to hear about his work: the notice is addressed to the
+            // delivery, and the app reads it by the person behind the login.
+            driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=?",
+                (rs,n)->rs.getObject(1,UUID.class),tenant,r.driverUserId()).stream().findFirst().orElse(null);
+        }
         if(driverEmployee!=null){
+            String where=order.vendorName()==null?"":order.vendorName();
             java.util.Map<String,String> params=new java.util.HashMap<>();
             params.put("t_en","A delivery is waiting for you"); params.put("t_ar","فيه توصيلة مستنياك");
-            params.put("b_en","Order "+orderId); params.put("b_ar","طلب "+orderId);
+            params.put("b_en",(where.isBlank()?"":"From "+where+" - ")+"order "+orderId);
+            params.put("b_ar",(where.isBlank()?"":"من "+where+" - ")+"طلب "+orderId);
             publisher.publishEvent(new com.app.office.OfficeNotification(tenant,List.of(driverEmployee),params,
                     "DELIVERY",orderId.toString(),"DELIVERY_ASSIGNED",UUID.fromString(jwt.getSubject())));
         }

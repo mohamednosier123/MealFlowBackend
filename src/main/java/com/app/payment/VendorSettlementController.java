@@ -135,6 +135,14 @@ class VendorSettlementController {
         if (sources.isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "SETTLEMENT_NOTHING_TO_SETTLE: no unsettled " + r.settledKind() + " for this supplier in the period");
         Preview p = toPreview(tenant, r, vendorName, sources);
+        // Cash the supplier already took in the period can be more than the meals are worth: the settlement would then be
+        // a negative bill, which the table refuses and which nobody can act on. Say what happened instead of failing on
+        // a check constraint with "conflicting concurrent update".
+        if (p.net().signum() < 0)
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SETTLEMENT_NET_NEGATIVE: the supplier already took " + p.cashCollected().toPlainString()
+                            + " in cash in this period, more than the " + p.gross().toPlainString()
+                            + " it sold; settle the difference with the supplier instead of raising a negative settlement");
         UUID id = UUID.randomUUID();
         db.update("insert into vendor_settlements(id,tenant_id,vendor_id,vendor_name,period_start,period_end,gross_amount,commission_rate,commission_amount,net_amount,order_count,status,created_by,kind) values (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?)",
                 id, tenant, r.vendorId(), vendorName, r.from(), r.to(), p.gross(), r.commissionRate(), p.commission(), p.net(), sources.size(), actor, r.settledKind().name());
