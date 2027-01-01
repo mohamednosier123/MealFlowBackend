@@ -157,10 +157,12 @@ class BuffetController {
         }
         String mode=r.paymentMode()==null?paymentModes.mode(tenant).name():r.paymentMode();
         if("CASH_IN_A_WEEK".equals(mode)) {
-            // The week is a favour from whoever collects, not a right: one unsettled week at a time, per person.
+            // The week is a favour from whoever collects, not a right: a week that is already late stops a new one, and
+            // the office boy's late weeks count too, so nobody escapes by carrying two doors' worth of debt.
             Integer open=db.queryForObject("""
                 select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK'
                   and cash_collected_at is null and week_block_waived_at is null and status in ('CONFIRMED','DELIVERED')
+                  and cash_due_at is not null and cash_due_at < now()
                 """,Integer.class,tenant,employee);
             if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
                 "CASH_IN_A_WEEK_UNSETTLED: the previous week's cash was not collected yet");
