@@ -52,15 +52,36 @@ class MyOrdersStatementController {
         LocalDate start = from != null ? from : end.withDayOfMonth(1);
         OffsetDateTime fromTs = start.atStartOfDay(zone).toOffsetDateTime();
         OffsetDateTime toTs = end.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        // How it was paid, and where that money stands, both come from the record that actually holds them: a card
+        // intent, a cash collection in the ledger, or the order's own mode when the person paid at the counter as they
+        // ordered. A cash order used to print "no method, unpaid" because only card intents were ever looked at.
         List<Row> rows = db.query("""
                 select o.id, o.vendor_name, o.created_at, o.status, o.items_total, o.delivery_fee, o.company_subsidy,
                        o.employee_pays,
-                       -- no card provider recorded means no method recorded: the field stays empty rather than
-                       -- telling the employee a way of paying that nobody wrote down
-                       (select pi.provider from public.payment_intents pi
-                         where pi.order_id = o.id and pi.tenant_id = o.tenant_id
-                         order by pi.created_at desc limit 1) as payment_method,
-                       o.payment_status, o.cancellation_reason
+                       coalesce(
+                         (select pi.provider from public.payment_intents pi
+                           where pi.order_id = o.id and pi.tenant_id = o.tenant_id
+                           order by pi.created_at desc limit 1),
+                         (select 'CASH' from ledger.ledger_transactions t
+                           where t.tenant_id = o.tenant_id and t.order_id = o.id and t.type = 'CASH_COLLECTION' limit 1),
+                         o.payment_mode
+                       ) as payment_method,
+                       -- what is still owed on this order is the ledger's own balance, so a cash order that was paid
+                       -- at the counter reads paid and one carried on the account reads unpaid, both without a guess
+                       case
+                         when o.status in ('CANCELLED','REJECTED') then o.payment_status
+                         when coalesce(o.employee_pays, 0) <= 0 then 'PAID'
+                         else case
+                           when coalesce((select sum(e.amount) from ledger.ledger_entries e
+                                           where e.tenant_id = o.tenant_id and e.order_id = o.id
+                                             and e.account = 'EMPLOYEE_RECEIVABLE'), 0) <= 0 then 'PAID'
+                           when coalesce((select sum(e.amount) from ledger.ledger_entries e
+                                           where e.tenant_id = o.tenant_id and e.order_id = o.id
+                                             and e.account = 'EMPLOYEE_RECEIVABLE'), 0) < o.employee_pays then 'PARTIALLY_PAID'
+                           else 'UNPAID'
+                         end
+                       end as payment_status,
+                       o.cancellation_reason
                   from ordering.orders o
                  where o.tenant_id = ? and o.employee_id = ? and o.created_at >= ? and o.created_at < ?
                  order by o.created_at desc

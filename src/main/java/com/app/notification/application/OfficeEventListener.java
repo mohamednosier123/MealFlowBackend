@@ -15,6 +15,13 @@ class OfficeEventListener {
 
     @ApplicationModuleListener
     void on(OfficeNotification e) {
-        dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.OFFICE_UPDATE, e.params(), e.targetType(), e.targetId());
+        // The event says what it is: an order's state change is an order status, not an office memo, so it is worded
+        // once and the same way as a restaurant order.
+        NotificationType type = NotificationType.OFFICE_UPDATE;
+        if (e.type() != null && !e.type().isBlank()) {
+            try { type = NotificationType.valueOf(e.type()); }
+            catch (IllegalArgumentException unknown) { type = NotificationType.OFFICE_UPDATE; }
+        }
+        dispatcher.notify(e.tenantId(), e.recipients(), type, e.params(), e.targetType(), e.targetId());
     }
 }

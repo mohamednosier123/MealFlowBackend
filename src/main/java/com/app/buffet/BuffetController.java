@@ -158,14 +158,13 @@ class BuffetController {
             if(!employee.equals(x[2]) || !id.equals(x[1]) || ((Integer)x[3])!=r.headCount()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key already used for a different reservation");
             return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8],null,null,(String)x[9],(OffsetDateTime)x[10]);
         }
-        // One meaning, one name: the buffet says CASH, CREDIT_WEEK, TAB, and the older words are turned into these
-        // before anything is stored, so the database never holds two names for the same thing.
+        // The booking keeps the word the person chose: cash now, cash in a week, or the tab.
         String mode=normaliseMode(r.paymentMode()==null?paymentModes.mode(tenant).name():r.paymentMode());
-        if("CREDIT_WEEK".equals(mode)) {
+        if(weekCash(mode)) {
             // The week is a favour from whoever collects, not a right: a week that is already late stops a new one, and
             // the office boy's late weeks count too, so nobody escapes by carrying two doors' worth of debt.
             Integer open=db.queryForObject("""
-                select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode='CREDIT_WEEK'
+                select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode in ('CASH_IN_A_WEEK','CREDIT_WEEK')
                   and cash_collected_at is null and week_block_waived_at is null and status in ('CONFIRMED','DELIVERED')
                   and cash_due_at is not null and cash_due_at < now()
                 """,Integer.class,tenant,employee);
@@ -188,7 +187,7 @@ class BuffetController {
         UUID rid=UUID.randomUUID();
         db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount,company_subsidy,employee_pays,payment_mode,cash_due_at) values(?,?,?,?,?,?,?,?,?,?,?)",
             rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),mode,
-            "CREDIT_WEEK".equals(mode)?now.toOffsetDateTime().plusDays(7):null);
+            weekCash(mode)?now.toOffsetDateTime().plusDays(7):null);
         for(Picked p:picked) {
             db.update("update buffet_items set quantity=quantity-? where tenant_id=? and id=?",p.quantity(),tenant,p.id());
             db.update("insert into buffet_reservation_items(id,tenant_id,reservation_id,buffet_item_id,quantity) values(?,?,?,?,?)",
@@ -208,7 +207,7 @@ class BuffetController {
         }
         audit.record(user,"BUFFET_RESERVED","BUFFET_SESSION",id.toString(),"{\"headCount\":"+r.headCount()+"}");
         return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),null,null,mode,
-            "CREDIT_WEEK".equals(mode)?OffsetDateTime.now().plusDays(7):null);
+            weekCash(mode)?OffsetDateTime.now().plusDays(7):null);
     }
 
     /** The price the person sees before confirming: same engine, same order, nothing booked. */
@@ -352,9 +351,11 @@ class BuffetController {
                 rs.getObject(4,OffsetDateTime.class),rs.getString(5)},tenant,sessionId,reservationId);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
-        if(!"CREDIT_WEEK".equals(row[2])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+        if(!weekCash((String)row[2])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "NOT_WEEK_CASH: this reservation is "+row[2]+", so there is no week's cash to collect");
-        if(row[3]!=null) return oneReservation(tenant,sessionId,reservationId);   // already collected
+        // The second press is not a second collection: it says so, the way a repeated credit collection does.
+        if(row[3]!=null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "ALREADY_COLLECTED: the week's cash for this reservation was collected on "+row[3]);
         if("CANCELLED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "RESERVATION_CANCELLED: nothing was consumed");
         java.math.BigDecimal pays=(java.math.BigDecimal)row[1];
@@ -389,14 +390,14 @@ class BuffetController {
         requireOwnBuffet(tenant,sessionId);
         UUID employee=db.query("""
             select employee_id from buffet_reservations
-            where tenant_id=? and session_id=? and id=? and payment_mode='CREDIT_WEEK' and cash_collected_at is null
+            where tenant_id=? and session_id=? and id=? and payment_mode in ('CASH_IN_A_WEEK','CREDIT_WEEK') and cash_collected_at is null
             """,(rs,n)->rs.getObject(1,UUID.class),tenant,sessionId,reservationId).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
                 "NOT_OPEN_WEEK_CASH: only an uncollected week's cash can be waived"));
         // The block is on the person, so the waiver is on the person: every week they still owe stops blocking them.
         db.update("""
             update buffet_reservations set week_block_waived_at=now(),week_block_waived_by=?,week_block_waiver_reason=?
-            where tenant_id=? and employee_id=? and payment_mode='CREDIT_WEEK' and cash_collected_at is null
+            where tenant_id=? and employee_id=? and payment_mode in ('CASH_IN_A_WEEK','CREDIT_WEEK') and cash_collected_at is null
             """,user,r.reason().trim(),tenant,employee);
         audit.record(user,"BUFFET_WEEK_BLOCK_WAIVED","BUFFET_RESERVATION",reservationId.toString(),"{\"reason\":\""+r.reason().trim().replace("\"","'")+"\"}");
         return oneReservation(tenant,sessionId,reservationId);
@@ -506,17 +507,25 @@ class BuffetController {
             rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getInt("capacity"),rs.getString("status"),
             rs.getInt("booked"),rs.getInt("capacity")-rs.getInt("booked"));
     }
-    /** The buffet's three words, from whatever the caller used. */
+    /**
+     * The word the person chose, kept as they chose it. The three choices are cash now, cash in a week, and the tab; a
+     * booking that quietly renames "cash in a week" to something else leaves the person reading back a method they never
+     * picked. Only words this product no longer uses are translated (CREDIT and DEFERRED from older builds).
+     */
     private static String normaliseMode(String mode) {
         String m = mode == null ? "" : mode.trim().toUpperCase(java.util.Locale.ROOT);
         return switch (m) {
-            case "CASH_IN_A_WEEK", "CREDIT" -> "CREDIT_WEEK";
-            case "DEFERRED" -> "TAB";
             case "CASH" -> "CASH";
-            case "CREDIT_WEEK" -> "CREDIT_WEEK";
-            case "TAB" -> "TAB";
-            default -> throw new IllegalArgumentException("Invalid payment mode: " + mode + " (use CASH, CREDIT_WEEK or TAB)");
+            case "CASH_IN_A_WEEK", "CREDIT_WEEK" -> "CASH_IN_A_WEEK";
+            case "CREDIT" -> "CREDIT_WEEK";                 // an older build's word, left as it was stored
+            case "DEFERRED", "TAB" -> "DEFERRED";
+            default -> throw new IllegalArgumentException("Invalid payment mode: " + mode + " (use CASH, CASH_IN_A_WEEK or DEFERRED)");
         };
+    }
+
+    /** Cash the counter takes at the end of the week: the only mode a collection applies to. */
+    private static boolean weekCash(String mode) {
+        return "CASH_IN_A_WEEK".equals(mode) || "CREDIT_WEEK".equals(mode);
     }
 
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}

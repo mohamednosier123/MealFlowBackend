@@ -199,9 +199,62 @@ class OfficeSupport {
 
     // ---- notifications
 
+    /**
+     * A message in both languages. A notification without a body arrives as a headline with nothing under it, so a call
+     * site that has nothing more to add still gets a line saying what it is about and where.
+     */
     void notify(UUID tenant, Collection<UUID> recipients, String titleEn, String titleAr, String bodyEn, String bodyAr, String targetType, UUID target) {
         if (recipients == null || recipients.isEmpty()) return;
-        events.publishEvent(new OfficeNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", bodyEn, "b_ar", bodyAr), targetType, String.valueOf(target)));
+        String en = bodyEn == null || bodyEn.isBlank() ? titleEn + " · " + place(targetType, false) : bodyEn;
+        String ar = bodyAr == null || bodyAr.isBlank() ? titleAr + " · " + place(targetType, true) : bodyAr;
+        events.publishEvent(new OfficeNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", en, "b_ar", ar), targetType, String.valueOf(target)));
+    }
+
+    /**
+     * An order changing state is an order status, not an office memo: it goes out as ORDER_STATUS with the order's own
+     * status, so the same fact reads the same way whether the order came from the restaurant or from the office boy.
+     */
+    void notifyStatus(UUID tenant, Collection<UUID> recipients, String status, String summary, String where, String targetType, UUID target) {
+        if (recipients == null || recipients.isEmpty()) return;
+        Map<String, String> params = new java.util.HashMap<>();
+        // The office's own word for "ready" is READY_FOR_DELIVERY; the shared wording knows it as READY, and one fact
+        // should not read two ways because two modules named it differently.
+        params.put("status", "READY_FOR_DELIVERY".equals(status) ? "READY" : status);
+        params.put("title", summary == null ? "" : summary);
+        params.put("vendor", where == null ? "" : where);
+        events.publishEvent(new OfficeNotification(tenant, recipients, params, targetType, String.valueOf(target), "ORDER_STATUS"));
+    }
+
+    /** What is in an order, short enough to read on a phone. */
+    String orderSummary(UUID tenant, UUID orderId) {
+        String items = db.query("select string_agg(name || ' ×' || quantity, '، ' order by name) from office.order_items where tenant_id=? and order_id=?",
+                (rs, n) -> rs.getString(1), tenant, orderId).stream().filter(java.util.Objects::nonNull).findFirst().orElse("");
+        return items.isBlank() ? "طلب مكتبي" : items;
+    }
+
+    /** What was asked for, short enough to read on a phone. */
+    String requestSummary(UUID tenant, UUID requestId) {
+        return db.query("select name || case when quantity > 1 then ' ×' || quantity else '' end from office.requests where tenant_id=? and id=?",
+                (rs, n) -> rs.getString(1), tenant, requestId).stream().filter(java.util.Objects::nonNull).findFirst().orElse("");
+    }
+
+    /** Where the thing is going, by the name the person gave the place. */
+    String locationName(UUID tenant, UUID locationId) {
+        if (locationId == null) return "";
+        return db.query("select name from office.locations where tenant_id=? and id=?", (rs, n) -> rs.getString(1), tenant, locationId)
+                .stream().filter(java.util.Objects::nonNull).findFirst().orElse("");
+    }
+
+    private static String place(String targetType, boolean arabic) {
+        String t = targetType == null ? "" : targetType;
+        return switch (t) {
+            case "OFFICE_ORDER" -> arabic ? "طلب من المكتب" : "an office order";
+            case "OFFICE_REQUEST" -> arabic ? "طلب منتج" : "a product request";
+            case "OFFICE_ACCOUNT" -> arabic ? "حساب المكتب" : "the office account";
+            case "OFFICE_SUBSCRIPTION" -> arabic ? "اشتراك المكتب" : "an office subscription";
+            case "OFFICE_PRODUCT" -> arabic ? "مخزون المكتب" : "office stock";
+            default -> arabic ? "المكتب" : "the office";
+        };
     }
 
     // ---- stock

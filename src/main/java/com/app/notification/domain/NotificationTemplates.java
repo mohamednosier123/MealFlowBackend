@@ -39,7 +39,14 @@ public final class NotificationTemplates {
         String body = text[1];
         if (type == NotificationType.CALL_OUTCOME) body = outcomeText(params.getOrDefault("outcome", ""), params.getOrDefault("eta", ""), ar);
         if (type == NotificationType.GROUP_STATUS || type == NotificationType.ORDER_STATUS) {
-            body = params.getOrDefault("title", "").isBlank() ? (ar ? "من {vendor}" : "From {vendor}") : (ar ? "«{title}» من {vendor}" : "\"{title}\" at {vendor}");
+            // The body says what the order is and where it is going. When a caller knows only one of the two, the line
+            // still says something: a notification is never a headline with an empty line under it.
+            String title = params.getOrDefault("title", "").trim();
+            String vendor = params.getOrDefault("vendor", "").trim();
+            if (!title.isEmpty() && !vendor.isEmpty()) body = ar ? "«" + title + "» من " + vendor : "\"" + title + "\" at " + vendor;
+            else if (!title.isEmpty()) body = title;
+            else if (!vendor.isEmpty()) body = ar ? "من " + vendor : "From " + vendor;
+            else body = ar ? "طلبك في المكتب" : "Your office order";
         }
         return new Rendered(fill(text[0], params), fill(body, params));
     }
@@ -52,7 +59,7 @@ public final class NotificationTemplates {
             case "DELAYED" -> ar ? "الطلب هيتأخر" : "The order will be late";
             case "CHANGED" -> ar ? "في صنف اتغير في الطلب" : "Something in the order was replaced";
             case "ON_THE_WAY" -> ar ? "الطلب في الطريق" : "The order is on the way";
-            case "DELIVERED" -> ar ? "الطلب وصل" : "The order arrived";
+            case "DELIVERED" -> ar ? "تم تسليم طلبك" : "Your order was delivered";
             default -> ar ? "تم التواصل مع المطعم" : "Spoke with the vendor";
         };
         return eta.isBlank() ? text : text + (ar ? " - حوالي " + eta + " دقيقة" : " - about " + eta + " minutes");
@@ -64,6 +71,7 @@ public final class NotificationTemplates {
             case "ACCEPTED" -> ar ? "المطعم قبل طلبك" : "The vendor accepted your order";
             case "PREPARING" -> ar ? "جاري تحضير طلبك" : "Your order is being prepared";
             case "READY" -> ar ? "طلبك جاهز" : "Your order is ready";
+            case "OUT_FOR_DELIVERY" -> ar ? "طلبك في الطريق إليك" : "Your order is on the way";
             case "DELIVERED" -> ar ? "تم تسليم طلبك" : "Your order was delivered";
             case "REJECTED" -> ar ? "المطعم رفض طلبك" : "The vendor rejected your order";
             case "CANCELLED" -> ar ? "تم إلغاء الطلب" : "The order was cancelled";

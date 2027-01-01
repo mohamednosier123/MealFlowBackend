@@ -44,11 +44,15 @@ class OfficeReportController {
                   List<LowStockRow> lowStock, List<BalanceRow> outstandingBalances, List<CollectionRow> collections, List<ProviderRow> providers, RequestStats requests,
                   SubscriptionStats subscriptions) {}
     /**
-     * The office boy's own numbers. His sales are his business and he sees them; what the company pays through him - the
-     * items it gives away that he handed over, and what employees took on the company's tab - sits beside them.
+     * What the company pays through the office boy: the items it gives away that he handed over, and what employees took
+     * on the company's tab. His own sales are not in here - a screen of company figures with a personal sales number in
+     * the middle of it reads as if the company sold it - they have their own answer at /provider/my-sales.
      */
-    record Performance(int completed, BigDecimal totalSales, BigDecimal outstandingCollections, Double avgPrepMinutes, Double avgDeliveryMinutes, int cancelled,
+    record Performance(int completed, Double avgPrepMinutes, Double avgDeliveryMinutes, int cancelled,
                        int companyFreeItems, BigDecimal companyDeferred) {}
+
+    /** The office boy's own money: what he sold, and what people still owe him for it. */
+    record MySales(BigDecimal totalSales, BigDecimal outstandingCollections, int orders) {}
 
     private final OfficeSupport s;
     private final JdbcTemplate db;
@@ -177,7 +181,6 @@ class OfficeReportController {
         var row = db.query("select count(*) filter (where o.status='DELIVERED'),coalesce(sum(o.total) filter (where o.status='DELIVERED'),0),count(*) filter (where o.status='CANCELLED'),"
                 + "avg(extract(epoch from (o.ready_at - o.accepted_at))/60) filter (where o.ready_at is not null),avg(extract(epoch from (o.delivered_at - o.ready_at))/60) filter (where o.delivered_at is not null and o.ready_at is not null) "
                 + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who, (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2), rs.getInt(3), dbl(rs, 4), dbl(rs, 5)}, args).get(0);
-        BigDecimal owed = db.queryForObject("select coalesce(sum(b),0) from (select sum(l.amount) b from office.ledger_entries l where l.tenant_id=? group by l.employee_id having sum(l.amount) > 0) x", BigDecimal.class, c.tenant());
         // The same two figures the administrator's report reads, for the person they belong to.
         String who2 = c.admin() ? "true" : "o.provider_employee_id = ?";
         Object[] args2 = c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()};
@@ -188,7 +191,31 @@ class OfficeReportController {
         Integer freeRequests = db.queryForObject("select count(*) from office.requests r where r.tenant_id=? and r.free and r.status='DELIVERED'"
                         + " and r.delivered_at>=? and r.delivered_at<?" + (c.admin() ? "" : " and r.provider_employee_id=?"), Integer.class,
                 c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()});
-        return new Performance((Integer) row[0], OfficeSupport.money((BigDecimal) row[1]), OfficeSupport.money(owed), (Double) row[3], (Double) row[4], (Integer) row[2],
+        return new Performance((Integer) row[0], (Double) row[3], (Double) row[4], (Integer) row[2],
                 (Integer) mine[0] + (freeRequests == null ? 0 : freeRequests), OfficeSupport.money((BigDecimal) mine[1]));
+    }
+
+    /**
+     * The office boy's own books, kept apart from the company's: what he sold through the office in the period, and what
+     * people still owe him for it. Always his own numbers, never the company's, whoever asks.
+     */
+    @GetMapping("/provider/my-sales")
+    MySales mySales(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        LocalDate end = to == null ? LocalDate.now(zone) : to, start = from == null ? end.minusDays(29) : from;
+        OffsetDateTime a = start.atStartOfDay(zone).toOffsetDateTime(), b = end.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        UUID me = c.employeeId();
+        Integer orders = db.queryForObject("select count(*) from office.orders o where o.tenant_id=? and o.provider_employee_id=? and o.status='DELIVERED' and o.created_at>=? and o.created_at<?",
+                Integer.class, c.tenant(), me, a, b);
+        BigDecimal soldOrders = db.queryForObject("select coalesce(sum(o.total),0) from office.orders o where o.tenant_id=? and o.provider_employee_id=? and o.status='DELIVERED' and o.created_at>=? and o.created_at<?",
+                BigDecimal.class, c.tenant(), me, a, b);
+        BigDecimal soldRequests = db.queryForObject("select coalesce(sum(q.total),0) from office.requests r join office.quotations q on q.request_id=r.id and q.status='APPROVED' "
+                + "where r.tenant_id=? and r.provider_employee_id=? and r.status='DELIVERED' and not r.free and r.delivered_at>=? and r.delivered_at<?",
+                BigDecimal.class, c.tenant(), me, a, b);
+        // What is still in people's pockets: his own credit, all of it, because a debt does not expire with a period.
+        BigDecimal owed = db.queryForObject("select coalesce(sum(pc.amount),0) from office.provider_credit pc where pc.tenant_id=? and pc.provider_employee_id=? and pc.status='DUE'",
+                BigDecimal.class, c.tenant(), me);
+        BigDecimal total = (soldOrders == null ? BigDecimal.ZERO : soldOrders).add(soldRequests == null ? BigDecimal.ZERO : soldRequests);
+        return new MySales(OfficeSupport.money(total), OfficeSupport.money(owed == null ? BigDecimal.ZERO : owed), orders == null ? 0 : orders);
     }
 }

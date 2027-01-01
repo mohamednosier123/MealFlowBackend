@@ -250,7 +250,10 @@ class OfficeOrderController {
                 s.providerCredit(c.tenant(), owner, provider, id, total, method, due == null ? java.time.LocalDate.now() : due, c.userId());
                 s.recordPlatformFee(c.tenant(), "PROVIDER", "ORDER", id, total, s.settings(c.tenant()).platformRateProvider());
                 s.notify(c.tenant(), List.of(owner), method.equals("CASH") ? "Cash recorded for your order" : "Your order is on credit with the office boy",
-                        method.equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي", "", "", "OFFICE_ORDER", id);
+                        method.equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي",
+                        OfficeSupport.money(total).toPlainString() + " EGP" + (method.equals("CASH") ? "" : " - due " + (owed.isEmpty() || owed.get(0)[1] == null ? "today" : owed.get(0)[1])),
+                        OfficeSupport.money(total).toPlainString() + " جنيه" + (method.equals("CASH") ? "" : " - الاستحقاق " + (owed.isEmpty() || owed.get(0)[1] == null ? "النهاردة" : owed.get(0)[1])),
+                        "OFFICE_ORDER", id);
             }
         } else if (to.equals("DELIVERED") && total.signum() > 0) {
             s.lockAccount(c.tenant(), owner);
@@ -262,19 +265,23 @@ class OfficeOrderController {
         return load(c.tenant(), id);
     }
 
+    /**
+     * The order's own status, worded once. It goes out as ORDER_STATUS with the order's state, so the person reads the
+     * same sentence whether the order came from a restaurant or from the office boy, and the body names the items and
+     * the place instead of arriving empty.
+     */
     private void notifyStatus(OfficeSupport.Caller c, UUID owner, UUID location, UUID id, String from, String to, OfficeRules.Actor actor) {
-        String[] t = switch (to) {
-            case "ACCEPTED" -> new String[]{"Order accepted", "تم قبول طلبك"};
-            case "REJECTED" -> new String[]{"Order rejected", "تم رفض طلبك"};
-            case "PREPARING" -> new String[]{"Your order is being prepared", "جاري تجهيز طلبك"};
-            case "READY_FOR_DELIVERY" -> new String[]{"Your order is ready", "طلبك جاهز"};
-            case "OUT_FOR_DELIVERY" -> new String[]{"Your order is on the way", "طلبك في الطريق إليك"};
-            case "DELIVERED" -> new String[]{"Order delivered", "تم تسليم طلبك"};
-            default -> new String[]{"Order cancelled", "تم إلغاء الطلب"};
-        };
-        if (actor != OfficeRules.Actor.EMPLOYEE || !to.equals("CANCELLED")) s.notify(c.tenant(), List.of(owner), t[0], t[1], "", "", "OFFICE_ORDER", id);
-        if (actor == OfficeRules.Actor.EMPLOYEE) s.notify(c.tenant(), s.providersFor(c.tenant(), location), "Order " + (to.equals("DELIVERED") ? "received by the employee" : "cancelled by the employee"),
-                to.equals("DELIVERED") ? "الموظف أكد استلام الطلب" : "الموظف ألغى الطلب", "", "", "OFFICE_ORDER", id);
+        String summary = s.orderSummary(c.tenant(), id);
+        String where = s.locationName(c.tenant(), location);
+        if (actor != OfficeRules.Actor.EMPLOYEE || !to.equals("CANCELLED")) {
+            s.notifyStatus(c.tenant(), List.of(owner), to, summary, where, "OFFICE_ORDER", id);
+        }
+        if (actor == OfficeRules.Actor.EMPLOYEE) {
+            String what = to.equals("DELIVERED") ? "received by the employee" : "cancelled by the employee";
+            String whatAr = to.equals("DELIVERED") ? "الموظف أكد استلام الطلب" : "الموظف ألغى الطلب";
+            s.notify(c.tenant(), s.providersFor(c.tenant(), location), "Order " + what, whatAr,
+                    summary + (where.isBlank() ? "" : " · " + where), summary + (where.isBlank() ? "" : " · " + where), "OFFICE_ORDER", id);
+        }
     }
 
     private boolean visible(OfficeSupport.Caller c, UUID orderId) {

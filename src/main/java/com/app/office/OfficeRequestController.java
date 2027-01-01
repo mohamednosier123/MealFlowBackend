@@ -48,7 +48,8 @@ class OfficeRequestController {
     record ApproveRequest(@NotNull UUID quotationId) {}
     record ReasonRequest(@Size(max = 300) String reason) {}
     record ReadyRequest(@PositiveOrZero BigDecimal finalTotal) {}
-    record QuotationView(UUID id, int version, BigDecimal total, String note, String status, OffsetDateTime proposedAt, OffsetDateTime decidedAt) {}
+    /** One price offered, with the substitute item it comes with: three of these can stand at once for the person to pick from. */
+    record QuotationView(UUID id, int version, BigDecimal total, String note, String status, OffsetDateTime proposedAt, OffsetDateTime decidedAt, String alternative) {}
     record EventView(String from, String to, OffsetDateTime at) {}
     record RequestView(UUID id, UUID employeeId, String employeeName, String name, String description, int quantity, String photoUrl, String note, UUID locationId, String locationName,
                        String locationNote, String paymentMethod, String status, String rejectReason, String alternative, BigDecimal approvedTotal, OffsetDateTime createdAt,
@@ -114,12 +115,17 @@ class OfficeRequestController {
         var r = lock(c.tenant(), id);
         if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
         if (!OfficeRules.requestMove(r.status(), "APPROVED", OfficeRules.Actor.EMPLOYEE)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> APPROVED");
-        var q = db.query("select id,total,status,version from office.quotations where request_id=? order by version desc limit 1", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2), rs.getString(3)}, id)
-                .stream().findFirst().orElseThrow(() -> new ConflictException("NO_QUOTATION"));
-        if (!q[0].equals(body.quotationId()) || !"PROPOSED".equals(q[2])) throw new ConflictException("QUOTATION_OUTDATED: the price changed, review the new quotation");
+        // The person picks one of the live prices by its own id. The others stand aside; the chosen one is the price.
+        var q = db.query("select id,total,status,version,alternative from office.quotations where request_id=? and id=?",
+                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2), rs.getString(3), rs.getString(4)}, id, body.quotationId())
+                .stream().findFirst().orElseThrow(() -> new ConflictException("NO_QUOTATION: that price is not one of this request's"));
+        if (!"PROPOSED".equals(q[2])) throw new ConflictException("QUOTATION_OUTDATED: that price is " + q[2] + ", not one you can approve");
         BigDecimal total = (BigDecimal) q[1];
         if (r.method().equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, s.settings(c.tenant()));
+        db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED' and id<>?", id, body.quotationId());
         db.update("update office.quotations set status='APPROVED',decided_at=now() where id=?", body.quotationId());
+        // The substitute item belongs to the price the person accepted, not to whichever came last.
+        if (q[3] != null) db.update("update office.requests set alternative=? where tenant_id=? and id=?", q[3], c.tenant(), id);
         setStatus(c, id, r.status(), "APPROVED", null);
         s.audit(c, "OFFICE_PRICE_APPROVED", "OFFICE_REQUEST", id, "{\"total\":\"" + total.toPlainString() + "\"}");
         s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Price approved", "الموظف وافق على السعر", total.toPlainString() + " EGP", total.toPlainString() + " جنيه", "OFFICE_REQUEST", id);
@@ -147,7 +153,8 @@ class OfficeRequestController {
         var r = lock(c.tenant(), id);
         if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
         move(c, r, "CANCELLED", OfficeRules.Actor.EMPLOYEE, body == null ? null : body.reason());
-        s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Request cancelled", "الموظف ألغى الطلب", "", "", "OFFICE_REQUEST", id);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Request cancelled", "الموظف ألغى الطلب", what, what, "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -187,7 +194,8 @@ class OfficeRequestController {
         int minutes = body != null && body.expectedMinutes() != null ? body.expectedMinutes() : s.settings(c.tenant()).expectedPrepMinutes();
         db.update("update office.requests set expected_minutes=?,expected_at=now() + (? || ' minutes')::interval where tenant_id=? and id=?",
                 minutes, String.valueOf(minutes), c.tenant(), id);
-        s.notify(c.tenant(), List.of(r.employee()), "Your request is being reviewed", "جاري مراجعة طلبك", "", "", "OFFICE_REQUEST", id);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your request is being reviewed", "جاري مراجعة طلبك", what + " · " + minutes + " min", what + " · " + minutes + " دقيقة", "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -212,7 +220,8 @@ class OfficeRequestController {
         db.update("update office.requests set free=true,updated_at=now() where tenant_id=? and id=?", c.tenant(), id);
         s.audit(c, "OFFICE_REQUEST_MARKED_FREE", "OFFICE_REQUEST", id, "{}");
         var r = lock(c.tenant(), id);
-        s.notify(c.tenant(), List.of(r.employee()), "The company covers this item", "الشركة هتتحمل تكلفة الطلب", "", "", "OFFICE_REQUEST", id);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "The company covers this item", "الشركة هتتحمل تكلفة الطلب", what + " - you pay nothing", what + " - مش هتدفع حاجة", "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -240,7 +249,10 @@ class OfficeRequestController {
         return load(c.tenant(), id);
     }
 
-    /** Proposes a price. A new quotation replaces the previous open one, so the employee can only ever approve the latest. */
+    /**
+     * Proposes a price. Up to three prices stand at once, each with its own substitute item, so the person can compare
+     * them and pick one; the others wait beside it instead of being wiped by the newest. A fourth replaces the oldest.
+     */
     @PostMapping("/provider/requests/{id}/quotation")
     @Transactional
     RequestView quote(@PathVariable UUID id, @Valid @RequestBody QuotationRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
@@ -248,9 +260,12 @@ class OfficeRequestController {
         var r = staffLock(c, id);
         if (r.status().equals("REQUESTED")) move(c, r, "UNDER_REVIEW", c.actorForStaff(), null);
         String current = r.status().equals("REQUESTED") ? "UNDER_REVIEW" : r.status();
-        propose(c, id, current, body.total(), body.note());
-        if (body.alternative() != null) db.update("update office.requests set alternative=? where tenant_id=? and id=?", body.alternative(), c.tenant(), id);
-        s.notify(c.tenant(), List.of(r.employee()), "Price proposed - your approval is needed", "تم اقتراح سعر - محتاج موافقتك", OfficeSupport.money(body.total()).toPlainString() + " EGP", OfficeSupport.money(body.total()).toPlainString() + " جنيه", "OFFICE_REQUEST", id);
+        propose(c, id, current, body.total(), body.note(), body.alternative());
+        int live = db.queryForObject("select count(*) from office.quotations where request_id=? and status='PROPOSED'", Integer.class, id);
+        s.notify(c.tenant(), List.of(r.employee()), "Price proposed - your approval is needed", "تم اقتراح سعر - محتاج موافقتك",
+                OfficeSupport.money(body.total()).toPlainString() + " EGP" + (live > 1 ? " - " + live + " prices to choose from" : ""),
+                OfficeSupport.money(body.total()).toPlainString() + " جنيه" + (live > 1 ? " - عندك " + live + " عروض تختار منهم" : ""),
+                "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -267,7 +282,8 @@ class OfficeRequestController {
         db.update("update office.requests set purchase_payment_method=? where tenant_id=? and id=?", purchaseMethod, c.tenant(), id);
         s.audit(c, "OFFICE_REQUEST_PURCHASE_METHOD", "OFFICE_REQUEST", id, "{\"purchasePaymentMethod\":\"" + purchaseMethod + "\"}");
         move(c, r, "PURCHASING", c.actorForStaff(), null);
-        s.notify(c.tenant(), List.of(r.employee()), "We are buying your product", "جاري شراء المنتج", "", "", "OFFICE_REQUEST", id);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "We are buying your product", "جاري شراء المنتج", what, what, "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -280,13 +296,14 @@ class OfficeRequestController {
         BigDecimal approved = db.queryForObject("select total from office.quotations where request_id=? and status='APPROVED'", BigDecimal.class, id);
         if (body != null && body.finalTotal() != null && body.finalTotal().compareTo(approved) != 0) {
             if (body.finalTotal().signum() <= 0) throw new DomainException("PRICE_INVALID");
-            propose(c, id, r.status(), body.finalTotal(), "The final price differs from the approved one");
+            propose(c, id, r.status(), body.finalTotal(), "The final price differs from the approved one", null);
             db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='APPROVED'", id);
             s.notify(c.tenant(), List.of(r.employee()), "The final price changed - please approve it", "السعر النهائي اتغير - محتاج موافقتك", OfficeSupport.money(body.finalTotal()).toPlainString() + " EGP", OfficeSupport.money(body.finalTotal()).toPlainString() + " جنيه", "OFFICE_REQUEST", id);
             return load(c.tenant(), id);
         }
         move(c, r, "READY", c.actorForStaff(), null);
-        s.notify(c.tenant(), List.of(r.employee()), "Your product is ready", "منتجك جاهز", "", "", "OFFICE_REQUEST", id);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your product is ready", "منتجك جاهز", what + " - the office boy has it", what + " - موجود عند الأوفيس بوي", "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -296,7 +313,8 @@ class OfficeRequestController {
         var c = s.staff(jwt, auth);
         var r = staffLock(c, id);
         deliver(c, r, c.actorForStaff());
-        s.notify(c.tenant(), List.of(r.employee()), "Your product was delivered", "تم تسليم منتجك", "", "", "OFFICE_REQUEST", id);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "Your product was delivered", "تم تسليم منتجك", what, what, "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
 
@@ -339,11 +357,21 @@ class OfficeRequestController {
         db.update("insert into office.request_events(id,tenant_id,request_id,from_status,to_status,by_user,note) values (?,?,?,?,?,?,?)", UUID.randomUUID(), c.tenant(), id, from, to, c.userId(), note);
     }
 
-    private void propose(OfficeSupport.Caller c, UUID id, String fromStatus, BigDecimal total, String note) {
+    /** How many prices can stand in front of the person at the same time. */
+    private static final int LIVE_QUOTES = 3;
+
+    private void propose(OfficeSupport.Caller c, UUID id, String fromStatus, BigDecimal total, String note, String alternative) {
         if (!OfficeRules.requestMove(fromStatus, "PRICE_PROPOSED", OfficeRules.Actor.PROVIDER)) throw new ConflictException("INVALID_TRANSITION: " + fromStatus + " -> PRICE_PROPOSED");
-        db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED'", id);
+        // The three choices are the point: a new price does not wipe the others, it takes its place beside them. Only
+        // when a fourth arrives does the oldest of the live ones step aside.
+        List<UUID> live = db.query("select id from office.quotations where request_id=? and status='PROPOSED' order by version",
+                (rs, n) -> rs.getObject(1, UUID.class), id);
+        for (int i = 0; i + LIVE_QUOTES <= live.size(); i++) {
+            db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where id=?", live.get(i));
+        }
         int version = db.queryForObject("select coalesce(max(version),0)+1 from office.quotations where request_id=?", Integer.class, id);
-        db.update("insert into office.quotations(id,tenant_id,request_id,version,total,note,status,proposed_by) values (?,?,?,?,?,?,'PROPOSED',?)", UUID.randomUUID(), c.tenant(), id, version, OfficeSupport.money(total), note, c.userId());
+        db.update("insert into office.quotations(id,tenant_id,request_id,version,total,note,status,proposed_by,alternative) values (?,?,?,?,?,?,'PROPOSED',?,?)",
+                UUID.randomUUID(), c.tenant(), id, version, OfficeSupport.money(total), note, c.userId(), alternative);
         db.update("update office.requests set provider_employee_id=?, updated_at=now() where tenant_id=? and id=?", c.employeeId(), c.tenant(), id);
         setStatus(c, id, fromStatus, "PRICE_PROPOSED", null);
         s.audit(c, "OFFICE_PRICE_PROPOSED", "OFFICE_REQUEST", id, "{\"total\":\"" + OfficeSupport.money(total).toPlainString() + "\",\"version\":" + version + "}");
@@ -405,9 +433,9 @@ class OfficeRequestController {
         String marks = headers.stream().map(h -> "?").collect(Collectors.joining(","));
         Object[] ids = headers.stream().map(RequestView::id).toArray();
         Map<UUID, List<QuotationView>> quotes = new LinkedHashMap<>();
-        db.query("select request_id,id,version,total,note,status,proposed_at,decided_at from office.quotations where request_id in (" + marks + ") order by version",
+        db.query("select request_id,id,version,total,note,status,proposed_at,decided_at,alternative from office.quotations where request_id in (" + marks + ") order by version",
                 rs -> { quotes.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new QuotationView((UUID) rs.getObject(2), rs.getInt(3), OfficeSupport.money(rs.getBigDecimal(4)), rs.getString(5), rs.getString(6),
-                        rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class))); }, ids);
+                        rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class), rs.getString(9))); }, ids);
         Map<UUID, List<EventView>> events = new LinkedHashMap<>();
         db.query("select request_id,from_status,to_status,at from office.request_events where request_id in (" + marks + ") order by at",
                 rs -> { events.computeIfAbsent((UUID) rs.getObject(1), k -> new ArrayList<>()).add(new EventView(rs.getString(2), rs.getString(3), rs.getObject(4, OffsetDateTime.class))); }, ids);

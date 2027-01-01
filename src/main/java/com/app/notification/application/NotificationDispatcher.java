@@ -46,6 +46,7 @@ public class NotificationDispatcher {
             // The person's own language, remembered from the app, not the language of whichever phone happens to be
             // registered: someone who reads Arabic should not get English because their phone is not registered yet.
             String language = phones.isEmpty() ? languageOf(tenantId, person) : phones.get(0).language();
+            if (language == null || language.isBlank()) language = "ar";
             var text = NotificationTemplates.render(type, language, params);
             var preferences=db.query("select push_enabled,in_app_enabled from notification_preferences where tenant_id=? and employee_id=? and category=?",
                     (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2)},tenantId,person,type.name());
@@ -66,8 +67,9 @@ public class NotificationDispatcher {
         }
     }
 
+    /** The language this person last told us; Arabic when nobody has told us yet, because that is what this product speaks. */
     private String languageOf(UUID tenantId, UUID person) {
         return db.query("select language from notification.employee_language where tenant_id=? and employee_id=?",
-                (rs, n) -> rs.getString(1), tenantId, person).stream().findFirst().orElse("en");
+                (rs, n) -> rs.getString(1), tenantId, person).stream().findFirst().orElse("ar");
     }
 }
