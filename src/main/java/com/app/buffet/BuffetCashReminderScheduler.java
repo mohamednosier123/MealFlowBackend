@@ -56,7 +56,7 @@ class BuffetCashReminderScheduler {
     }
 
     private void notify(UUID tenant, UUID employee, String title, String body, UUID reservation) {
-        db.update("insert into notification.notifications(id,tenant_id,employee_id,type,title,body,target_type,target_id) values(?,?,?,?,?,?,?,?)",
+        db.update("insert into notification.notifications(id,tenant_id,employee_id,type,title,body,target_type,target_id,created_at) values(?,?,?,?,?,?,?,?,now())",
                 UUID.randomUUID(), tenant, employee, DUE, title, body, "BUFFET_RESERVATION", reservation.toString());
     }
 
