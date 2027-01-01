@@ -110,8 +110,9 @@ class OfficeSupport {
         if (m.equals("DEFERRED") && s.payLater()) return "TAB";
         if (m.equals("IMMEDIATE") && s.payImmediately()) return "IMMEDIATE";
         if (m.equals("CASH") && s.allowCashToProvider()) return "CASH";
-        if (m.equals("CREDIT") && (s.allowCreditWeek() || s.allowCreditMonth())) return "CREDIT";
-        if (m.equals("CASH_IN_A_WEEK") && s.allowCreditWeek()) return "CREDIT";
+        if (m.equals("CREDIT_WEEK") && s.allowCreditWeek()) return "CREDIT_WEEK";
+        if (m.equals("CASH_IN_A_WEEK") && s.allowCreditWeek()) return "CREDIT_WEEK";
+        if (m.equals("CREDIT") && s.allowCreditWeek()) return "CREDIT_WEEK";
         throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);
     }
 
@@ -119,7 +120,7 @@ class OfficeSupport {
     static boolean wantsWeek(String method) {
         if (method == null) return false;
         String m = method.trim().toUpperCase(Locale.ROOT);
-        return m.equals("CASH_IN_A_WEEK") || m.equals("CREDIT");
+        return m.equals("CASH_IN_A_WEEK") || m.equals("CREDIT") || m.equals("CREDIT_WEEK");
     }
 
     /**

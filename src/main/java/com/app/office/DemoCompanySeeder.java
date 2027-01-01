@@ -153,7 +153,7 @@ class DemoCompanySeeder implements ApplicationRunner {
             OffsetDateTime created = now.minusDays(dayOffset).withHour(9 + random.nextInt(8)).withMinute(random.nextInt(60));
             Product product = products.get(random.nextInt(products.size()));
             String method = product.free() ? "IMMEDIATE"
-                    : dayOffset < 7 && random.nextInt(4) == 0 ? "CREDIT" : (random.nextInt(5) == 0 ? "CASH" : "TAB");
+                    : dayOffset < 7 && random.nextInt(4) == 0 ? "CREDIT_WEEK" : (random.nextInt(5) == 0 ? "CASH" : "TAB");
             int quantity = 1 + random.nextInt(3);
             BigDecimal total = product.free() ? BigDecimal.ZERO : product.price().multiply(BigDecimal.valueOf(quantity));
             UUID orderId = UUID.randomUUID();
@@ -162,7 +162,7 @@ class DemoCompanySeeder implements ApplicationRunner {
                             + "values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     orderId, tenant, employee, location, delivered ? "DELIVERED" : "PENDING", method, total, total, delivered ? officeBoy : null,
                     created, delivered ? created.plusMinutes(5) : null, delivered ? created.plusMinutes(25) : null,
-                    method.equals("CREDIT") ? created.toLocalDate().plusDays(3) : null);
+                    method.equals("CREDIT_WEEK") ? created.toLocalDate().plusDays(3) : null);
             db.update("insert into office.order_items(id,tenant_id,order_id,product_id,name,unit_price,quantity,line_total,free) values (?,?,?,?,?,?,?,?,?)",
                     UUID.randomUUID(), tenant, orderId, product.id(), product.name(), product.price(), quantity, total, product.free());
             db.update("insert into office.order_events(id,tenant_id,order_id,to_status,by_user) values (?,?,?,'PENDING',?)", UUID.randomUUID(), tenant, orderId, employee);
@@ -176,7 +176,7 @@ class DemoCompanySeeder implements ApplicationRunner {
                                     + "values (?,?,?,'PAYMENT',?,'ORDER',?,?,?,?,?)",
                             UUID.randomUUID(), tenant, employee, total.negate(), orderId, "demo-pay-" + orderId, "Paid at the office", officeBoy, created.plusDays(1));
                 }
-            } else if (method.equals("CASH") || method.equals("CREDIT")) {
+            } else if (method.equals("CASH") || method.equals("CREDIT_WEEK")) {
                 db.update("insert into office.provider_credit(id,tenant_id,employee_id,provider_employee_id,order_id,amount,due_date,status,paid_at,recorded_by) values (?,?,?,?,?,?,?,?,?,?)",
                         UUID.randomUUID(), tenant, employee, officeBoy, orderId, total,
                         created.toLocalDate().plusDays(7), method.equals("CASH") ? "PAID" : "DUE",

@@ -98,7 +98,7 @@ class OfficeOrderController {
         total = OfficeSupport.money(total);
         if (method.equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, settings);
         java.time.LocalDate due = null;
-        if (method.equals("CREDIT")) {
+        if (method.equals("CREDIT_WEEK")) {
             String term = r.creditTerm() == null || r.creditTerm().isBlank() ? (settings.allowCreditWeek() ? "WEEK" : "MONTH") : r.creditTerm().toUpperCase();
             if (term.equals("WEEK") && !settings.allowCreditWeek()) throw new ConflictException("CREDIT_TERM_NOT_ALLOWED: WEEK");
             if (term.equals("MONTH") && !settings.allowCreditMonth()) throw new ConflictException("CREDIT_TERM_NOT_ALLOWED: MONTH");
@@ -235,7 +235,7 @@ class OfficeOrderController {
             db.query("select product_id,quantity from office.order_items where order_id=? order by product_id", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getInt(2)}, id)
                     .forEach(i -> s.restoreStock(c.tenant(), (UUID) i[0], (Integer) i[1], "CANCEL_RESTORE", "ORDER", id, c.userId()));     // nothing is owed for an order that did not happen
         }
-        if (to.equals("DELIVERED") && total.signum() > 0 && (method.equals("CASH") || method.equals("CREDIT"))) {
+        if (to.equals("DELIVERED") && total.signum() > 0 && (method.equals("CASH") || method.equals("CREDIT_WEEK"))) {
             // the office boy is the payee here, so this never touches the company tab
             UUID provider = db.query("select provider_employee_id from office.orders where tenant_id=? and id=?", (rs, n) -> (UUID) rs.getObject(1), c.tenant(), id).stream().findFirst().orElse(null);
             if (provider != null) {
