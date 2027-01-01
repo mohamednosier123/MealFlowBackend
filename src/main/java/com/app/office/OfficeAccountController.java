@@ -118,10 +118,14 @@ class OfficeAccountController {
         requireVisible(c, employeeId);
         String method = r.method().toUpperCase();
         if (!List.of("CASH", "TRANSFER").contains(method)) throw new DomainException("PAYMENT_METHOD_INVALID: use CASH or TRANSFER");
-        var result = s.recordPayment(c.tenant(), employeeId, OfficeSupport.money(r.amount()), method, c.userId(), r.reference(), "collect:" + r.idempotencyKey().trim(), null);
+        // The amount as typed is checked before it is rounded: 0.001 is refused for having three decimals, not with
+        // "must be more than zero", which is not true about it.
+        java.math.BigDecimal amount = com.app.shared.Money.typed(r.amount(), "the payment amount");
+        if (amount.signum() <= 0) throw new DomainException("PAYMENT_INVALID: the amount must be more than zero");
+        var result = s.recordPayment(c.tenant(), employeeId, amount, method, c.userId(), r.reference(), "collect:" + r.idempotencyKey().trim(), null);
         if (!result.replay()) {
-            s.audit(c, "OFFICE_PAYMENT_RECORDED", "EMPLOYEE", employeeId, "{\"amount\":\"" + OfficeSupport.money(r.amount()).toPlainString() + "\",\"method\":\"" + method + "\"}");
-            s.notify(c.tenant(), List.of(employeeId), "Payment received", "تم استلام دفعتك", OfficeSupport.money(r.amount()).toPlainString() + " EGP", OfficeSupport.money(r.amount()).toPlainString() + " جنيه", "OFFICE_ACCOUNT", employeeId);
+            s.audit(c, "OFFICE_PAYMENT_RECORDED", "EMPLOYEE", employeeId, "{\"amount\":\"" + amount.toPlainString() + "\",\"method\":\"" + method + "\"}");
+            s.notify(c.tenant(), List.of(employeeId), "Payment received", "تم استلام دفعتك", amount.toPlainString() + " EGP", amount.toPlainString() + " جنيه", "OFFICE_ACCOUNT", employeeId);
         }
         return new PaymentView(result.paymentId(), result.amount(), result.replay(), OfficeSupport.money(s.balance(c.tenant(), employeeId)));
     }

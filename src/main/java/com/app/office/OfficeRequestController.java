@@ -115,17 +115,22 @@ class OfficeRequestController {
         var r = lock(c.tenant(), id);
         if (!r.employee().equals(c.employeeId())) throw new NotFoundException("Request not found");
         if (!OfficeRules.requestMove(r.status(), "APPROVED", OfficeRules.Actor.EMPLOYEE)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> APPROVED");
-        // The person picks one of the live prices by its own id. The others stand aside; the chosen one is the price.
-        var q = db.query("select id,total,status,version,alternative from office.quotations where request_id=? and id=?",
-                (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2), rs.getString(3), rs.getString(4)}, id, body.quotationId())
-                .stream().findFirst().orElseThrow(() -> new ConflictException("NO_QUOTATION: that price is not one of this request's"));
-        if (!"PROPOSED".equals(q[2])) throw new ConflictException("QUOTATION_OUTDATED: that price is " + q[2] + ", not one you can approve");
-        BigDecimal total = (BigDecimal) q[1];
+        // Only a price that is still on offer can be approved. One that was replaced is answered as replaced, whatever
+        // state the request is in, because the person is looking at a list they can no longer act on.
+        List<Object[]> live = db.query("select total,alternative from office.quotations where request_id=? and id=? and status='PROPOSED'",
+                (rs, n) -> new Object[]{rs.getBigDecimal(1), rs.getString(2)}, id, body.quotationId());
+        if (live.isEmpty()) {
+            String was = db.query("select status from office.quotations where request_id=? and id=?", (rs, n) -> rs.getString(1), id, body.quotationId())
+                    .stream().findFirst().orElse("gone");
+            throw new ConflictException("QUOTATION_OUTDATED: that price is " + was + "; pick one of the live prices");
+        }
+        BigDecimal total = (BigDecimal) live.get(0)[0];
+        String alternative = (String) live.get(0)[1];
         if (r.method().equals("TAB")) s.enforceCreditLimit(c.tenant(), c.employeeId(), total, s.settings(c.tenant()));
         db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='PROPOSED' and id<>?", id, body.quotationId());
         db.update("update office.quotations set status='APPROVED',decided_at=now() where id=?", body.quotationId());
         // The substitute item belongs to the price the person accepted, not to whichever came last.
-        if (q[3] != null) db.update("update office.requests set alternative=? where tenant_id=? and id=?", q[3], c.tenant(), id);
+        if (alternative != null) db.update("update office.requests set alternative=? where tenant_id=? and id=?", alternative, c.tenant(), id);
         setStatus(c, id, r.status(), "APPROVED", null);
         s.audit(c, "OFFICE_PRICE_APPROVED", "OFFICE_REQUEST", id, "{\"total\":\"" + total.toPlainString() + "\"}");
         s.notify(c.tenant(), s.providersFor(c.tenant(), r.location()), "Price approved", "الموظف وافق على السعر", total.toPlainString() + " EGP", total.toPlainString() + " جنيه", "OFFICE_REQUEST", id);
@@ -260,11 +265,13 @@ class OfficeRequestController {
         var r = staffLock(c, id);
         if (r.status().equals("REQUESTED")) move(c, r, "UNDER_REVIEW", c.actorForStaff(), null);
         String current = r.status().equals("REQUESTED") ? "UNDER_REVIEW" : r.status();
-        propose(c, id, current, body.total(), body.note(), body.alternative());
+        // The price as typed: pounds and piastres, checked before anything is rounded.
+        BigDecimal price = com.app.shared.Money.typed(body.total(), "the proposed price");
+        propose(c, id, current, price, body.note(), body.alternative());
         int live = db.queryForObject("select count(*) from office.quotations where request_id=? and status='PROPOSED'", Integer.class, id);
         s.notify(c.tenant(), List.of(r.employee()), "Price proposed - your approval is needed", "تم اقتراح سعر - محتاج موافقتك",
-                OfficeSupport.money(body.total()).toPlainString() + " EGP" + (live > 1 ? " - " + live + " prices to choose from" : ""),
-                OfficeSupport.money(body.total()).toPlainString() + " جنيه" + (live > 1 ? " - عندك " + live + " عروض تختار منهم" : ""),
+                price.toPlainString() + " EGP" + (live > 1 ? " - " + live + " prices to choose from" : ""),
+                price.toPlainString() + " جنيه" + (live > 1 ? " - عندك " + live + " عروض تختار منهم" : ""),
                 "OFFICE_REQUEST", id);
         return load(c.tenant(), id);
     }
@@ -293,12 +300,17 @@ class OfficeRequestController {
     RequestView ready(@PathVariable UUID id, @RequestBody(required = false) ReadyRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
         var r = staffLock(c, id);
-        BigDecimal approved = db.queryForObject("select total from office.quotations where request_id=? and status='APPROVED'", BigDecimal.class, id);
-        if (body != null && body.finalTotal() != null && body.finalTotal().compareTo(approved) != 0) {
-            if (body.finalTotal().signum() <= 0) throw new DomainException("PRICE_INVALID");
-            propose(c, id, r.status(), body.finalTotal(), "The final price differs from the approved one", null);
+        // Only a request that was approved can be finished. Asked about anything else, this says so instead of reading a
+        // price that is not there (an empty result is not an exception, it is an answer).
+        if (!OfficeRules.requestMove(r.status(), "READY", c.actorForStaff())) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> READY");
+        List<BigDecimal> approvedPrices = db.query("select total from office.quotations where request_id=? and status='APPROVED'", (rs, n) -> rs.getBigDecimal(1), id);
+        BigDecimal approved = approvedPrices.isEmpty() ? null : approvedPrices.get(0);
+        if (body != null && body.finalTotal() != null && (approved == null || body.finalTotal().compareTo(approved) != 0)) {
+            BigDecimal finalTotal = com.app.shared.Money.typed(body.finalTotal(), "the final price");
+            if (finalTotal.signum() <= 0) throw new DomainException("PRICE_INVALID: the final price must be more than zero");
+            propose(c, id, r.status(), finalTotal, "The final price differs from the approved one", null);
             db.update("update office.quotations set status='SUPERSEDED',decided_at=now() where request_id=? and status='APPROVED'", id);
-            s.notify(c.tenant(), List.of(r.employee()), "The final price changed - please approve it", "السعر النهائي اتغير - محتاج موافقتك", OfficeSupport.money(body.finalTotal()).toPlainString() + " EGP", OfficeSupport.money(body.finalTotal()).toPlainString() + " جنيه", "OFFICE_REQUEST", id);
+            s.notify(c.tenant(), List.of(r.employee()), "The final price changed - please approve it", "السعر النهائي اتغير - محتاج موافقتك", finalTotal.toPlainString() + " EGP", finalTotal.toPlainString() + " جنيه", "OFFICE_REQUEST", id);
             return load(c.tenant(), id);
         }
         move(c, r, "READY", c.actorForStaff(), null);
@@ -340,8 +352,9 @@ class OfficeRequestController {
     }
 
     private void move(OfficeSupport.Caller c, Locked r, String to, OfficeRules.Actor actor, String note) {
-        // The same handover confirmed twice is not a conflict: the second press answers with the request as it stands.
-        if (r.status().equals(to)) return;
+        // The second press is not the same action again: it is answered the way a repeated collection is, with a
+        // conflict that says the thing already happened.
+        if (r.status().equals(to)) throw new ConflictException("ALREADY_" + to + ": the request is already " + to);
         if (!OfficeRules.requestMove(r.status(), to, actor)) throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> " + to);
         if (actor != OfficeRules.Actor.EMPLOYEE) db.update("update office.requests set provider_employee_id=? where tenant_id=? and id=?", c.employeeId(), c.tenant(), r.id());
         setStatus(c, r.id(), r.status(), to, note);

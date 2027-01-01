@@ -33,6 +33,19 @@ public record Money(BigDecimal amount, Currency currency) implements Comparable<
     public static Money egp(String amount) { return of(amount, EGP); }
     public static Money zero(Currency currency) { return new Money(BigDecimal.ZERO, currency); }
 
+    /**
+     * An amount typed by a person, checked before it is rounded: pounds and piastres only. Rejecting 0.001 with "must be
+     * more than zero" is not true - it is more than zero - so an amount with more decimals than the currency has says
+     * exactly that, and the person knows what to fix.
+     */
+    public static BigDecimal typed(BigDecimal amount, String what) {
+        if (amount == null) throw new DomainException("AMOUNT_REQUIRED: " + what + " is required");
+        if (amount.signum() < 0) throw new DomainException("AMOUNT_NEGATIVE: " + what + " cannot be negative");
+        if (amount.stripTrailingZeros().scale() > EGP.getDefaultFractionDigits())
+            throw new DomainException("AMOUNT_DECIMALS_INVALID: " + what + " has more than two decimals; money is pounds and piastres");
+        return amount.setScale(EGP.getDefaultFractionDigits(), ROUNDING);
+    }
+
     public Money plus(Money other) { requireSame(other); return new Money(amount.add(other.amount), currency); }
     public Money minus(Money other) { requireSame(other); return new Money(amount.subtract(other.amount), currency); }
     public Money negate() { return new Money(amount.negate(), currency); }

@@ -125,6 +125,8 @@ class BuffetController {
         SessionView session=get(id); UUID item=UUID.randomUUID();
         if(!session.status().equals("OPEN")||!session.endsAt().isAfter(OffsetDateTime.now()))
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Buffet is not accepting menu changes");
+        // A dish price is pounds and piastres: three decimals are refused for what they are, not rounded away in silence.
+        java.math.BigDecimal price=com.app.shared.Money.typed(r.price(),"the dish price");
         if(r.stockItemId()!=null){
             if(r.perPersonQuantity()==null||r.perPersonQuantity().signum()<=0) throw new IllegalArgumentException("Per-person stock quantity is required when linking inventory");
             Integer stockExists=db.queryForObject("select count(*) from inventory.stock_items where tenant_id=? and vendor_id=? and id=? and active=true",
@@ -133,7 +135,7 @@ class BuffetController {
         }else if(r.perPersonQuantity()!=null) throw new IllegalArgumentException("Stock item is required when setting per-person stock quantity");
         db.update("insert into buffet_items(id,tenant_id,session_id,name,name_ar,name_en,description,description_en,price,quantity,stock_item_id,per_person_quantity) values(?,?,?,?,?,?,?,?,?,?,?,?)",
             item,tenant,id,r.name().trim(),r.name().trim(),r.nameEn()==null?null:r.nameEn().trim(),r.description(),
-            r.descriptionEn()==null?null:r.descriptionEn().trim(),r.price(),r.quantity(),r.stockItemId(),r.perPersonQuantity());
+            r.descriptionEn()==null?null:r.descriptionEn().trim(),price,r.quantity(),r.stockItemId(),r.perPersonQuantity());
         return items(id).stream().filter(x->x.id().equals(item)).findFirst().orElseThrow();
     }
     @GetMapping("/{id}/items") List<ItemView> items(@PathVariable UUID id) {
@@ -305,10 +307,7 @@ class BuffetController {
                 rs.getObject(14,OffsetDateTime.class),rs.getObject(15,OffsetDateTime.class)),tenant,sessionId,status,status);
     }
 
-    /**
-     * Handing one reservation over. Pressing it twice does not deliver twice: the second press returns the same
-     * reservation with the same time and the same person, which is what the person pressing it needs to see.
-     */
+    /** Handing one reservation over. The second press is not a second handover: it says ALREADY_DELIVERED. */
     @PostMapping("/{sessionId}/reservations/{reservationId}/deliver")
     @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
     @Transactional
@@ -322,7 +321,8 @@ class BuffetController {
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
         String status=(String)row[0];
-        if("DELIVERED".equals(status)) return oneReservation(tenant,sessionId,reservationId);   // already handed over
+        if("DELIVERED".equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "ALREADY_DELIVERED: this reservation was handed over on "+row[1]);
         if(!"CONFIRMED".equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "RESERVATION_NOT_DELIVERABLE: the reservation is "+status);
         UUID me=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
@@ -358,6 +358,10 @@ class BuffetController {
             "ALREADY_COLLECTED: the week's cash for this reservation was collected on "+row[3]);
         if("CANCELLED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
             "RESERVATION_CANCELLED: nothing was consumed");
+        // No money changes hands for a meal that was never handed over: the week's cash is collected at the counter, and
+        // until the food is in the person's hands there is nothing to collect.
+        if(!"DELIVERED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "NOT_DELIVERED: the reservation is "+row[4]+"; collect the week's cash after the meal is handed over");
         java.math.BigDecimal pays=(java.math.BigDecimal)row[1];
         if(pays==null||pays.signum()<=0) return oneReservation(tenant,sessionId,reservationId);
         UUID me=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",

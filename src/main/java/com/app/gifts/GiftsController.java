@@ -223,7 +223,10 @@ class GiftsController {
                 .orElseThrow(() -> new DomainException("SUPPLIER_INVALID: this supplier is not yours"));
         if (supplier.type() != VendorType.GIFT_SHOP) throw new DomainException("SUPPLIER_NOT_A_GIFT_SHOP: add this supplier as a gift shop first");
         int units = GiftRules.totalQuantity(locked.recipientCount(), locked.quantityPerRecipient());
-        BigDecimal total = GiftRules.quoteTotal(r.unitPrice(), units);
+        // The typed price is checked before it is rounded: three decimals are refused for being three decimals, and a
+        // price that is really zero is refused for being zero, so the message always names the real problem.
+        BigDecimal unitPrice = com.app.shared.Money.typed(r.unitPrice(), "the price per unit");
+        BigDecimal total = GiftRules.quoteTotal(unitPrice, units);
         if (total.signum() <= 0) throw new DomainException("PRICE_INVALID: the quote must cost more than zero");
 
         // each supplier keeps his own offer: several suppliers may price the same campaign, side by side
@@ -232,7 +235,7 @@ class GiftsController {
         UUID quoteId = UUID.randomUUID();
         db.update("insert into gifts.quotes(id,tenant_id,campaign_id,version,supplier_vendor_id,supplier_name,unit_price,total,promised_date,note,status,proposed_by) "
                         + "values (?,?,?,?,?,?,?,?,?,?,'PROPOSED',?)",
-                quoteId, c.tenant(), id, version, supplier.id(), supplier.name(), GiftRules.money(r.unitPrice()), total, r.promisedDate(), r.note(), c.userId());
+                quoteId, c.tenant(), id, version, supplier.id(), supplier.name(), unitPrice, total, r.promisedDate(), r.note(), c.userId());
         db.update("update gifts.campaigns set status='QUOTED',supplier_vendor_id=?,updated_at=now() where tenant_id=? and id=?", supplier.id(), c.tenant(), id);
         event(c, id, locked.status(), "QUOTED", null);
         s.audit(c, "GIFT_QUOTE_PROPOSED", id, "{\"supplier\":\"" + supplier.name().replace("\"", "'") + "\",\"total\":\"" + total.toPlainString() + "\",\"version\":" + version + "}");

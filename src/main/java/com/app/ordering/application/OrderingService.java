@@ -228,6 +228,9 @@ class OrderingService implements OrderingApi {
     public OrderView cancelOwn(UUID tenantId, UUID employeeId, UUID orderId) {
         Order order = load(tenantId, orderId);
         if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        // A closed order says how it closed. Telling someone the cutoff passed, or that the kitchen is cooking, about an
+        // order that was already called off is a wrong answer dressed as a rule.
+        refuseClosedOrder(order, "cancelled");
         // The kitchen has started: the food is already being made, so this is no longer the employee's decision. He asks,
         // and the kitchen alone answers.
         if (order.status() == OrderStatus.PREPARING) return requestCancel(tenantId, order, employeeId);
@@ -238,6 +241,20 @@ class OrderingService implements OrderingApi {
                     + order.cancellationCutoff());
         }
         return move(tenantId, order, OrderAction.CANCEL, Actor.EMPLOYEE, employeeId);
+    }
+
+    /**
+     * An order that is over is not waiting for a rule about timing: it is cancelled, rejected or delivered, and that is
+     * what the person is told, in the words of the state it is actually in.
+     */
+    private void refuseClosedOrder(Order order, String what) {
+        switch (order.status()) {
+            case CANCELLED -> throw new ConflictException("ORDER_ALREADY_CANCELLED: this order was cancelled, so it cannot be " + what);
+            case REJECTED -> throw new ConflictException("ORDER_ALREADY_REJECTED: the restaurant rejected this order, so it cannot be " + what);
+            case DELIVERED -> throw new ConflictException("ORDER_ALREADY_DELIVERED: this order was delivered, so it cannot be " + what);
+            case SHARED -> throw new ConflictException("ORDER_ALREADY_SHARED: this order became a shared order, so it cannot be " + what);
+            default -> { }
+        }
     }
 
     /** Asking twice is one question: a second press answers with the order as it stands, not with an error. */
@@ -286,6 +303,7 @@ class OrderingService implements OrderingApi {
     public OrderView editOwn(UUID tenantId, UUID employeeId, UUID orderId, PlaceOrderCommand cmd) {
         Order order = load(tenantId, orderId);
         if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        refuseClosedOrder(order, "changed");
         if (order.status() != OrderStatus.SUBMITTED && order.status() != OrderStatus.ACCEPTED) {
             throw new ConflictException("ORDER_NOT_EDITABLE: the kitchen has started preparing this order");
         }

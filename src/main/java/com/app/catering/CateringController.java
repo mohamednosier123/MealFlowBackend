@@ -1,5 +1,6 @@
 package com.app.catering;
 
+import com.app.shared.DomainException;
 import com.app.shared.Money;
 import com.app.shared.TenantContext;
 import com.app.shared.web.MoneyDto;
@@ -39,7 +40,7 @@ class CateringController {
     record CreateEvent(@NotBlank @Size(max = 160) String title, @NotNull LocalDate date, @Positive int headcount,
                        @NotNull @DecimalMin("0.00") BigDecimal perPersonBudget) {}
 
-    record CreateOffer(@NotNull UUID vendorId, @NotNull @DecimalMin("0.00") BigDecimal perPerson,
+    record CreateOffer(@NotNull UUID vendorId, @NotNull BigDecimal perPerson,
                        @Size(max = 1000) String menuSummary) {}
 
     private final JdbcTemplate db;
@@ -88,12 +89,15 @@ class CateringController {
         EventView event = one(id);
         if (!event.status().equals("DRAFT") && !event.status().equals("OFFER_SELECTED"))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "CATERING_NOT_OPEN_FOR_OFFERS: the event is " + event.status());
+        // A price per person is a price: zero is not an offer, and neither is three decimal places.
+        BigDecimal perPerson = com.app.shared.Money.typed(r.perPerson(), "the price per person");
+        if (perPerson.signum() <= 0) throw new DomainException("OFFER_PRICE_INVALID: the price per person must be more than zero");
         var vendor = db.query("select name from vendor.vendors where tenant_id=? and id=?",
                 (rs, n) -> rs.getString(1), tenant, r.vendorId()).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vendor not found"));
-        BigDecimal total = r.perPerson().multiply(BigDecimal.valueOf(event.headcount()));
+        BigDecimal total = perPerson.multiply(BigDecimal.valueOf(event.headcount()));
         db.update("insert into catering.offers(id,tenant_id,event_id,vendor_id,vendor_name,per_person,total,menu_summary) values(?,?,?,?,?,?,?,?)",
-                UUID.randomUUID(), tenant, id, r.vendorId(), vendor, r.perPerson(), total, r.menuSummary());
+                UUID.randomUUID(), tenant, id, r.vendorId(), vendor, perPerson, total, r.menuSummary());
         return one(id);
     }
 
