@@ -167,7 +167,7 @@ class BuffetController {
                   and cash_due_at is not null and cash_due_at < now()
                 """,Integer.class,tenant,employee);
             if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
-                "CREDIT_WEEK_UNSETTLED: the previous week's cash was not collected yet");
+                "CREDIT_WEEK_UNSETTLED (CASH_IN_A_WEEK_UNSETTLED): the previous week's cash was not collected yet");
         }
         Integer capacity=db.query("select capacity from buffet_sessions where tenant_id=? and id=? and status='OPEN' and ends_at>now() for update",
             (rs,n)->rs.getInt(1),tenant,id).stream().findFirst()
