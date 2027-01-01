@@ -118,15 +118,40 @@ class ApiExceptionHandler {
     @ExceptionHandler(DomainException.class)
     ProblemDetail domain(DomainException e) { return problem(HttpStatus.BAD_REQUEST, e); }
 
+    /**
+     * A body the reader could not read - a date with no time zone, a number where a word was expected - used to answer a
+     * bare 400 with nothing in it. The field and the shape it wanted are named instead.
+     */
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    ProblemDetail unreadableBody(org.springframework.http.converter.HttpMessageNotReadableException e) {
+        String detail = "the request body could not be read";
+        String message = String.valueOf(e.getMostSpecificCause().getMessage());
+        java.util.regex.Matcher field = java.util.regex.Pattern.compile("\"([A-Za-z0-9_]+)\"[^\n]*").matcher(message);
+        if (message.contains("OffsetDateTime") || message.contains("LocalDate") || message.contains("Instant")) {
+            detail = "a date and time needs the time zone as well: send 2027-01-05T09:00:00Z or 2027-01-05T09:00:00+02:00, "
+                    + "not a date on its own";
+        } else if (message.contains("java.lang.Integer") || message.contains("java.math.BigDecimal") || message.contains("java.lang.Long")) {
+            detail = "one of the numbers in the body is not a number";
+        } else if (message.contains("Cannot deserialize value of type")) {
+            detail = "one of the values in the body is not of the expected type";
+        }
+        if (field.find() && !message.contains("JSON parse error") ) detail = detail + " (field: " + field.group(1) + ")";
+        var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
+        pd.setProperty("code", "VALIDATION_FAILED");
+        return pd;
+    }
+
     /** A rejected body used to answer with a bare 400 and no clue which field was wrong. Every field error is now named. */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ProblemDetail invalidBody(MethodArgumentNotValidException e) {
         // The field and what is wrong with it, never the framework's English sentence: the app says it in Arabic.
-        var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "One or more fields are invalid");
-        pd.setProperty("code", "VALIDATION_FAILED");
         List<Map<String, String>> errors = e.getBindingResult().getFieldErrors().stream()
                 .map(f -> Map.of("field", f.getField(), "code", violationCode(f.getCode())))
                 .toList();
+        String named = errors.isEmpty() ? "" : errors.get(0).get("field") + " (" + errors.get(0).get("code") + ")";
+        var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+                named.isEmpty() ? "One or more fields are invalid" : "One or more fields are invalid: " + named);
+        pd.setProperty("code", "VALIDATION_FAILED");
         pd.setProperty("errors", errors);
         return pd;
     }

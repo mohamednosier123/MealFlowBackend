@@ -28,7 +28,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/v1/driver")
 class DriverPoolController {
 
-    record PoolOrder(UUID orderId, String vendorName, String employeeName, String deliveryLabel, BigDecimal deliveryFee,
+    record PoolOrder(UUID orderId, UUID deliveryId, String vendorName, String employeeName, String deliveryLabel, BigDecimal deliveryFee,
                      OffsetDateTime readySince, OffsetDateTime offeredUntil, boolean offeredToMe) {}
 
     private final JdbcTemplate db;
@@ -47,7 +47,7 @@ class DriverPoolController {
         UUID me = caller();
         return db.query("""
                 select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.created_at,
-                       a.offered_until, a.driver_user_id
+                       a.offered_until, a.driver_user_id, a.id
                 from delivery_assignments a
                 join ordering.orders o on o.id = a.order_id and o.tenant_id = a.tenant_id
                 join company.employees e on e.id = o.employee_id and e.tenant_id = o.tenant_id
@@ -55,7 +55,7 @@ class DriverPoolController {
                   and (a.status = 'AVAILABLE'
                        or (a.status = 'OFFERED' and (a.driver_user_id = ? or a.offered_until < now())))
                 order by a.offered_until nulls first, o.created_at
-                """, (rs, n) -> new PoolOrder(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
+                """, (rs, n) -> new PoolOrder(rs.getObject(1, UUID.class), rs.getObject(9, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
                 rs.getBigDecimal(5), rs.getObject(6, OffsetDateTime.class), rs.getObject(7, OffsetDateTime.class),
                 me.equals(rs.getObject(8, UUID.class))), tenant, me);
     }
@@ -114,12 +114,12 @@ class DriverPoolController {
     private java.util.List<PoolOrder> poolRow(UUID tenant, UUID orderId, UUID me) {
         return db.query("""
                 select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.created_at,
-                       a.offered_until, a.driver_user_id
+                       a.offered_until, a.driver_user_id, a.id
                 from delivery_assignments a
                 join ordering.orders o on o.id = a.order_id and o.tenant_id = a.tenant_id
                 join company.employees e on e.id = o.employee_id and e.tenant_id = o.tenant_id
                 where a.tenant_id = ? and a.order_id = ?
-                """, (rs, n) -> new PoolOrder(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
+                """, (rs, n) -> new PoolOrder(rs.getObject(1, UUID.class), rs.getObject(9, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
                 rs.getBigDecimal(5), rs.getObject(6, OffsetDateTime.class), rs.getObject(7, OffsetDateTime.class),
                 me.equals(rs.getObject(8, UUID.class))), tenant, orderId);
     }

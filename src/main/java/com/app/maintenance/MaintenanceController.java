@@ -471,6 +471,12 @@ class MaintenanceController {
     @PostMapping("/requests/{id}/paid")
     @Transactional
     MaintenanceRequestView paid(@PathVariable UUID id) {
+        // Who may do it comes first: an office account pressing this was told the request was in the wrong state, which
+        // reads like a mistake in the request rather than a door that is not theirs.
+        String r = role();
+        if (!r.equals("FINANCE") && !r.equals("ADMIN"))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,
+                    "FORBIDDEN: only the money desk records the payment of a maintenance job");
         MaintenanceRequestView v = transition(id, "CONFIRMED", "PAID", "Vendor paid", "FINANCE");
         db.update("update maintenance.requests set paid_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
         notifyStep(TenantContext.require(), vendorPeople(TenantContext.require(), v.vendorId()),

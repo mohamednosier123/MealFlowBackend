@@ -169,7 +169,18 @@ class OfficeAccountController {
         var again = db.query("select id,amount from office.ledger_entries where tenant_id=? and idempotency_key=?", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2)}, c.tenant(), key);
         if (!again.isEmpty()) return new RefundView((UUID) again.get(0)[0], OfficeSupport.money(((BigDecimal) again.get(0)[1]).negate()), OfficeSupport.money(s.balance(c.tenant(), employee)));
         var charge = db.query("select id,amount from office.ledger_entries where tenant_id=? and idempotency_key=?", (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getBigDecimal(2)}, c.tenant(), chargeKey)
-                .stream().findFirst().orElseThrow(() -> new ConflictException("NOTHING_TO_REFUND: this was never charged (only delivered orders and requests are)"));
+                .stream().findFirst().orElseThrow(() -> {
+                    // The money may never have touched the company account: a request paid on the office boy's credit was
+                    // taken off the person's credit, not charged here. Saying "never charged" hid where the money went.
+                    Integer onCredit = "REQUEST".equals(refType)
+                            ? db.queryForObject("select count(*) from office.provider_credit where tenant_id=? and request_id=? and source='REQUEST'", Integer.class, c.tenant(), refId)
+                            : 0;
+                    if (onCredit != null && onCredit > 0)
+                        throw new ConflictException("REFUND_VIA_CREDIT: this request was paid on the office boy's credit, "
+                                + "so the money is in that credit and not in the company account; settle it from the credit, "
+                                + "not as an account refund");
+                    throw new ConflictException("NOTHING_TO_REFUND: this was never charged (only delivered orders and requests are)");
+                });
         UUID chargeId = (UUID) charge[0];
         BigDecimal refunded = db.queryForObject("select coalesce(-sum(amount),0) from office.ledger_entries where reverses_entry_id=? and kind='REFUND'", BigDecimal.class, chargeId);
         BigDecimal room = ((BigDecimal) charge[1]).subtract(refunded);
