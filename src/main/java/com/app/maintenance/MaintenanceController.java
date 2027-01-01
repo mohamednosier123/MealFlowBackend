@@ -316,10 +316,14 @@ class MaintenanceController {
     MaintenanceRequestView quote(@PathVariable UUID id, @Valid @RequestBody MaintenanceQuoteRequest r) {
         UUID tenant = TenantContext.require();
         var m = lock(id);
-        if (!List.of("ASSIGNED", "QUOTED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
+        // The first price comes from an assigned request. Every later price is a revision: the technician found more than
+        // he priced, and he sends it after the offer was chosen or the price was approved - which is when he is standing
+        // in front of the fault. Refusing those states left the revision path untestable and the job stuck.
+        if (!List.of("ASSIGNED", "QUOTED", "SELECTED", "PRICE_APPROVED", "DONE").contains(m.status()))
+            throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
         // The technician who finds more than he priced does not start the work: he sends a new price with the reason, and
         // the person who asked decides. The reason is what the employee reads before he pays more than he agreed to.
-        boolean revised = "QUOTED".equals(m.status());
+        boolean revised = !List.of("ASSIGNED", "QUOTED").contains(m.status());
         if (revised && (r.reason() == null || r.reason().isBlank()))
             throw new ConflictException("QUOTE_REASON_REQUIRED: a new price after the visit has to say why the first one changed");
         assertMyOffer(id);
@@ -330,7 +334,7 @@ class MaintenanceController {
         // A revised price comes from the workshop already assigned, so it is selected on arrival and waits for the
         // requester's decision instead of another round of choosing.
         db.update("update maintenance.requests set quote_amount=?,quote_note=?,status=?,inspection_fee=coalesce(?,inspection_fee),updated_at=now() where tenant_id=? and id=?",
-                r.amount(), r.note(), revised ? "SELECTED" : "QUOTED", revised ? null : r.inspectionFee(), tenant, id);
+                r.amount(), r.note(), revised ? "SELECTED" : "QUOTED", r.inspectionFee(), tenant, id);
         if (revised) db.update("update maintenance.offers set status='SELECTED',updated_at=now() where tenant_id=? and request_id=? and vendor_id = any(?)",
                 tenant, id, myVendors().toArray(new UUID[0]));
         event(tenant, id, m.status(), revised ? "SELECTED" : "QUOTED", revised ? r.reason().trim() : "Vendor sent a price");
