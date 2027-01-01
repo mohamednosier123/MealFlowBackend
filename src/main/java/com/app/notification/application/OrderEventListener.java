@@ -60,6 +60,20 @@ class OrderEventListener {
         }
     }
 
+    /** The restaurant has not answered yet: one reminder, before the order is taken back. */
+    @ApplicationModuleListener
+    void on(com.app.ordering.OrderResponseReminder e) {
+        OrderView order = ordering.findOrder(e.tenantId(), e.orderId()).orElse(null);
+        if (order == null) return;
+        Map<String, String> params = new HashMap<>();
+        vendorNames(params, e.tenantId(), order.vendorId(), order.vendorName());
+        params.put("title", "");
+        params.put("actor", order.employeeName());
+        params.put("detail", lines(order.lines()));
+        dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_ORDER_REMINDER, params,
+                "VENDOR_ORDER", order.id().toString(), null);
+    }
+
     /** An app call reaches the vendor's managers; the other people on a shared order hear what the vendor said. */
     @ApplicationModuleListener
     void on(OrderCallEvent e) {

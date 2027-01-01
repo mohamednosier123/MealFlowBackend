@@ -24,6 +24,8 @@ public final class NotificationTemplates {
                     : new String[] {"{actor} asks you to add your items", "Order \"{title}\" at {vendor}"};
             case GROUP_MESSAGE -> ar ? new String[] {"{actor} في «{title}»", "{detail}"} : new String[] {"{actor} in \"{title}\"", "{detail}"};
             case VENDOR_NEW_ORDER -> ar ? new String[] {"طلب جديد", "{actor}: {detail}"} : new String[] {"New order", "{actor}: {detail}"};
+            case VENDOR_ORDER_REMINDER -> ar ? new String[] {"طلب مستني ردك", "{actor}: الطلب ده مستني موافقتك من ٥ دقايق، وبعده هيتلغي تلقائي"}
+                    : new String[] {"An order is waiting for your answer", "{actor}: this order has been waiting 5 minutes, and it is cancelled automatically after that"};
             case VENDOR_CALL -> ar ? new String[] {"مكالمة من التطبيق", "{actor} بيتصل بيك بخصوص طلب من {vendor}"}
                     : new String[] {"Incoming app call", "{actor} is calling you about an order from {vendor}"};
             case CALL_OUTCOME -> ar ? new String[] {"{actor} كلم المطعم", "{detail}"} : new String[] {"{actor} spoke with the vendor", "{detail}"};

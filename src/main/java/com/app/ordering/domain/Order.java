@@ -22,6 +22,13 @@ public record Order(UUID id, UUID tenantId, UUID employeeId, UUID vendorId, Stri
                 deliveryLatitude, deliveryLongitude, deliveryLabel, deliveryNote, scheduledFor, prepMinutes);
     }
 
+    /** The same order with a different payment state: a paid order that was cancelled waits for its refund. */
+    public Order withPaymentStatus(PaymentStatus next) {
+        return new Order(id, tenantId, employeeId, vendorId, vendorName, status, next, lines, itemsTotal, deliveryFee,
+                companySubsidy, employeePays, note, idempotencyKey, ledgerTransactionId, createdAt, deliveredAt,
+                deliveryLatitude, deliveryLongitude, deliveryLabel, deliveryNote, scheduledFor, prepMinutes);
+    }
+
     /** The moment the employee can no longer cancel or change this order. */
     public Instant cancellationCutoff() {
         int prep = prepMinutes == null || prepMinutes <= 0 ? 30 : prepMinutes;

@@ -368,6 +368,33 @@ class OrderingService implements OrderingApi {
         return view(tenantId, saved);
     }
 
+    /**
+     * The restaurant never answered. The order is called off with a reason the employee can read, anything still waiting
+     * to be paid is cancelled so no cash is collected for a meal nobody cooked, and an order that was already paid is
+     * marked for a refund instead of being reversed behind finance's back.
+     *
+     * <p>Returns false when the order is no longer waiting for an answer: a kitchen that accepted it in the meantime owns
+     * it, and the sweep must not take it away.
+     */
+    boolean cancelUnanswered(UUID tenantId, UUID orderId, String reason) {
+        Order order = load(tenantId, orderId);
+        if (order.status() != OrderStatus.SUBMITTED) return false;
+        db.update("""
+                update public.payment_intents set status = 'CANCELLED', updated_at = now()
+                 where tenant_id = ? and order_id = ?
+                   and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','PENDING_PROVIDER','REQUIRES_PROVIDER_CONFIGURATION')
+                """, tenantId, orderId);
+        Order saved = order.withStatus(OrderStatus.CANCELLED);
+        if (order.paymentStatus() == PaymentStatus.PAID) saved = saved.withPaymentStatus(PaymentStatus.REFUND_PENDING);
+        saved = orders.save(saved);
+        db.update("update ordering.orders set cancellation_reason = ? where tenant_id = ? and id = ?", reason, tenantId, orderId);
+        recordHistory(tenantId, orderId, OrderStatus.CANCELLED, null, reason);
+        audit(tenantId, null, "ORDER_CANCELLED", "ORDER", orderId,
+                "{\"by\":\"no answer from the restaurant\",\"payment\":\"" + saved.paymentStatus() + "\"}");
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), OrderStatus.CANCELLED, null));
+        return true;
+    }
+
     @Override
     public OrderView transition(UUID tenantId, UUID orderId, OrderAction action, UUID actorEmployeeId) {
         return transition(tenantId, orderId, action, actorEmployeeId, null);
