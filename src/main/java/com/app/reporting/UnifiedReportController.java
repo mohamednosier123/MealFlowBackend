@@ -124,7 +124,8 @@ class UnifiedReportController {
 
         // What is still owed comes from the ledger, the same answer the wallet gives: the reservations table says what was
         // booked, the ledger says what is still on the person, and only one of them can be the number on a screen.
-        Map<UUID, com.app.ledger.OwedBreakdown> owedByPerson = ledger.owedByEmployee(tenant, start.toInstant(), end.toInstant());
+        // It is a balance, not a figure for a period, so the chosen dates do not narrow it: they narrow what was spent.
+        Map<UUID, com.app.ledger.OwedBreakdown> owedByPerson = ledger.owedByEmployee(tenant, null, null);
         for (Map.Entry<UUID, com.app.ledger.OwedBreakdown> e : owedByPerson.entrySet()) {
             Row row = rows.computeIfAbsent(e.getKey(), k -> new Row("-", ""));
             row.owed(e.getValue().orders(), e.getValue().buffet(), e.getValue().group(), e.getValue().other());
@@ -206,11 +207,15 @@ class UnifiedReportController {
             return this;
         }
 
-        /** The owed numbers, from the ledger: they replace what the per-table queries said, they do not add to them. */
+        /**
+         * The owed numbers, from the ledger: they replace what the per-table queries said, they do not add to them. The
+         * office column carries what the ledger files under the group and the rest, and the office boy's own credit table
+         * is not added on top: it is the same money, and counting it twice is what made the report disagree with the wallet.
+         */
         Row owed(BigDecimal orders, BigDecimal buffet, BigDecimal group, BigDecimal other) {
             restaurantsOwed = orders;
             buffetOwed = buffet;
-            officeOwed = officeOwed.add(other).add(group);
+            officeOwed = group.add(other);
             return this;
         }
     }
