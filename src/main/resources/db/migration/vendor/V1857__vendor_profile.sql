@@ -45,3 +45,9 @@ alter table vendor.vendor_drivers force row level security;
 create policy tenant_isolation on vendor.vendor_drivers
   using (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
   with check (current_setting('app.bypass_rls', true) = 'on' or tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+
+-- Every restaurant that already exists gets a profile row with the defaults, so no screen has to cope with a
+-- restaurant that has no file yet. Its name, price list and delivery setting stay where they are.
+insert into vendor.vendor_profiles (tenant_id, vendor_id)
+select v.tenant_id, v.id from vendor.vendors v
+on conflict (tenant_id, vendor_id) do nothing;
