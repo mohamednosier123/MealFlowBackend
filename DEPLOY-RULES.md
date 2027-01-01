@@ -32,7 +32,16 @@ Do not wait for a diagnosis while the user's server is down.
 This cluster is the user's own demo server. Building and pushing an image is fine; changing what runs on it
 is not, until the person who owns it says so.
 
-## 4. Verify with numbers
+## 4. The image tag is the full 40-character SHA
+
+The registry tags images with `${{ github.sha }}`, never a short one. Deploying `:<first-7>` produces a pod that
+cannot pull its image, and the service stays down until someone notices. Copy the whole SHA:
+
+```bash
+git rev-parse HEAD        # 40 characters, and that is what goes after the colon
+```
+
+## 5. Verify with numbers
 
 After a deploy, prove the change on the live API: the endpoint, the before and after values, and the
 readiness check. A green build is not proof.
