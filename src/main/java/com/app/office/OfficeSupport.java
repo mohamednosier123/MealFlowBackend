@@ -314,10 +314,11 @@ class OfficeSupport {
     UUID providerCredit(UUID tenant, UUID employee, UUID provider, UUID orderId, BigDecimal amount, String method, LocalDate due, UUID by) {
         UUID id = UUID.randomUUID();
         boolean cash = "CASH".equals(method);
+        // Cash handed over at the door is still owed until the office boy says he has it: a debt that marks itself paid is
+        // a debt nobody ever confirms, and the person's screen then says nothing is outstanding while his pocket disagrees.
         List<UUID> inserted = db.query("insert into office.provider_credit(id,tenant_id,employee_id,provider_employee_id,order_id,amount,due_date,status,paid_at,recorded_by) "
-                        + "values (?,?,?,?,?,?,?,?,?,?) on conflict (tenant_id,order_id) do nothing returning id",
-                (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, orderId, amount, due, cash ? "PAID" : "DUE",
-                cash ? java.time.OffsetDateTime.now() : null, cash ? by : null);
+                        + "values (?,?,?,?,?,?,?,'DUE',null,null) on conflict (tenant_id,order_id) do nothing returning id",
+                (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, orderId, amount, due);
         if (inserted.isEmpty()) return db.queryForObject("select id from office.provider_credit where tenant_id=? and order_id=?", UUID.class, tenant, orderId);
         db.update("update office.orders set provider_credit_id=?,due_date=? where tenant_id=? and id=?", id, due, tenant, orderId);
         return id;
@@ -331,7 +332,7 @@ class OfficeSupport {
         UUID id = UUID.randomUUID();
         boolean cash = "CASH".equals(method);
         List<UUID> inserted = db.query("insert into office.provider_credit(id,tenant_id,employee_id,provider_employee_id,request_id,amount,due_date,status,paid_at,recorded_by,source) "
-                        + "values (?,?,?,?,?,?,?,?,?,?,'REQUEST') on conflict (tenant_id,request_id) do nothing returning id",
+                        + "values (?,?,?,?,?,?,?,?,'DUE',null,null,'REQUEST') on conflict (tenant_id,request_id) do nothing returning id",
                 (rs, n) -> (UUID) rs.getObject(1), id, tenant, employee, provider, requestId, amount, due, cash ? "PAID" : "DUE",
                 cash ? java.time.OffsetDateTime.now() : null, cash ? by : null);
         if (inserted.isEmpty()) return db.queryForObject("select id from office.provider_credit where tenant_id=? and request_id=?", UUID.class, tenant, requestId);

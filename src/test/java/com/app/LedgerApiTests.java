@@ -91,6 +91,63 @@ class LedgerApiTests {
                 () -> ledger.reverse(company.id(), charge.transactionId(), com.app.ledger.TransactionType.CANCELLATION_ADJUSTMENT, null, "r2-" + s));
     }
 
+    /**
+     * The one thing a cancellation must do: put the account back exactly where it was before the order. Spending and paid
+     * both moving up by the amount of the order is the failure this guards against - the balance looked right and the
+     * two numbers above it were a lie.
+     */
+    @Test
+    void cancellingPutsSpendingPaidAndOutstandingBackWhereTheyWere() {
+        String s = uniq();
+        CompanyView company = companyApi.registerCompany(new RegisterCompanyCommand("Co", "Admin", "admin@" + s + ".test", PASSWORD));
+        EmployeeView eve = companyApi.addEmployee(company.id(), new AddEmployeeCommand("Eve", "eve@" + s + ".test", PASSWORD, null));
+        AllocationResult result = allocation.allocate(new AllocationRequest(Money.EGP,
+                List.of(new Participant(eve.id(), Money.egp("100"), 1)), null, null, null,
+                SharedAmount.of(Money.egp("30"), AllocationRule.EQUAL)));
+
+        var before = ledger.wallet(company.id(), eve.id(), java.time.ZonedDateTime.now());
+
+        // a deferred order and a cash one, then both cancelled
+        PostedTransaction deferred = ledger.postOrderCharge(company.id(), UUID.randomUUID(), result, false, null, "d-" + s);
+        PostedTransaction cash = ledger.postOrderCharge(company.id(), UUID.randomUUID(), result, true, null, "c-" + s);
+        var charged = ledger.wallet(company.id(), eve.id(), java.time.ZonedDateTime.now());
+        assertThat(charged.totalSpending()).isEqualTo(Money.egp("140"));      // 70 + 70, each of them spent
+        assertThat(charged.amountPaid()).isEqualTo(Money.egp("70"));           // the cash one was paid at the counter
+        assertThat(charged.outstanding()).isEqualTo(Money.egp("70"));
+
+        ledger.reverse(company.id(), deferred.transactionId(), com.app.ledger.TransactionType.CANCELLATION_ADJUSTMENT, null, "rd-" + s);
+        ledger.reverse(company.id(), cash.transactionId(), com.app.ledger.TransactionType.CANCELLATION_ADJUSTMENT, null, "rc-" + s);
+
+        var after = ledger.wallet(company.id(), eve.id(), java.time.ZonedDateTime.now());
+        assertThat(after.totalSpending()).isEqualTo(before.totalSpending());
+        assertThat(after.amountPaid()).isEqualTo(before.amountPaid());
+        assertThat(after.outstanding()).isEqualTo(before.outstanding());
+    }
+
+    /** The wallet has to add up: every component on the screen, and spending minus paid, give the same balance. */
+    @Test
+    void theWalletComponentsAddUpToOutstanding() {
+        String s = uniq();
+        CompanyView company = companyApi.registerCompany(new RegisterCompanyCommand("Co", "Admin", "admin@" + s + ".test", PASSWORD));
+        EmployeeView eve = companyApi.addEmployee(company.id(), new AddEmployeeCommand("Eve", "eve@" + s + ".test", PASSWORD, null));
+        AllocationResult one = allocation.allocate(new AllocationRequest(Money.EGP,
+                List.of(new Participant(eve.id(), Money.egp("100"), 1)), null, null, null,
+                SharedAmount.of(Money.egp("30"), AllocationRule.EQUAL)));
+
+        ledger.postOrderCharge(company.id(), UUID.randomUUID(), one, false, null, "o1-" + s);
+        ledger.postOrderCharge(company.id(), UUID.randomUUID(), one, true, null, "o2-" + s);
+        ledger.postBuffetReservationCharge(company.id(), UUID.randomUUID(), one, false, null, "b1-" + s);
+        UUID paidOrder = UUID.randomUUID();
+        ledger.postOrderCharge(company.id(), paidOrder, one, false, null, "o3-" + s);
+        ledger.postPayment(company.id(), eve.id(), paidOrder, Money.egp("20"), com.app.ledger.PaymentChannel.CASH,
+                eve.id(), null, "p1-" + s);
+
+        var w = ledger.wallet(company.id(), eve.id(), java.time.ZonedDateTime.now());
+        Money components = w.ordersOwed().plus(w.buffetOwed()).plus(w.groupOwed()).plus(w.otherOwed()).plus(w.officeOwed());
+        assertThat(components).isEqualTo(w.outstanding());
+        assertThat(w.totalSpending().minus(w.amountPaid())).isEqualTo(w.outstanding());
+    }
+
     @Test
     void anAdminCannotReadOrConfigureAnEmployeeOfAnotherCompany() throws Exception {
         String a = uniq(), b = uniq();

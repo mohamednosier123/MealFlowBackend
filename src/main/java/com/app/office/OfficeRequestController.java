@@ -395,6 +395,15 @@ class OfficeRequestController {
      * carry fixed keys, so retrying the request can never post them twice.
      */
     private void deliver(OfficeSupport.Caller c, Locked r, OfficeRules.Actor actor) {
+        // Two people confirm the same handover: the office boy hands it over and the employee says he has it. The same
+        // hand pressing twice is a conflict; the other hand confirming the same fact is not, and must not look like an
+        // error on a screen about something that already happened.
+        if ("DELIVERED".equals(r.status())) {
+            List<UUID> by = db.query("select by_user from office.request_events where request_id=? and to_status='DELIVERED' order by at desc limit 1",
+                    (rs, n) -> rs.getObject(1, UUID.class), r.id());
+            if (!by.isEmpty() && c.userId().equals(by.get(0))) throw new ConflictException("ALREADY_DELIVERED: you already marked this delivered");
+            return;
+        }
         BigDecimal total = db.query("select total from office.quotations where request_id=? and status='APPROVED'", (rs, n) -> rs.getBigDecimal(1), r.id()).stream().findFirst()
                 .orElseThrow(() -> new ConflictException("NO_APPROVED_PRICE: the employee has not approved a price"));
         boolean free = Boolean.TRUE.equals(db.queryForObject("select free from office.requests where tenant_id=? and id=?", Boolean.class, c.tenant(), r.id()));

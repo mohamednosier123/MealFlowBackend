@@ -24,4 +24,11 @@ public record WalletView(
         /** What was paid and refunded outside any one order: it reduces the total and belongs to no bucket. */
         Money settled,
         Money ordersLedgerTotal,
-        Money ordersPaidCash) {}
+        Money ordersPaidCash,
+        /** Money that is on the account but belongs to no order, the buffet or a shared order. */
+        Money otherOwed,
+        /**
+         * What the office boy is owed: the company tab he carries plus his own credit. It is a separate ledger, so it is
+         * its own component, and the components add up to {@code outstanding} - one number, one name, everywhere.
+         */
+        Money officeOwed) {}

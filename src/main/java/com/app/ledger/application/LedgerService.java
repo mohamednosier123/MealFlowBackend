@@ -118,30 +118,16 @@ class LedgerService implements LedgerApi {
         // Reading every CANCELLATION_ADJUSTMENT as spending made a refunded payment look like fresh spending.
         record Totals(Money spending, Money paid, Money outstanding, Money company) {}
         Totals w = db.query("""
-                select coalesce(sum(case when e.account='EMPLOYEE_RECEIVABLE' then e.amount else 0 end),0),
-                       coalesce(sum(case when e.account='EMPLOYEE_RECEIVABLE'
-                                          and (e.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')
-                                               or (e.transaction_type='CANCELLATION_ADJUSTMENT'
-                                                   and coalesce(orig.type::text,'') in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')))
-                                         then e.amount else 0 end),0),
-                       coalesce(sum(case when e.account='EMPLOYEE_RECEIVABLE'
-                                          and (e.transaction_type in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND')
-                                               or (e.transaction_type='CANCELLATION_ADJUSTMENT'
-                                                   and coalesce(orig.type::text,'') in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND')))
-                                         then -e.amount else 0 end),0),
-                       coalesce(sum(case when e.account='COMPANY_SUBSIDY_EXPENSE'
-                                          and (e.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')
-                                               or (e.transaction_type='CANCELLATION_ADJUSTMENT'
-                                                   and coalesce(orig.type::text,'') in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')))
-                                         then e.amount else 0 end),0)
-                  from ledger.ledger_entries e
-                  left join ledger.ledger_transactions t on t.id = e.transaction_id
-                  left join ledger.ledger_transactions orig on orig.id = t.reverses_transaction_id
-                 where e.tenant_id = ? and e.employee_id = ?
-                   and e.account in ('EMPLOYEE_RECEIVABLE','COMPANY_SUBSIDY_EXPENSE')
-                """, (rs, n) -> new Totals(Money.of(rs.getBigDecimal(2), Money.EGP), Money.of(rs.getBigDecimal(3), Money.EGP),
-                        Money.of(rs.getBigDecimal(1), Money.EGP), Money.of(rs.getBigDecimal(4), Money.EGP)),
-                tenantId, employeeId).stream().findFirst()
+                select coalesce(sum(case when role='SPEND' then amount else 0 end),0),
+                       coalesce(sum(case when role='PAID' then -amount else 0 end),0),
+                       coalesce(sum(amount),0),
+                       coalesce((select sum(s.amount) from ledger.ledger_entries s
+                                  where s.tenant_id=? and s.employee_id=? and s.account='COMPANY_SUBSIDY_EXPENSE'),0)
+                  from (""" + ENTRY_ROLE + """
+                       ) x
+                """, (rs, n) -> new Totals(Money.of(rs.getBigDecimal(1), Money.EGP), Money.of(rs.getBigDecimal(2), Money.EGP),
+                        Money.of(rs.getBigDecimal(3), Money.EGP), Money.of(rs.getBigDecimal(4), Money.EGP)),
+                tenantId, employeeId, tenantId, employeeId).stream().findFirst()
                 .orElse(new Totals(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
         AllowancePolicy policy = policyFor(tenantId, employeeId);
         RemainingAllowance remaining = AllowanceCalculator.remaining(policy, entries, at);
@@ -178,12 +164,59 @@ class LedgerService implements LedgerApi {
                 tenantId, employeeId, tenantId, employeeId, tenantId, employeeId).stream().findFirst()
                 .orElse(new Split(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP),
                         Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
+        // The office boy keeps his own ledger, so his part is asked for on its own and added as its own component: the
+        // company tab plus what the person still owes him, and the money already handed to him.
+        record Office(Money owed, Money paid) {}
+        Office office = db.query("""
+                select coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=? and l.employee_id=?),0)
+                     + coalesce((select sum(c.amount) from office.provider_credit c where c.tenant_id=? and c.employee_id=? and c.status='DUE'),0),
+                       coalesce(-(select sum(l.amount) from office.ledger_entries l where l.tenant_id=? and l.employee_id=? and l.amount < 0),0)
+                     + coalesce((select sum(c.amount) from office.provider_credit c where c.tenant_id=? and c.employee_id=? and c.status='PAID'),0)
+                """, (rs, n) -> new Office(Money.of(rs.getBigDecimal(1), Money.EGP), Money.of(rs.getBigDecimal(2), Money.EGP)),
+                tenantId, employeeId, tenantId, employeeId, tenantId, employeeId, tenantId, employeeId).stream().findFirst()
+                .orElse(new Office(Money.zero(Money.EGP), Money.zero(Money.EGP)));
+        Money officeSpending = office.owed().plus(office.paid());
         // The one number and its parts come from the same pass, so the wallet can never show a total its own breakdown
-        // does not add up to.
-        return new WalletView(split.charged(), split.settled(), split.outstanding(), w.company(),
+        // does not add up to: every bucket plus the office, and spending minus paid equal to the whole.
+        return new WalletView(w.spending().plus(officeSpending), w.paid().plus(office.paid()), w.outstanding().plus(office.owed()), w.company(),
                 policy == null ? null : policy.monthlyAmount(), remaining.monthly(), remaining.daily(),
-                split.orders(), split.buffet(), split.group(), split.settled(), split.ordersTotal(), split.ordersPaidCash());
+                split.orders(), split.buffet(), split.group(), split.settled(), split.ordersTotal(), split.ordersPaidCash(),
+                split.other(), office.owed());
     }
+
+    /**
+     * What an entry on the employee's account actually is: spending, or money received. A charge is spending; the cash leg
+     * of a cash charge is money received in the same breath; a reversal counts as the entry it reverses, so cancelling a
+     * charge takes the spending back instead of looking like a payment. Written once: spending minus paid is the balance,
+     * for every account, and a cancellation lands back exactly where the account was before the order.
+     */
+    private static final String ENTRY_ROLE = """
+                select e.amount,
+                       case
+                         when e.transaction_type <> 'CANCELLATION_ADJUSTMENT' then
+                           case
+                             when e.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION') then
+                               case when e.amount > 0 then 'SPEND' else 'PAID' end
+                             when e.transaction_type in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND') then 'PAID'
+                             else 'OTHER'
+                           end
+                         else
+                           case
+                             when o.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION') then
+                               case when o.amount > 0 then 'SPEND' else 'PAID' end
+                             when o.transaction_type in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND') then 'PAID'
+                             else 'OTHER'
+                           end
+                       end as role
+                  from ledger.ledger_entries e
+                  left join ledger.ledger_transactions t on t.id = e.transaction_id
+                  left join ledger.ledger_entries o
+                         on o.transaction_id = t.reverses_transaction_id
+                        and o.account = e.account
+                        and o.employee_id is not distinct from e.employee_id
+                        and o.amount = -e.amount
+                 where e.tenant_id = ? and e.employee_id = ? and e.account = 'EMPLOYEE_RECEIVABLE'
+            """;
 
     /**
      * How a receivable entry is filed: by the thing it was for, and a reversal by the thing its original was for. Written

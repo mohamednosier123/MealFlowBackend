@@ -223,8 +223,14 @@ class OfficeOrderController {
             throw new NotFoundException("Order not found");
         }
         // The second press is not the same action again: it is answered the way a repeated collection is, with a
-        // conflict that names what already happened, instead of a silent success that hides a double tap.
-        if (from.equals(to)) throw new ConflictException("ALREADY_" + to + ": the order is already " + to);
+        // conflict that names what already happened. But the other party confirming the same handover - the office boy
+        // marks it delivered and the employee says he has it - is the same fact, not a double tap, so it is not an error.
+        if (from.equals(to)) {
+            List<UUID> by = db.query("select by_user from office.order_events where order_id=? and to_status=? order by at desc limit 1",
+                    (rs, n) -> rs.getObject(1, UUID.class), id, to);
+            if (!by.isEmpty() && c.userId().equals(by.get(0))) throw new ConflictException("ALREADY_" + to + ": you already moved this order to " + to);
+            return load(c.tenant(), id);
+        }
         if (!OfficeRules.orderMove(from, to, actor)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
 
         db.update("update office.orders set status=?, provider_employee_id=case when ?='ACCEPTED' then ? else provider_employee_id end, reject_reason=case when ?='REJECTED' then ? else reject_reason end,"

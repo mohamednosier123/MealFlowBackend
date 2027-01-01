@@ -35,6 +35,7 @@ class UnifiedReportController {
                        BigDecimal restaurantsSpent, BigDecimal restaurantsOwed,
                        BigDecimal buffetSpent, BigDecimal buffetOwed,
                        BigDecimal officeSpent, BigDecimal officeOwed,
+                       BigDecimal groupOwed, BigDecimal otherOwed,
                        BigDecimal allowanceUsed, BigDecimal totalSpent, BigDecimal totalOwed) {}
 
     /**
@@ -112,15 +113,34 @@ class UnifiedReportController {
                     rows.computeIfAbsent(id, k -> new Row(name, email)).officeSpent(rs.getBigDecimal(4));
                 }, tenant, start, end);
 
+        // A request the office boy bought is office spending too: without it the office column missed half its money.
         db.query("""
-                select c.employee_id, coalesce(sum(c.amount),0)
-                  from office.provider_credit c
-                 where c.tenant_id=? and c.status='DUE' and c.created_at>=? and c.created_at<?
-                 group by 1
+                select r.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''), coalesce(sum(q.total),0)
+                  from office.requests r
+                  join office.quotations q on q.request_id=r.id and q.status='APPROVED'
+                  left join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
+                  left join identity.users u on u.id=e.user_id
+                 where r.tenant_id=? and r.status='DELIVERED' and not r.free and r.delivered_at>=? and r.delivered_at<?
+                 group by 1,2,3
                 """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
-                    Row row = rows.computeIfAbsent(rs.getObject(1, UUID.class), k -> new Row("-", ""));
-                    row.officeOwed = rs.getBigDecimal(2);
+                    UUID id = rs.getObject(1, UUID.class);
+                    String name = rs.getString(2), email = rs.getString(3);
+                    rows.computeIfAbsent(id, k -> new Row(name, email)).officeSpent(rs.getBigDecimal(4));
                 }, tenant, start, end);
+
+        // What the person owes the office: the company tab plus the office boy's own credit, all of it, because a debt is
+        // a balance and not a figure for a period. It is the same query the wallet runs, so the two screens cannot differ.
+        db.query("""
+                select e.id,
+                       coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0)
+                     + coalesce((select sum(c.amount) from office.provider_credit c where c.tenant_id=e.tenant_id and c.employee_id=e.id and c.status='DUE'),0)
+                  from company.employees e
+                 where e.tenant_id=?
+                """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    BigDecimal owedOffice = rs.getBigDecimal(2);
+                    if (owedOffice == null || owedOffice.signum() == 0) return;
+                    rows.computeIfAbsent(rs.getObject(1, UUID.class), k -> new Row("-", "")).officeOwed = owedOffice;
+                }, tenant);
 
         // What is still owed comes from the ledger, the same answer the wallet gives: the reservations table says what was
         // booked, the ledger says what is still on the person, and only one of them can be the number on a screen.
@@ -135,9 +155,9 @@ class UnifiedReportController {
         for (Map.Entry<UUID, Row> e : rows.entrySet()) {
             Row r = e.getValue();
             out.add(new EmployeeRow(e.getKey(), r.name, r.email, r.restaurantsSpent, r.restaurantsOwed, r.buffetSpent,
-                    r.buffetOwed, r.officeSpent, r.officeOwed, r.allowanceUsed,
+                    r.buffetOwed, r.officeSpent, r.officeOwed, r.groupOwed, r.otherOwed, r.allowanceUsed,
                     r.restaurantsSpent.add(r.buffetSpent).add(r.officeSpent),
-                    r.restaurantsOwed.add(r.buffetOwed).add(r.officeOwed)));
+                    r.restaurantsOwed.add(r.buffetOwed).add(r.groupOwed).add(r.otherOwed).add(r.officeOwed)));
         }
         out.sort((a, b) -> b.totalSpent().compareTo(a.totalSpent()));
         BigDecimal consumption = BigDecimal.ZERO, allowances = BigDecimal.ZERO, rest = BigDecimal.ZERO, buf = BigDecimal.ZERO,
@@ -167,17 +187,17 @@ class UnifiedReportController {
                                                                 @RequestParam(required = false) LocalDate to) throws java.io.IOException {
         UnifiedReport r = unified(from, to);
         String[] headers = {"employee", "email", "restaurants_spent", "restaurants_owed", "buffet_spent", "buffet_owed",
-                "office_spent", "office_owed", "allowance_used", "total_spent", "total_owed"};
+                "office_spent", "office_owed", "group_owed", "other_owed", "allowance_used", "total_spent", "total_owed"};
         List<String[]> data = new ArrayList<>();
         for (EmployeeRow e : r.rows()) {
             data.add(new String[]{e.employee(), e.email(), e.restaurantsSpent().toPlainString(), e.restaurantsOwed().toPlainString(),
                     e.buffetSpent().toPlainString(), e.buffetOwed().toPlainString(), e.officeSpent().toPlainString(),
-                    e.officeOwed().toPlainString(), e.allowanceUsed().toPlainString(), e.totalSpent().toPlainString(),
-                    e.totalOwed().toPlainString()});
+                    e.officeOwed().toPlainString(), e.groupOwed().toPlainString(), e.otherOwed().toPlainString(),
+                    e.allowanceUsed().toPlainString(), e.totalSpent().toPlainString(), e.totalOwed().toPlainString()});
         }
         Totals t = r.totals();
         String[] totals = {"total", "", t.restaurantsSpent().toPlainString(), "", t.buffetSpent().toPlainString(), "",
-                t.officeSpent().toPlainString(), "", t.allowances().toPlainString(), t.consumption().toPlainString(),
+                t.officeSpent().toPlainString(), "", "", "", t.allowances().toPlainString(), t.consumption().toPlainString(),
                 t.owedByEmployees().toPlainString()};
         return DuesReportController.workbook("Unified", headers, data, totals, "mealflow-unified.xlsx");
     }
@@ -188,6 +208,7 @@ class UnifiedReportController {
         BigDecimal restaurantsSpent = BigDecimal.ZERO, restaurantsOwed = BigDecimal.ZERO, allowanceUsed = BigDecimal.ZERO;
         BigDecimal buffetSpent = BigDecimal.ZERO, buffetOwed = BigDecimal.ZERO;
         BigDecimal officeSpent = BigDecimal.ZERO, officeOwed = BigDecimal.ZERO;
+        BigDecimal groupOwed = BigDecimal.ZERO, otherOwed = BigDecimal.ZERO;
 
         Row(String name, String email) {
             this.name = name == null || name.isBlank() ? "-" : name;
@@ -209,19 +230,20 @@ class UnifiedReportController {
         }
 
         Row officeSpent(BigDecimal spent) {
-            officeSpent = spent;
+            officeSpent = officeSpent.add(spent == null ? BigDecimal.ZERO : spent);
             return this;
         }
 
         /**
-         * The owed numbers, from the ledger: they replace what the per-table queries said, they do not add to them. The
-         * office column carries what the ledger files under the group and the rest, and the office boy's own credit table
-         * is not added on top: it is the same money, and counting it twice is what made the report disagree with the wallet.
+         * The owed numbers, from the ledger, each under its own name: food orders, the buffet, shared orders, and what is
+         * on the account for no order at all. The office boy's money is a different ledger and comes from its own query,
+         * so a column never carries somebody else's number.
          */
         Row owed(BigDecimal orders, BigDecimal buffet, BigDecimal group, BigDecimal other) {
             restaurantsOwed = orders;
             buffetOwed = buffet;
-            officeOwed = group.add(other);
+            groupOwed = group;
+            otherOwed = other;
             return this;
         }
     }
