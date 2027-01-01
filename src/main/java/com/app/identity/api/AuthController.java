@@ -33,14 +33,25 @@ class AuthController {
     private final SessionLifecycleService sessions;
     private final AuthRateLimiter rateLimiter;
 
-    AuthController(AuthService auth,SessionLifecycleService sessions,AuthRateLimiter rateLimiter) {
+    private final int loginAttempts;
+    private final java.time.Duration loginWindow;
+
+    AuthController(AuthService auth,SessionLifecycleService sessions,AuthRateLimiter rateLimiter,
+                   @org.springframework.beans.factory.annotation.Value("${app.auth.login-attempts:20}") int loginAttempts,
+                   @org.springframework.beans.factory.annotation.Value("${app.auth.login-window-minutes:5}") long loginWindowMinutes) {
+        this.loginAttempts = loginAttempts;
+        this.loginWindow = java.time.Duration.ofMinutes(loginWindowMinutes);
         this.auth = auth;this.sessions=sessions;this.rateLimiter=rateLimiter;
     }
 
     @PostMapping("/login")
     LoginResponse login(@Valid @RequestBody LoginRequest request, jakarta.servlet.http.HttpServletRequest http) {
-        rateLimiter.check("LOGIN",http.getRemoteAddr()+":"+request.email().trim().toLowerCase(java.util.Locale.ROOT),8,java.time.Duration.ofMinutes(15));
+        String loginKey=http.getRemoteAddr()+":"+request.email().trim().toLowerCase(java.util.Locale.ROOT);
+        // The demo signs in from many devices and a person repeats it all day, so the window is wide and a good
+        // sign-in clears the count. Only guessing is throttled.
+        rateLimiter.check("LOGIN",loginKey,loginAttempts,loginWindow);
         LoginResult r = auth.login(request.email(), request.password());
+        rateLimiter.reset("LOGIN",loginKey);
         var issued=sessions.issue(r.user());
         return new LoginResponse(issued.accessToken(),issued.accessExpiresAt(),r.user().id(),r.user().tenantId(),
                 r.user().roles().stream().map(Role::name).sorted().toList(),issued.refreshToken(),issued.refreshExpiresAt());

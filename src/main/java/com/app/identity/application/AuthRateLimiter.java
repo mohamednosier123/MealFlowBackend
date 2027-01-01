@@ -39,6 +39,11 @@ public class AuthRateLimiter {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Too many attempts. Try again later.");
     }
 
+    /** A sign-in that worked clears the count: the limit is there for guessing, not for signing in often. */
+    public void reset(String action, String identifier) {
+        db.update("delete from identity.auth_rate_limits where rate_key=?", hash(action + "|" + identifier));
+    }
+
     private static String hash(String value){
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
         catch(Exception e){throw new IllegalStateException(e);}

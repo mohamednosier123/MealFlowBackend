@@ -58,6 +58,9 @@ app:
     enabled: ${REQUEST_LOG_ENABLED:true}   # one log line per API call (method, path, status, time); no bodies or query values
   rate-limit:
     requests-per-minute: ${RATE_LIMIT_PER_MINUTE:600}   # per client per minute on /api/; 0 switches it off
+  auth:
+    login-attempts: ${AUTH_LOGIN_ATTEMPTS:20}           # failed sign-ins per client and address inside the window
+    login-window-minutes: ${AUTH_LOGIN_WINDOW_MINUTES:5}  # a sign-in that works clears the count
   rls:
     enabled: ${RLS_ENABLED:false}   # true: every request connection carries its tenant so PostgreSQL row-level security applies (V1600)
   business-zone: Africa/Cairo   # local time used to evaluate policy time windows (per-company setting later)
