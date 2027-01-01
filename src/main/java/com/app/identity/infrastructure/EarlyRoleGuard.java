@@ -40,6 +40,9 @@ class EarlyRoleGuard extends OncePerRequestFilter {
     /** Write calls only: a body is what gets parsed before the role is checked, so a read has nothing to leak early. */
     private static final List<Rule> RULES = List.of(
             new Rule("/api/v1/admin/**", ADMIN),
+            // The money desk pays the subscription invoices: it is the one who holds the money, so it is let in at this
+            // door too, before the broader office-admin rule below shuts it out.
+            new Rule("/api/v1/office/admin/subscriptions/invoices/*/pay", ADMIN_OR_FINANCE),
             new Rule("/api/v1/office/admin/**", ADMIN),
             new Rule("/api/v1/employees/**", ADMIN),
             new Rule("/api/v1/reports/**", ADMIN_OR_FINANCE),
