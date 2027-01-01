@@ -83,8 +83,35 @@ public final class GroupCosting {
         AllocationResult allocation = allocator.apply(new AllocationRequest(currency, participants, null,
                 SharedAmount.of(deliveryFee, AllocationRule.EQUAL), null,
                 totalSubsidy.isZero() ? null : SharedAmount.manual(totalSubsidy, subsidyWeights)));
-        return new Result(allocation.lines(), allocation, consolidated, itemsTotal, allocation.companyContribution(),
+        List<ParticipantAllocation> shares = reconcile(allocation, currency);
+        return new Result(shares, allocation, consolidated, itemsTotal, allocation.companyContribution(),
                 allocation.employeeContributions());
+    }
+
+    /**
+     * The parts must add up to the whole, to the piaster: the people's shares of the allowance and of their own money
+     * are the order's own figures, not something a cent away from them. When rounding leaves a remainder it lands on one
+     * person - the largest share, so the adjustment is the smallest it can be - instead of being lost between lines.
+     */
+    static List<ParticipantAllocation> reconcile(AllocationResult allocation, Currency currency) {
+        List<ParticipantAllocation> lines = new ArrayList<>(allocation.lines());
+        if (lines.isEmpty()) return lines;
+        Money allowanceSum = Money.zero(currency), paysSum = Money.zero(currency);
+        for (ParticipantAllocation l : lines) {
+            allowanceSum = allowanceSum.plus(l.companySubsidy());
+            paysSum = paysSum.plus(l.employeePays());
+        }
+        Money allowanceGap = allocation.companyContribution().minus(allowanceSum);
+        Money paysGap = allocation.employeeContributions().minus(paysSum);
+        if (allowanceGap.isZero() && paysGap.isZero()) return lines;
+        int biggest = 0;
+        for (int i = 1; i < lines.size(); i++) {
+            if (lines.get(i).employeePays().amount().compareTo(lines.get(biggest).employeePays().amount()) > 0) biggest = i;
+        }
+        ParticipantAllocation l = lines.get(biggest);
+        lines.set(biggest, new ParticipantAllocation(l.participantId(), l.itemsTotal(), l.discount(), l.delivery(), l.fees(),
+                l.subtotal(), l.companySubsidy().plus(allowanceGap), l.employeePays().plus(paysGap)));
+        return lines;
     }
 
     /** What the vendor prepares: the same dish ordered by several people is one line with the summed quantity. */

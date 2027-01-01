@@ -1,0 +1,173 @@
+package com.app.reporting;
+
+import com.app.shared.TenantContext;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * One report across the three places a person can spend the company's money: the restaurant orders, the buffet and the
+ * office boy. Their ledgers stay separate - the office boy's money is not the restaurant's - but the person reading the
+ * report sees one line per person, and the owner sees one total, because "how much did we spend" cannot be answered
+ * from three screens.
+ */
+@RestController
+@RequestMapping("/api/v1/reports")
+class UnifiedReportController {
+
+    private static final String ACCOUNTS = "hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')";
+
+    /** One person's month in one line: what each place cost, what is still on them, and what the company carried. */
+    record EmployeeRow(UUID employeeId, String employee, String email,
+                       BigDecimal restaurantsSpent, BigDecimal restaurantsOwed,
+                       BigDecimal buffetSpent, BigDecimal buffetOwed,
+                       BigDecimal officeSpent, BigDecimal officeOwed,
+                       BigDecimal allowanceUsed, BigDecimal totalSpent, BigDecimal totalOwed) {}
+
+    /** What the owner is looking at: consumption, the company's share, and the money still out with people. */
+    record Totals(BigDecimal consumption, BigDecimal allowances, BigDecimal restaurantsSpent, BigDecimal buffetSpent,
+                  BigDecimal officeSpent, BigDecimal owedByEmployees) {}
+
+    record UnifiedReport(LocalDate from, LocalDate to, Totals totals, List<EmployeeRow> rows) {}
+
+    private final JdbcTemplate db;
+    private final ZoneId zone;
+
+    UnifiedReportController(JdbcTemplate db, @Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.db = db;
+        this.zone = ZoneId.of(zone);
+    }
+
+    @GetMapping("/unified")
+    @PreAuthorize(ACCOUNTS)
+    UnifiedReport unified(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to) {
+        UUID tenant = TenantContext.require();
+        OffsetDateTime start = (from == null ? LocalDate.now(zone).withDayOfMonth(1) : from).atStartOfDay(zone).toOffsetDateTime();
+        OffsetDateTime end = (to == null ? LocalDate.now(zone) : to).plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        Map<UUID, Row> rows = new LinkedHashMap<>();
+
+        db.query("""
+                select o.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''),
+                       coalesce(sum(o.items_total + o.delivery_fee),0),
+                       coalesce(sum(case when o.payment_mode <> 'CASH' then o.employee_pays else 0 end),0),
+                       coalesce(sum(o.company_subsidy),0)
+                  from ordering.orders o
+                  left join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
+                  left join identity.users u on u.id=e.user_id
+                 where o.tenant_id=? and o.status not in ('CANCELLED','REJECTED','SHARED') and o.created_at>=? and o.created_at<?
+                 group by 1,2,3
+                """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    UUID id = rs.getObject(1, UUID.class);
+                    String name = rs.getString(2), email = rs.getString(3);
+                    Row row = rows.computeIfAbsent(id, k -> new Row(name, email));
+                    row.restaurants(rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6));
+                }, tenant, start, end);
+
+        db.query("""
+                select r.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''),
+                       coalesce(sum(r.charge_amount),0),
+                       coalesce(sum(case when r.cash_collected_at is null then r.employee_pays else 0 end),0),
+                       coalesce(sum(r.company_subsidy),0)
+                  from buffet_reservations r
+                  left join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
+                  left join identity.users u on u.id=e.user_id
+                 where r.tenant_id=? and r.status in ('CONFIRMED','DELIVERED','COMPLETED') and r.created_at>=? and r.created_at<?
+                 group by 1,2,3
+                """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    UUID id = rs.getObject(1, UUID.class);
+                    String name = rs.getString(2), email = rs.getString(3);
+                    Row row = rows.computeIfAbsent(id, k -> new Row(name, email));
+                    row.buffet(rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6));
+                }, tenant, start, end);
+
+        db.query("""
+                select o.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''), coalesce(sum(o.total),0)
+                  from office.orders o
+                  left join company.employees e on e.id=o.employee_id and e.tenant_id=o.tenant_id
+                  left join identity.users u on u.id=e.user_id
+                 where o.tenant_id=? and o.status not in ('CANCELLED','REJECTED') and o.created_at>=? and o.created_at<?
+                 group by 1,2,3
+                """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    UUID id = rs.getObject(1, UUID.class);
+                    String name = rs.getString(2), email = rs.getString(3);
+                    rows.computeIfAbsent(id, k -> new Row(name, email)).officeSpent(rs.getBigDecimal(4));
+                }, tenant, start, end);
+
+        db.query("""
+                select c.employee_id, coalesce(sum(c.amount),0)
+                  from office.provider_credit c
+                 where c.tenant_id=? and c.status='DUE' and c.created_at>=? and c.created_at<?
+                 group by 1
+                """, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    Row row = rows.computeIfAbsent(rs.getObject(1, UUID.class), k -> new Row("-", ""));
+                    row.officeOwed = rs.getBigDecimal(2);
+                }, tenant, start, end);
+
+        List<EmployeeRow> out = new ArrayList<>();
+        for (Map.Entry<UUID, Row> e : rows.entrySet()) {
+            Row r = e.getValue();
+            out.add(new EmployeeRow(e.getKey(), r.name, r.email, r.restaurantsSpent, r.restaurantsOwed, r.buffetSpent,
+                    r.buffetOwed, r.officeSpent, r.officeOwed, r.allowanceUsed,
+                    r.restaurantsSpent.add(r.buffetSpent).add(r.officeSpent),
+                    r.restaurantsOwed.add(r.buffetOwed).add(r.officeOwed)));
+        }
+        out.sort((a, b) -> b.totalSpent().compareTo(a.totalSpent()));
+        BigDecimal consumption = BigDecimal.ZERO, allowances = BigDecimal.ZERO, rest = BigDecimal.ZERO, buf = BigDecimal.ZERO,
+                office = BigDecimal.ZERO, owed = BigDecimal.ZERO;
+        for (EmployeeRow r : out) {
+            consumption = consumption.add(r.totalSpent());
+            allowances = allowances.add(r.allowanceUsed());
+            rest = rest.add(r.restaurantsSpent());
+            buf = buf.add(r.buffetSpent());
+            office = office.add(r.officeSpent());
+            owed = owed.add(r.totalOwed());
+        }
+        return new UnifiedReport(start.toLocalDate(), end.minusDays(1).toLocalDate(),
+                new Totals(consumption, allowances, rest, buf, office, owed), out);
+    }
+
+    private static final class Row {
+        final String name;
+        final String email;
+        BigDecimal restaurantsSpent = BigDecimal.ZERO, restaurantsOwed = BigDecimal.ZERO, allowanceUsed = BigDecimal.ZERO;
+        BigDecimal buffetSpent = BigDecimal.ZERO, buffetOwed = BigDecimal.ZERO;
+        BigDecimal officeSpent = BigDecimal.ZERO, officeOwed = BigDecimal.ZERO;
+
+        Row(String name, String email) {
+            this.name = name == null || name.isBlank() ? "-" : name;
+            this.email = email == null ? "" : email;
+        }
+
+        Row restaurants(BigDecimal spent, BigDecimal owed, BigDecimal allowance) {
+            restaurantsSpent = spent;
+            restaurantsOwed = owed;
+            allowanceUsed = allowanceUsed.add(allowance);
+            return this;
+        }
+
+        Row buffet(BigDecimal spent, BigDecimal owed, BigDecimal allowance) {
+            buffetSpent = spent;
+            buffetOwed = owed;
+            allowanceUsed = allowanceUsed.add(allowance);
+            return this;
+        }
+
+        Row officeSpent(BigDecimal spent) {
+            officeSpent = spent;
+            return this;
+        }
+    }
+}
