@@ -431,8 +431,9 @@ class OrderingService implements OrderingApi {
     private OrderView view(UUID tenantId, Order o) {
         String name = company.findEmployee(tenantId, o.employeeId()).map(EmployeeView::fullName).orElse("");
         java.time.Instant now = java.time.Instant.now();
-        String[] extra = db.query("select payment_mode, cancel_request_status from ordering.orders where tenant_id=? and id=?",
-                (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, tenantId, o.id()).stream().findFirst().orElse(new String[]{null, null});
+        String[] extra = db.query("select payment_mode, cancel_request_status, cancellation_reason from ordering.orders where tenant_id=? and id=?",
+                (rs, n) -> new String[]{rs.getString(1), rs.getString(2), rs.getString(3)}, tenantId, o.id())
+                .stream().findFirst().orElse(new String[]{null, null, null});
         // The employee's own hand on the order ends when the kitchen starts: from PREPARING he asks instead, so neither
         // cancelling nor editing is his any more, and the screen must not offer either.
         boolean changeable = (o.status() == OrderStatus.SUBMITTED || o.status() == OrderStatus.ACCEPTED) && now.isBefore(o.cancellationCutoff());
@@ -440,7 +441,7 @@ class OrderingService implements OrderingApi {
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
                 o.prepMinutes(), o.cancellationCutoff(), changeable, changeable, history(tenantId, o.id()),
-                extra[0], extra[1]);
+                extra[0], extra[1], extra[2]);
     }
 
     /** Writes one step of the order's life. Nothing else in the system may rewrite it. */
