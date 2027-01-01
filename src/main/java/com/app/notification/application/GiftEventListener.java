@@ -15,6 +15,6 @@ class GiftEventListener {
 
     @ApplicationModuleListener
     void on(GiftNotification e) {
-        dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.OFFICE_UPDATE, e.params(), e.targetType(), e.targetId());
+        dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.OFFICE_UPDATE, e.params(), e.targetType(), e.targetId(), e.actorId());
     }
 }

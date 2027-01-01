@@ -22,6 +22,6 @@ class OfficeEventListener {
             try { type = NotificationType.valueOf(e.type()); }
             catch (IllegalArgumentException unknown) { type = NotificationType.OFFICE_UPDATE; }
         }
-        dispatcher.notify(e.tenantId(), e.recipients(), type, e.params(), e.targetType(), e.targetId());
+        dispatcher.notify(e.tenantId(), e.recipients(), type, e.params(), e.targetType(), e.targetId(), e.actorId());
     }
 }

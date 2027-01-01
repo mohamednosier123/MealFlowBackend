@@ -38,7 +38,17 @@ public class NotificationDispatcher {
     }
 
     public void notify(UUID tenantId, Collection<UUID> recipients, NotificationType type, Map<String, String> params, String targetType, String targetId) {
-        List<UUID> people = new LinkedHashSet<>(recipients).stream().filter(id -> id != null).toList();
+        notify(tenantId, recipients, type, params, targetType, targetId, null);
+    }
+
+    /**
+     * The one rule every notification passes through: the person who did the thing is not told about it. A notification
+     * is for whoever needs to know or act next, so the actor is dropped from the recipients here, once, instead of being
+     * remembered at each call site.
+     */
+    public void notify(UUID tenantId, Collection<UUID> recipients, NotificationType type, Map<String, String> params,
+                       String targetType, String targetId, UUID actorId) {
+        List<UUID> people = new LinkedHashSet<>(recipients).stream().filter(id -> id != null && !id.equals(actorId)).toList();
         if (people.isEmpty()) return;
         Map<UUID, List<Device>> byPerson = devices.findByEmployees(tenantId, people).stream().collect(Collectors.groupingBy(Device::employeeId));
         for (UUID person : people) {

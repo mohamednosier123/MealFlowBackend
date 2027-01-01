@@ -195,7 +195,7 @@ class OrderingService implements OrderingApi {
                 cmd.deliveryLatitude(), cmd.deliveryLongitude(), cmd.deliveryLabel(), cmd.deliveryNote(), cmd.scheduledFor(), c.vendor().prepMinutes()));
         db.update("update ordering.orders set payment_mode=? where tenant_id=? and id=?", paymentMode, tenantId, orderId);
         recordHistory(tenantId, orderId, OrderStatus.SUBMITTED, employeeId, null);
-        events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED));
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, OrderStatus.SUBMITTED, employeeId));
         return view(tenantId, order);
     }
 
@@ -263,7 +263,7 @@ class OrderingService implements OrderingApi {
         db.update("update ordering.orders set cancel_requested_at=now(), cancel_request_status='PENDING' where tenant_id=? and id=?",
                 tenantId, order.id());
         recordHistory(tenantId, order.id(), order.status(), employeeId, "CANCEL_REQUESTED");
-        events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), order.status()));
+        events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), order.status(), employeeId));
         return view(tenantId, order);
     }
 
@@ -279,7 +279,7 @@ class OrderingService implements OrderingApi {
         db.update("update ordering.orders set cancel_request_status=? where tenant_id=? and id=?", accept ? "APPROVED" : "REJECTED", tenantId, orderId);
         if (!accept) {
             recordHistory(tenantId, orderId, order.status(), actorEmployeeId, "CANCEL_REQUEST_REJECTED");
-            events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), order.status()));
+            events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), order.status(), actorEmployeeId));
             return view(tenantId, order);
         }
         return move(tenantId, order, OrderAction.CANCEL, Actor.STAFF, actorEmployeeId);
@@ -329,7 +329,7 @@ class OrderingService implements OrderingApi {
                 same.note(), order.idempotencyKey(), charge.transactionId(), order.createdAt(), order.deliveredAt(),
                 order.deliveryLatitude(), order.deliveryLongitude(), order.deliveryLabel(), order.deliveryNote(),
                 order.scheduledFor(), order.prepMinutes()));
-        events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, order.status()));
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, employeeId, order.status(), employeeId));
         return view(tenantId, saved);
     }
 
@@ -356,7 +356,7 @@ class OrderingService implements OrderingApi {
         Order saved = orders.save(order.withStatus(OrderStatus.CANCELLED));
         db.update("update ordering.orders set cancellation_reason = ? where tenant_id = ? and id = ?", reason.trim(), tenantId, orderId);
         recordHistory(tenantId, orderId, OrderStatus.CANCELLED, actorEmployeeId, reason.trim());
-        events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), OrderStatus.CANCELLED));
+        events.publishEvent(new OrderStatusChanged(tenantId, orderId, order.employeeId(), OrderStatus.CANCELLED, actorEmployeeId));
         return view(tenantId, saved);
     }
 
@@ -372,7 +372,7 @@ class OrderingService implements OrderingApi {
         }
         Order saved = orders.save(order.withStatus(next));
         recordHistory(tenantId, order.id(), next, actorId, null);
-        events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), next));
+        events.publishEvent(new OrderStatusChanged(tenantId, order.id(), order.employeeId(), next, actorId));
         return view(tenantId, saved);
     }
 

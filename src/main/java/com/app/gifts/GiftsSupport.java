@@ -159,7 +159,8 @@ class GiftsSupport {
         // A message with no body under it reads as a broken screen; the title and what it is about is the least it says.
         String en = bodyEn == null || bodyEn.isBlank() ? titleEn : bodyEn;
         String ar = bodyAr == null || bodyAr.isBlank() ? titleAr : bodyAr;
-        events.publishEvent(new GiftNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", en, "b_ar", ar), targetType, String.valueOf(target)));
+        events.publishEvent(new GiftNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", en, "b_ar", ar), targetType, String.valueOf(target),
+                com.app.shared.ActingUser.id()));
     }
 
     /** The people who raise and approve campaigns: the administrators of the company. */

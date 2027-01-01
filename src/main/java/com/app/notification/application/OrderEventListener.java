@@ -51,9 +51,9 @@ class OrderEventListener {
         if (e.status() == com.app.ordering.OrderStatus.SUBMITTED) {
             params.put("actor", order.employeeName());
             params.put("detail", lines(order.lines()));
-            dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_NEW_ORDER, params, "VENDOR_ORDER", order.id().toString());
+            dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_NEW_ORDER, params, "VENDOR_ORDER", order.id().toString(), e.actorId());
         } else {
-            dispatcher.notify(e.tenantId(), List.of(e.employeeId()), NotificationType.ORDER_STATUS, params, "ORDER", order.id().toString());
+            dispatcher.notify(e.tenantId(), List.of(e.employeeId()), NotificationType.ORDER_STATUS, params, "ORDER", order.id().toString(), e.actorId());
         }
     }
 
@@ -66,9 +66,9 @@ class OrderEventListener {
         params.put("outcome", e.outcome() == null ? "" : e.outcome());
         params.put("eta", e.etaMinutes() == null ? "" : String.valueOf(e.etaMinutes()));
         if (e.type() == OrderCallEvent.Type.RINGING) {
-            dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_CALL, params, "CALL", e.callId().toString());
+            dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_CALL, params, "CALL", e.callId().toString(), e.employeeId());
         } else {
-            dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.CALL_OUTCOME, params, "GROUP_CHAT", e.targetId().toString());
+            dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.CALL_OUTCOME, params, "GROUP_CHAT", e.targetId().toString(), e.employeeId());
         }
     }
 
@@ -82,18 +82,18 @@ class OrderEventListener {
         params.put("status", e.status().name());
         String id = e.groupOrderId().toString();
         switch (e.type()) {
-            case INVITED -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_INVITED, params, "GROUP_ORDER", id);
-            case JOINED -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_JOINED, params, "GROUP_ORDER", id);
-            case NUDGE -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_NUDGE, params, "GROUP_ORDER", id);
-            case MESSAGE -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_MESSAGE, params, "GROUP_CHAT", id);
-            case STATUS -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_STATUS, params, "GROUP_ORDER", id);
+            case INVITED -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_INVITED, params, "GROUP_ORDER", id, e.actorId());
+            case JOINED -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_JOINED, params, "GROUP_ORDER", id, e.actorId());
+            case NUDGE -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_NUDGE, params, "GROUP_ORDER", id, e.actorId());
+            case MESSAGE -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_MESSAGE, params, "GROUP_CHAT", id, e.actorId());
+            case STATUS -> dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_STATUS, params, "GROUP_ORDER", id, e.actorId());
             case ITEMS_CHANGED -> {
-                dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_ITEMS_CHANGED, params, "GROUP_ORDER", id);
-                if (e.notifyVendors()) dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_ORDER_UPDATED, params, "VENDOR_GROUP", id);
+                dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_ITEMS_CHANGED, params, "GROUP_ORDER", id, e.actorId());
+                if (e.notifyVendors()) dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_ORDER_UPDATED, params, "VENDOR_GROUP", id, e.actorId());
             }
             case CONFIRMED -> {
-                dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_CONFIRMED, params, "GROUP_ORDER", id);
-                if (e.notifyVendors()) dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_NEW_ORDER, params, "VENDOR_GROUP", id);
+                dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.GROUP_CONFIRMED, params, "GROUP_ORDER", id, e.actorId());
+                if (e.notifyVendors()) dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_NEW_ORDER, params, "VENDOR_GROUP", id, e.actorId());
             }
         }
     }

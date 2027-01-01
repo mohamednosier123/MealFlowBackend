@@ -207,7 +207,8 @@ class OfficeSupport {
         if (recipients == null || recipients.isEmpty()) return;
         String en = bodyEn == null || bodyEn.isBlank() ? titleEn + " · " + place(targetType, false) : bodyEn;
         String ar = bodyAr == null || bodyAr.isBlank() ? titleAr + " · " + place(targetType, true) : bodyAr;
-        events.publishEvent(new OfficeNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", en, "b_ar", ar), targetType, String.valueOf(target)));
+        events.publishEvent(new OfficeNotification(tenant, recipients, Map.of("t_en", titleEn, "t_ar", titleAr, "b_en", en, "b_ar", ar), targetType, String.valueOf(target),
+                "OFFICE_UPDATE", com.app.shared.ActingUser.id()));
     }
 
     /**
@@ -222,7 +223,7 @@ class OfficeSupport {
         params.put("status", "READY_FOR_DELIVERY".equals(status) ? "READY" : status);
         params.put("title", summary == null ? "" : summary);
         params.put("vendor", where == null ? "" : where);
-        events.publishEvent(new OfficeNotification(tenant, recipients, params, targetType, String.valueOf(target), "ORDER_STATUS"));
+        events.publishEvent(new OfficeNotification(tenant, recipients, params, targetType, String.valueOf(target), "ORDER_STATUS", com.app.shared.ActingUser.id()));
     }
 
     /** What is in an order, short enough to read on a phone. */
