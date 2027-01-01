@@ -47,14 +47,19 @@ class BuffetController {
         UUID stockItemId,BigDecimal perPersonQuantity) {}
     record ReserveLine(@NotNull UUID buffetItemId,@Positive int quantity) {}
     /** lines is what the person actually chose; when it is empty the whole open menu is taken for every attendee. */
-    record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey,List<ReserveLine> lines) {}
+    /** The three choices a person has at the buffet, exactly as at the restaurant: cash now, cash in a week, or deferred. */
+    record ReserveRequest(@Positive int headCount,@NotBlank @Size(max=120) String idempotencyKey,List<ReserveLine> lines,
+                          @Pattern(regexp = "CASH|CASH_IN_A_WEEK|DEFERRED") String paymentMode) {}
     record ReservationView(UUID id,UUID sessionId,int headCount,String status,OffsetDateTime createdAt,BigDecimal chargeAmount,
-                           BigDecimal companySubsidy,BigDecimal employeePays,OffsetDateTime deliveredAt,String deliveredBy) {}
-    record MyReservationView(UUID id,UUID sessionId,String sessionName,String sessionNameEn,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount,OffsetDateTime deliveredAt,String deliveredBy) {}
+                           BigDecimal companySubsidy,BigDecimal employeePays,OffsetDateTime deliveredAt,String deliveredBy,
+                           String paymentMode,OffsetDateTime cashDueAt) {}
+    record MyReservationView(UUID id,UUID sessionId,String sessionName,String sessionNameEn,int headCount,String status,OffsetDateTime startsAt,OffsetDateTime endsAt,BigDecimal chargeAmount,OffsetDateTime deliveredAt,String deliveredBy,
+                             String paymentMode,OffsetDateTime cashDueAt,BigDecimal employeePays,boolean cashCollected) {}
     /** One reservation as the person handing the food over sees it. */
     record StaffReservationView(UUID id,UUID sessionId,UUID employeeId,String employeeName,int headCount,String status,
                                 OffsetDateTime createdAt,OffsetDateTime deliveredAt,String deliveredBy,
-                                BigDecimal chargeAmount,BigDecimal companySubsidy,BigDecimal employeePays) {}
+                                BigDecimal chargeAmount,BigDecimal companySubsidy,BigDecimal employeePays,
+                                String paymentMode,OffsetDateTime cashDueAt,OffsetDateTime cashCollectedAt) {}
     record ConsumptionLine(String name,int quantity,BigDecimal amount) {}
     record ConsumptionRow(UUID reservationId,String employeeName,int headCount,OffsetDateTime deliveredAt,String deliveredBy,
                           BigDecimal itemsTotal,List<ConsumptionLine> lines) {}
@@ -141,14 +146,24 @@ class BuffetController {
         UUID employee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
             (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst()
             .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Employee profile required"));
-        var previous=db.query("select id,session_id,employee_id,head_count,status,created_at,charge_amount,company_subsidy,employee_pays from buffet_reservations where tenant_id=? and idempotency_key=?",
+        var previous=db.query("select id,session_id,employee_id,head_count,status,created_at,charge_amount,company_subsidy,employee_pays,payment_mode,cash_due_at from buffet_reservations where tenant_id=? and idempotency_key=?",
             (rs,n)->new Object[]{rs.getObject("id",UUID.class),rs.getObject("session_id",UUID.class),rs.getObject("employee_id",UUID.class),
                 rs.getInt("head_count"),rs.getString("status"),rs.getObject("created_at",OffsetDateTime.class),rs.getBigDecimal("charge_amount"),
-                rs.getBigDecimal("company_subsidy"),rs.getBigDecimal("employee_pays")},tenant,r.idempotencyKey());
+                rs.getBigDecimal("company_subsidy"),rs.getBigDecimal("employee_pays"),rs.getString("payment_mode"),rs.getObject("cash_due_at",OffsetDateTime.class)},tenant,r.idempotencyKey());
         if(!previous.isEmpty()) {
             Object[] x=previous.get(0);
             if(!employee.equals(x[2]) || !id.equals(x[1]) || ((Integer)x[3])!=r.headCount()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Idempotency key already used for a different reservation");
-            return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8],null,null);
+            return new ReservationView((UUID)x[0],(UUID)x[1],(Integer)x[3],(String)x[4],(OffsetDateTime)x[5],(BigDecimal)x[6],(BigDecimal)x[7],(BigDecimal)x[8],null,null,(String)x[9],(OffsetDateTime)x[10]);
+        }
+        String mode=r.paymentMode()==null?paymentModes.mode(tenant).name():r.paymentMode();
+        if("CASH_IN_A_WEEK".equals(mode)) {
+            // The week is a favour from whoever collects, not a right: one unsettled week at a time, per person.
+            Integer open=db.queryForObject("""
+                select count(*) from buffet_reservations where tenant_id=? and employee_id=? and payment_mode='CASH_IN_A_WEEK'
+                  and cash_collected_at is null and status in ('CONFIRMED','DELIVERED')
+                """,Integer.class,tenant,employee);
+            if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "CASH_IN_A_WEEK_UNSETTLED: the previous week's cash was not collected yet");
         }
         Integer capacity=db.query("select capacity from buffet_sessions where tenant_id=? and id=? and status='OPEN' and ends_at>now() for update",
             (rs,n)->rs.getInt(1),tenant,id).stream().findFirst()
@@ -164,15 +179,16 @@ class BuffetController {
         java.time.ZonedDateTime now=(java.time.ZonedDateTime)priced[4];
 
         UUID rid=UUID.randomUUID();
-        db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount,company_subsidy,employee_pays) values(?,?,?,?,?,?,?,?,?)",
-            rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount());
+        db.update("insert into buffet_reservations(id,tenant_id,session_id,employee_id,head_count,idempotency_key,charge_amount,company_subsidy,employee_pays,payment_mode,cash_due_at) values(?,?,?,?,?,?,?,?,?,?,?)",
+            rid,tenant,id,employee,r.headCount(),r.idempotencyKey(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),mode,
+            "CASH_IN_A_WEEK".equals(mode)?now.toOffsetDateTime().plusDays(7):null);
         for(Picked p:picked) {
             db.update("update buffet_items set quantity=quantity-? where tenant_id=? and id=?",p.quantity(),tenant,p.id());
             db.update("insert into buffet_reservation_items(id,tenant_id,reservation_id,buffet_item_id,quantity) values(?,?,?,?,?)",
                 UUID.randomUUID(),tenant,rid,p.id(),p.quantity());
         }
         if(employeePays.isPositive()||companySubsidy.isPositive()) {
-            var posted=ledger.postBuffetReservationCharge(tenant,rid,allocated,user,"buffet-reservation:"+rid);
+            var posted=ledger.postBuffetReservationCharge(tenant,rid,allocated,"CASH".equals(mode),user,"buffet-reservation:"+rid);
             db.update("update buffet_reservations set charge_transaction_id=? where tenant_id=? and id=?",posted.transactionId(),tenant,rid);
         }
         List<com.app.inventory.StockReservationView.Line> stockLines=db.query(
@@ -184,7 +200,8 @@ class BuffetController {
             db.update("update buffet_reservations set inventory_reservation_id=? where tenant_id=? and id=?",stockReservation.id(),tenant,rid);
         }
         audit.record(user,"BUFFET_RESERVED","BUFFET_SESSION",id.toString(),"{\"headCount\":"+r.headCount()+"}");
-        return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),null,null);
+        return new ReservationView(rid,id,r.headCount(),"CONFIRMED",OffsetDateTime.now(),itemsTotal.amount(),companySubsidy.amount(),employeePays.amount(),null,null,mode,
+            "CASH_IN_A_WEEK".equals(mode)?OffsetDateTime.now().plusDays(7):null);
     }
 
     /** The price the person sees before confirming: same engine, same order, nothing booked. */
@@ -248,12 +265,14 @@ class BuffetController {
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
         return db.query("""
             select r.id,r.session_id,s.name,s.name_en,r.head_count,r.status,s.starts_at,s.ends_at,r.charge_amount,
-                   r.delivered_at,(select e.full_name from company.employees e where e.id=r.delivered_by) as delivered_by_name
+                   r.delivered_at,(select e.full_name from company.employees e where e.id=r.delivered_by) as delivered_by_name,
+                   r.payment_mode,r.cash_due_at,r.employee_pays,r.cash_collected_at
             from buffet_reservations r join buffet_sessions s on s.id=r.session_id and s.tenant_id=r.tenant_id
             where r.tenant_id=? and r.employee_id=? order by r.created_at desc
             """,(rs,n)->new MyReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getString(4),
                 rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),rs.getBigDecimal(9),
-                rs.getObject(10,OffsetDateTime.class),rs.getString(11)),tenant,employee);
+                rs.getObject(10,OffsetDateTime.class),rs.getString(11),rs.getString(12),rs.getObject(13,OffsetDateTime.class),
+                rs.getBigDecimal(14),rs.getObject(15,OffsetDateTime.class)!=null),tenant,employee);
     }
 
     /**
@@ -269,14 +288,15 @@ class BuffetController {
         return db.query("""
             select r.id,r.session_id,r.employee_id,e.full_name,r.head_count,r.status,r.created_at,r.delivered_at,
                    (select d.full_name from company.employees d where d.id=r.delivered_by) as delivered_by_name,
-                   r.charge_amount,r.company_subsidy,r.employee_pays
+                   r.charge_amount,r.company_subsidy,r.employee_pays,r.payment_mode,r.cash_due_at,r.cash_collected_at
             from buffet_reservations r
             join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
             where r.tenant_id=? and r.session_id=? and (?::text is null or r.status=?)
             order by r.created_at
             """,(rs,n)->new StaffReservationView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getObject(3,UUID.class),
                 rs.getString(4),rs.getInt(5),rs.getString(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),
-                rs.getString(9),rs.getBigDecimal(10),rs.getBigDecimal(11),rs.getBigDecimal(12)),tenant,sessionId,status,status);
+                rs.getString(9),rs.getBigDecimal(10),rs.getBigDecimal(11),rs.getBigDecimal(12),rs.getString(13),
+                rs.getObject(14,OffsetDateTime.class),rs.getObject(15,OffsetDateTime.class)),tenant,sessionId,status,status);
     }
 
     /**
@@ -304,6 +324,41 @@ class BuffetController {
         db.update("update buffet_reservations set status='DELIVERED',delivered_at=coalesce(delivered_at,now()),delivered_by=coalesce(delivered_by,?) where tenant_id=? and id=?",
             me,tenant,reservationId);
         audit.record(user,"BUFFET_RESERVATION_DELIVERED","BUFFET_RESERVATION",reservationId.toString(),"{}");
+        return oneReservation(tenant,sessionId,reservationId);
+    }
+
+    /**
+     * The week's cash arriving. Whoever runs the buffet takes the money and marks it here: the person's account is
+     * credited, so the amount they owe goes down by exactly what was handed over. Pressing it twice does not collect
+     * twice, and it only ever applies to a reservation that asked for the week.
+     */
+    @PostMapping("/{sessionId}/reservations/{reservationId}/collect-cash")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','BUFFET_OPERATOR','OFFICE_PROVIDER')")
+    @Transactional
+    StaffReservationView collectCash(@PathVariable UUID sessionId,@PathVariable UUID reservationId) {
+        UUID tenant=TenantContext.require(), user=actor();
+        requireOwnBuffet(tenant,sessionId);
+        var rows=db.query("""
+            select r.employee_id,r.employee_pays,r.payment_mode,r.cash_collected_at,r.status from buffet_reservations r
+            where r.tenant_id=? and r.session_id=? and r.id=? for update
+            """,(rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getBigDecimal(2),rs.getString(3),
+                rs.getObject(4,OffsetDateTime.class),rs.getString(5)},tenant,sessionId,reservationId);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
+        Object[] row=rows.get(0);
+        if(!"CASH_IN_A_WEEK".equals(row[2])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "NOT_WEEK_CASH: this reservation is "+row[2]+", so there is no week's cash to collect");
+        if(row[3]!=null) return oneReservation(tenant,sessionId,reservationId);   // already collected
+        if("CANCELLED".equals(row[4])) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+            "RESERVATION_CANCELLED: nothing was consumed");
+        java.math.BigDecimal pays=(java.math.BigDecimal)row[1];
+        if(pays==null||pays.signum()<=0) return oneReservation(tenant,sessionId,reservationId);
+        UUID me=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,user).stream().findFirst().orElse(null);
+        var posted=ledger.postPayment(tenant,(UUID)row[0],reservationId,com.app.shared.Money.of(pays,com.app.shared.Money.EGP),
+            com.app.ledger.PaymentChannel.CASH,me,user,"buffet-cash:"+reservationId);
+        db.update("update buffet_reservations set cash_collected_at=now(),cash_collected_by=?,cash_transaction_id=? where tenant_id=? and id=?",
+            me,posted.transactionId(),tenant,reservationId);
+        audit.record(user,"BUFFET_WEEK_CASH_COLLECTED","BUFFET_RESERVATION",reservationId.toString(),"{\"amount\":\""+pays.toPlainString()+"\"}");
         return oneReservation(tenant,sessionId,reservationId);
     }
 

@@ -33,14 +33,27 @@ public final class Postings {
      * A buffet reservation: the same shape as an order charge, but its own transaction type, so the ledger says
      * whether a pound was food or a buffet without anyone having to look the id up somewhere else.
      */
-    public static LedgerTransaction buffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult a, UUID actorId, String key, Instant at) {
+    public static LedgerTransaction buffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult a, boolean cash, UUID actorId, String key, Instant at) {
         List<Leg> legs = new ArrayList<>();
         for (ParticipantAllocation l : a.lines()) {
-            legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), reservationId, l.employeePays()));
-            legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), reservationId, l.companySubsidy()));
-            legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), reservationId, l.subtotal().negate()));
+            if (cash) {
+                // Paid at the buffet counter: the spending is on record and the same amount is booked as collected,
+                // so nothing stays owed. The company owes the buffet the allowance only.
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), reservationId, l.employeePays()));
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), reservationId, l.employeePays().negate()));
+                legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), reservationId, l.companySubsidy()));
+                legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), reservationId, l.companySubsidy().negate()));
+            } else {
+                // Deferred, and cash-in-a-week, are the same books until the money arrives: the person owes their
+                // share, the company carries the allowance, and the buffet is owed the whole bill. What separates
+                // them is the due date and the collection, not the posting.
+                legs.add(new Leg(EMPLOYEE_RECEIVABLE, l.participantId(), reservationId, l.employeePays()));
+                legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, l.participantId(), reservationId, l.companySubsidy()));
+                legs.add(new Leg(VENDOR_PAYABLE, l.participantId(), reservationId, l.subtotal().negate()));
+            }
         }
-        return build(tenantId, TransactionType.BUFFET_CHARGE, key, reservationId, actorId, null, at, legs, "Buffet reservation charge");
+        return build(tenantId, TransactionType.BUFFET_CHARGE, key, reservationId, actorId, null, at, legs,
+                cash ? "Buffet reservation: paid in cash at the counter" : "Buffet reservation: charged to the person's account");
     }
 
     public static LedgerTransaction orderCharge(UUID tenantId, UUID orderId, AllocationResult a, boolean cash, UUID actorId, String key, Instant at) {

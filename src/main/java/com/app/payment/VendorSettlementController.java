@@ -51,8 +51,9 @@ class VendorSettlementController {
                          @NotNull @DecimalMin("0") @DecimalMax("0.5") BigDecimal commissionRate) {}
     record PayRequest(@NotBlank @Size(max = 180) String payoutReference) {}
     record VoidRequest(@NotBlank @Size(max = 500) String reason) {}
+    /** position says which way the money goes: VENDOR_OWED means the restaurant is owed net, VENDOR_OWES means it carries a credit. */
     record Preview(UUID vendorId, String vendorName, LocalDate from, LocalDate to, BigDecimal gross, BigDecimal commissionRate,
-                   BigDecimal commission, BigDecimal cashCollected, BigDecimal net, int orderCount) {}
+                   BigDecimal commission, BigDecimal cashCollected, BigDecimal net, String position, int orderCount) {}
     record SettlementView(UUID id, UUID vendorId, String vendorName, LocalDate periodStart, LocalDate periodEnd, BigDecimal gross,
                           BigDecimal commissionRate, BigDecimal commission, BigDecimal net, int orderCount, String status,
                           String payoutReference, OffsetDateTime createdAt, OffsetDateTime paidAt) {}
@@ -230,8 +231,9 @@ class VendorSettlementController {
                 Timestamp.from(r.from().atStartOfDay(zone).toInstant()),
                 Timestamp.from(r.to().plusDays(1).atStartOfDay(zone).toInstant())).stream().findFirst().orElse(BigDecimal.ZERO);
         BigDecimal cashCollected = (cash == null ? BigDecimal.ZERO : cash).setScale(2, RoundingMode.HALF_EVEN);
+        BigDecimal net = gross.subtract(commission).subtract(cashCollected);
         return new Preview(r.vendorId(), vendorName, r.from(), r.to(), gross, r.commissionRate(), commission,
-                cashCollected, gross.subtract(commission).subtract(cashCollected), sources.size());
+                cashCollected, net, net.signum() < 0 ? "VENDOR_OWES" : "VENDOR_OWED", sources.size());
     }
 
     private String vendorName(UUID tenant, UUID vendorId) {

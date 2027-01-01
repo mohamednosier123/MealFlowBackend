@@ -28,7 +28,7 @@ public interface LedgerApi {
                                            boolean cash, UUID actorId, String idempotencyKey);
 
     /** Charges an employee for a buffet reservation without applying a meal subsidy. */
-    PostedTransaction postBuffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult allocation, UUID actorId, String idempotencyKey);
+    PostedTransaction postBuffetReservationCharge(UUID tenantId, UUID reservationId, AllocationResult allocation, boolean cash, UUID actorId, String idempotencyKey);
     PostedTransaction postBuffetCharge(UUID tenantId, UUID employeeId, UUID buffetSessionId, Money amount, UUID actorId, String idempotencyKey);
 
     /** An employee settles part of what they owe, in cash to a collector or online. */
