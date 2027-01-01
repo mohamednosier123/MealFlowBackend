@@ -573,9 +573,13 @@ class MaintenanceController {
         String from = m.status();
         if (expectedFrom != null && !expectedFrom.equals(from)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
         String r = role();
+        // REQUESTER is the person who raised the work, whatever role his account carries: the caller has already checked
+        // that it is his request, and the price he pays is his to accept. Without this branch the state machine answered
+        // "EMPLOYEE cannot move SELECTED -> PRICE_APPROVED" and every request stopped at SELECTED.
         boolean allowed = onlyRole == null
                 || onlyRole.equals("ADMIN") && r.equals("ADMIN")
-                || onlyRole.equals("FINANCE") && (r.equals("FINANCE") || r.equals("ADMIN"));
+                || onlyRole.equals("FINANCE") && (r.equals("FINANCE") || r.equals("ADMIN"))
+                || onlyRole.equals("REQUESTER") && !r.equals("DRIVER");
         if (!allowed) throw new ConflictException("NOT_ALLOWED: " + r + " cannot move " + from + " -> " + to);
         db.update("update maintenance.requests set status=?,updated_at=now() where tenant_id=? and id=?", to, TenantContext.require(), id);
         event(TenantContext.require(), id, from, to, note);
