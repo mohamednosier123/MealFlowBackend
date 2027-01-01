@@ -215,7 +215,8 @@ class MaintenanceController {
                 invited ? "{\"vendor\":\"" + r.vendorId() + "\"}" : "{}");
         if (invited) {
             db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,status) values (?,?,?,?,'INVITED') "
-                    + "on conflict (request_id, vendor_id) do update set status='INVITED', updated_at=now()",
+                    + "on conflict (request_id, vendor_id) where status in ('INVITED','OFFERED','SELECTED') "
+                    + "do update set status='INVITED', updated_at=now()",
                     UUID.randomUUID(), tenant, id, r.vendorId());
             audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{\"vendor\":\"" + r.vendorId() + "\"}");
         }
@@ -280,7 +281,8 @@ class MaintenanceController {
             throw new ConflictException("INVALID_TRANSITION: " + from + " -> ASSIGNED");
         if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator invites a vendor");
         db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,status) values (?,?,?,?,'INVITED') "
-                        + "on conflict (request_id, vendor_id) do update set status=case when maintenance.offers.status='OFFERED' "
+                        + "on conflict (request_id, vendor_id) where status in ('INVITED','OFFERED','SELECTED') "
+                        + "do update set status=case when maintenance.offers.status='OFFERED' "
                         + "then 'OFFERED' else 'INVITED' end, updated_at=now()",
                 UUID.randomUUID(), tenant, id, r.vendorId());
         db.update("update maintenance.requests set vendor_id=?,vendor_name=null,status='ASSIGNED',scheduled_at=?,assigned_at=now(),declined_at=null,"
