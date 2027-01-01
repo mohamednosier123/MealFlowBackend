@@ -66,8 +66,9 @@ class CompanyController {
                 .map(e -> new DirectoryEntry(e.id(), e.fullName())).sorted(java.util.Comparator.comparing(DirectoryEntry::fullName)).toList();
     }
 
+    /** The company's drivers, with their names and work emails: whoever hands work out, not whoever orders food. */
     @GetMapping("/employees/drivers")
-    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','VENDOR_MANAGER')")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','SUPER_ADMIN','OFFICE_PROVIDER','SERVICE_COORDINATOR')")
     List<EmployeeView> drivers() {
         return company.employeesWithRole(TenantContext.require(), com.app.identity.Role.DRIVER);
     }

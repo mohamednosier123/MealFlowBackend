@@ -73,11 +73,45 @@ class DriverPoolController {
                 where tenant_id = ? and order_id = ?
                   and (status = 'AVAILABLE' or (status = 'OFFERED' and (driver_user_id = ? or offered_until < now())))
                 """, me, tenant, orderId, me);
-        if (taken == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_NOT_AVAILABLE: another driver took it");
+        if (taken == 0) {
+            // Saying "another driver took it" when nobody took it is worse than saying nothing: the pool is filled by a
+            // scheduler, so a driver who is faster than it finds no row at all. He gets the order under the same rule the
+            // scheduler uses, and only a row that exists and belongs to someone else is a refusal.
+            java.util.List<Object[]> state = db.query("select status, driver_user_id, offered_until from delivery_assignments where tenant_id=? and order_id=?",
+                    (rs, n) -> new Object[]{rs.getString(1), rs.getObject(2, UUID.class), rs.getObject(3, java.time.OffsetDateTime.class)}, tenant, orderId);
+            if (state.isEmpty()) {
+                int created = db.update("""
+                        insert into delivery_assignments(id, tenant_id, order_id, driver_user_id, status)
+                        select gen_random_uuid(), o.tenant_id, o.id, ?, 'ASSIGNED'
+                        from ordering.orders o
+                        join vendor.vendors v on v.id = o.vendor_id and v.tenant_id = o.tenant_id
+                        where o.tenant_id = ? and o.id = ? and o.status = 'READY' and v.delivers = false
+                        on conflict (tenant_id, order_id) do nothing
+                        """, me, tenant, orderId);
+                if (created == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_NOT_OPEN: this order is not out for delivery yet");
+                db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) "
+                        + "select ?, ?, id, 'ASSIGNED', ? from delivery_assignments where tenant_id=? and order_id=?",
+                        UUID.randomUUID(), tenant, me, tenant, orderId);
+                audit.record(me, "DELIVERY_CLAIMED", "DELIVERY", orderId.toString(), "{}");
+                return poolRow(tenant, orderId, me).stream().findFirst()
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            }
+            Object[] row = state.get(0);
+            boolean mine = me.equals(row[1]);
+            String status = (String) row[0];
+            if ("OFFERED".equals(status) && !mine) throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_OFFERED: another driver is being offered this order right now");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_NOT_AVAILABLE: this order is already taken");
+        }
         db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) "
                 + "select ?, ?, id, 'ASSIGNED', ? from delivery_assignments where tenant_id=? and order_id=?",
                 UUID.randomUUID(), tenant, me, tenant, orderId);
         audit.record(me, "DELIVERY_CLAIMED", "DELIVERY", orderId.toString(), "{}");
+        return poolRow(tenant, orderId, me).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    /** One order as the driver's screen reads it. */
+    private java.util.List<PoolOrder> poolRow(UUID tenant, UUID orderId, UUID me) {
         return db.query("""
                 select a.order_id, o.vendor_name, e.full_name, o.delivery_label, o.delivery_fee, o.created_at,
                        a.offered_until, a.driver_user_id
@@ -87,8 +121,7 @@ class DriverPoolController {
                 where a.tenant_id = ? and a.order_id = ?
                 """, (rs, n) -> new PoolOrder(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
                 rs.getBigDecimal(5), rs.getObject(6, OffsetDateTime.class), rs.getObject(7, OffsetDateTime.class),
-                me.equals(rs.getObject(8, UUID.class))), tenant, orderId).stream().findFirst()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+                me.equals(rs.getObject(8, UUID.class))), tenant, orderId);
     }
 
     /** "Not mine": the order goes back to the pool now instead of waiting out the minute. */

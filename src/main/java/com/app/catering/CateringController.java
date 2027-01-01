@@ -46,7 +46,9 @@ class CateringController {
 
     CateringController(JdbcTemplate db) { this.db = db; }
 
+    /** Catering is the coordinator's work: a price per person, an offer, an invoice. Not for every role in the company. */
     @GetMapping("/events")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('SERVICE_COORDINATOR','COMPANY_ADMIN','SUPER_ADMIN')")
     List<EventView> list() {
         UUID tenant = TenantContext.require();
         return db.query("select id from catering.events where tenant_id=? order by event_date desc",
@@ -54,6 +56,7 @@ class CateringController {
     }
 
     @GetMapping("/events/{id}")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyRole('SERVICE_COORDINATOR','COMPANY_ADMIN','SUPER_ADMIN')")
     EventView get(@PathVariable UUID id) { return one(id); }
 
     @PostMapping("/events")

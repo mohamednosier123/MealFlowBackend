@@ -268,9 +268,14 @@ class OrderingService implements OrderingApi {
         return move(tenantId, order, OrderAction.CANCEL, Actor.STAFF, actorEmployeeId);
     }
 
+    /**
+     * Read as a list and then look: a stream over a row whose value is null throws before it can mean "no request", which
+     * is exactly the state every order starts in.
+     */
     private String cancelRequestStatus(UUID tenantId, UUID orderId) {
-        return db.query("select cancel_request_status from ordering.orders where tenant_id=? and id=?",
-                (rs, n) -> rs.getString(1), tenantId, orderId).stream().findFirst().orElse(null);
+        java.util.List<String> rows = db.query("select cancel_request_status from ordering.orders where tenant_id=? and id=?",
+                (rs, n) -> rs.getString(1), tenantId, orderId);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     /**
@@ -281,6 +286,9 @@ class OrderingService implements OrderingApi {
     public OrderView editOwn(UUID tenantId, UUID employeeId, UUID orderId, PlaceOrderCommand cmd) {
         Order order = load(tenantId, orderId);
         if (!order.employeeId().equals(employeeId)) throw new NotFoundException("Order not found");
+        if (order.status() != OrderStatus.SUBMITTED && order.status() != OrderStatus.ACCEPTED) {
+            throw new ConflictException("ORDER_NOT_EDITABLE: the kitchen has started preparing this order");
+        }
         if (!order.canChange(java.time.Instant.now())) {
             throw new ConflictException("ORDER_CUTOFF_PASSED: this order can no longer be edited; its cutoff was "
                     + order.cancellationCutoff());
@@ -377,10 +385,13 @@ class OrderingService implements OrderingApi {
         java.time.Instant now = java.time.Instant.now();
         String[] extra = db.query("select payment_mode, cancel_request_status from ordering.orders where tenant_id=? and id=?",
                 (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, tenantId, o.id()).stream().findFirst().orElse(new String[]{null, null});
+        // The employee's own hand on the order ends when the kitchen starts: from PREPARING he asks instead, so neither
+        // cancelling nor editing is his any more, and the screen must not offer either.
+        boolean changeable = (o.status() == OrderStatus.SUBMITTED || o.status() == OrderStatus.ACCEPTED) && now.isBefore(o.cancellationCutoff());
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(), o.paymentStatus(), o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
-                o.prepMinutes(), o.cancellationCutoff(), o.canChange(now), o.canChange(now), history(tenantId, o.id()),
+                o.prepMinutes(), o.cancellationCutoff(), changeable, changeable, history(tenantId, o.id()),
                 extra[0], extra[1]);
     }
 
