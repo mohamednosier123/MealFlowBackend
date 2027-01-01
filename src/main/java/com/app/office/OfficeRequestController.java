@@ -162,10 +162,10 @@ class OfficeRequestController {
 
     @GetMapping("/provider/requests")
     List<RequestView> providerRequests(@RequestParam(required = false) String status, @RequestParam(defaultValue = "100") int limit, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.staff(jwt, auth);
+        var c = s.staffRead(jwt, auth);
         int max = Math.min(Math.max(limit, 1), 300);
         String f = status == null || status.isBlank() ? null : status.toUpperCase();
-        List<RequestView> headers = c.admin()
+        List<RequestView> headers = c.admin() || c.coordinator()
                 ? db.query(SELECT + "where r.tenant_id=? and (?::text is null or r.status=?) order by r.created_at desc limit ?", this::header, c.tenant(), f, f, max)
                 : db.query(SELECT + "where r.tenant_id=? and (?::text is null or r.status=?) and " + OfficeSupport.providerSees("r") + " order by r.created_at desc limit ?", this::header,
                         c.tenant(), f, f, c.employeeId(), c.employeeId(), max);

@@ -33,6 +33,7 @@ class OfficeSupport {
         boolean admin() { return roles.contains("COMPANY_ADMIN") || roles.contains("SUPER_ADMIN"); }
         boolean finance() { return admin() || roles.contains("FINANCE_ADMIN"); }
         boolean provider() { return roles.contains("OFFICE_PROVIDER"); }
+        boolean coordinator() { return roles.contains("SERVICE_COORDINATOR"); }
         OfficeRules.Actor actorForStaff() { return admin() ? OfficeRules.Actor.ADMIN : OfficeRules.Actor.PROVIDER; }
     }
 
@@ -65,6 +66,16 @@ class OfficeSupport {
     Caller staff(Jwt jwt, Authentication auth) {
         Caller c = caller(jwt, auth);
         if (!c.admin() && !c.provider()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
+        return c;
+    }
+
+    /**
+     * Reading the office's queue is part of coordinating orders: the coordinator sees the same lists as the office
+     * without gaining any of the buttons that move an order.
+     */
+    Caller staffRead(Jwt jwt, Authentication auth) {
+        Caller c = caller(jwt, auth);
+        if (!c.admin() && !c.provider() && !c.coordinator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Office staff only");
         return c;
     }
 

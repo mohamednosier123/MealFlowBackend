@@ -154,10 +154,10 @@ class OfficeOrderController {
 
     @GetMapping("/provider/orders")
     List<OrderView> providerOrders(@RequestParam(required = false) String status, @RequestParam(defaultValue = "100") int limit, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
-        var c = s.staff(jwt, auth);
+        var c = s.staffRead(jwt, auth);
         int max = Math.min(Math.max(limit, 1), 300);
         String statusFilter = status == null || status.isBlank() ? null : status.toUpperCase();
-        List<OrderView> headers = c.admin()
+        List<OrderView> headers = c.admin() || c.coordinator()
                 ? db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) order by o.created_at desc limit ?", this::header, c.tenant(), statusFilter, statusFilter, max)
                 : db.query(SELECT + "where o.tenant_id=? and (?::text is null or o.status=?) and " + OfficeSupport.providerSees("o") + " and o.employee_id <> ? order by o.created_at desc limit ?", this::header,
                         c.tenant(), statusFilter, statusFilter, c.employeeId(), c.employeeId(), c.employeeId(), max);

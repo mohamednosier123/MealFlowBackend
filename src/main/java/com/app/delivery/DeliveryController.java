@@ -162,26 +162,47 @@ class DeliveryController {
     @PreAuthorize("hasRole('DRIVER')")
     @org.springframework.transaction.annotation.Transactional
     TrackingView driverStatus(@PathVariable UUID deliveryId,@Valid @RequestBody StatusRequest r,@AuthenticationPrincipal Jwt jwt){
-        if(!List.of("PICKED_UP","EN_ROUTE","ARRIVED","DELIVERED","FAILED").contains(r.status()))
-            throw new IllegalArgumentException("Invalid delivery status");
+        // The app may hold the order and the delivery and send either one; the driver's press must not fail because of
+        // which of the two it passed. Case is normalised for the same reason: "picked_up" is the same press.
+        String wanted=r.status()==null?"":r.status().trim().toUpperCase(java.util.Locale.ROOT);
+        if(!List.of("PICKED_UP","EN_ROUTE","ARRIVED","DELIVERED","FAILED").contains(wanted))
+            throw new IllegalArgumentException("Invalid delivery status: "+r.status());
         UUID tenant=TenantContext.require(),driver=UUID.fromString(jwt.getSubject());
+        UUID id=deliveryId;
         String current=db.query("select status from delivery_assignments where tenant_id=? and id=? and driver_user_id=?",
-            (rs,n)->rs.getString(1),tenant,deliveryId,driver).stream().findFirst()
-            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"Delivery not assigned to this driver"));
+            (rs,n)->rs.getString(1),tenant,id,driver).stream().findFirst().orElse(null);
+        if(current==null){
+            // It was not a delivery id of his. If it is the order id, the delivery is still his to move.
+            id=db.query("select id from delivery_assignments where tenant_id=? and order_id=? and driver_user_id=?",
+                (rs,n)->rs.getObject(1,UUID.class),tenant,deliveryId,driver).stream().findFirst().orElse(null);
+            if(id==null){
+                Integer mineAsOrder=db.queryForObject("select count(*) from ordering.orders where tenant_id=? and id=?",Integer.class,tenant,deliveryId);
+                Integer elsewhere=db.queryForObject("select count(*) from delivery_assignments where tenant_id=? and order_id=?",Integer.class,tenant,deliveryId);
+                if(mineAsOrder!=null&&mineAsOrder>0&&elsewhere!=null&&elsewhere>0)
+                    throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"DELIVERY_OF_ANOTHER_DRIVER: this order's delivery is assigned to a different driver");
+                if(mineAsOrder!=null&&mineAsOrder>0)
+                    throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"DELIVERY_NOT_ASSIGNED_YET: no driver has this order yet");
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"DELIVERY_NOT_FOUND: neither a delivery nor an order of yours");
+            }
+            deliveryId=id;
+            current=db.query("select status from delivery_assignments where tenant_id=? and id=? and driver_user_id=?",
+                (rs,n)->rs.getString(1),tenant,deliveryId,driver).stream().findFirst().orElse(null);
+        }
+        final String status=wanted;
         boolean allowed=switch(current){
-            case "ASSIGNED" -> r.status().equals("PICKED_UP")||r.status().equals("FAILED");
-            case "PICKED_UP" -> r.status().equals("EN_ROUTE")||r.status().equals("FAILED");
-            case "EN_ROUTE" -> r.status().equals("ARRIVED")||r.status().equals("FAILED");
-            case "ARRIVED" -> r.status().equals("DELIVERED")||r.status().equals("FAILED");
+            case "ASSIGNED" -> status.equals("PICKED_UP")||status.equals("FAILED");
+            case "PICKED_UP" -> status.equals("EN_ROUTE")||status.equals("FAILED");
+            case "EN_ROUTE" -> status.equals("ARRIVED")||status.equals("FAILED");
+            case "ARRIVED" -> status.equals("DELIVERED")||status.equals("FAILED");
             default -> false;
         };
         if(!allowed) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Invalid delivery status transition");
         int changed=db.update("update delivery_assignments set status=?,updated_at=now() where tenant_id=? and id=? and driver_user_id=? and status=?",
-            r.status(),tenant,deliveryId,driver,current);
+            status,tenant,deliveryId,driver,current);
         if(changed==0) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Delivery status changed concurrently");
-        db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,deliveryId,r.status(),driver);
+        db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) values(?,?,?,?,?)",UUID.randomUUID(),tenant,deliveryId,status,driver);
         UUID orderId=db.queryForObject("select order_id from delivery_assignments where tenant_id=? and id=?",UUID.class,tenant,deliveryId);
-        if(r.status().equals("DELIVERED")){
+        if(status.equals("DELIVERED")){
             UUID driverEmployee=db.query("select id from company.employees where tenant_id=? and user_id=? and active=true",
                 (rs,n)->rs.getObject(1,UUID.class),tenant,driver).stream().findFirst()
                 .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"Driver employee profile required"));
