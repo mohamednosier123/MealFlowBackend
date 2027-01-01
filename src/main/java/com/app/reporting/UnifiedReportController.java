@@ -37,7 +37,11 @@ class UnifiedReportController {
                        BigDecimal officeSpent, BigDecimal officeOwed,
                        BigDecimal allowanceUsed, BigDecimal totalSpent, BigDecimal totalOwed) {}
 
-    /** What the owner is looking at: consumption, the company's share, and the money still out with people. */
+    /**
+     * What the owner is looking at. consumption is what was eaten and used, gross - the company's share included - so
+     * it is not the same number as the employee's wallet, which counts only their own part; owedByEmployees is the same
+     * money the wallet calls outstanding, so the two can be read side by side.
+     */
     record Totals(BigDecimal consumption, BigDecimal allowances, BigDecimal restaurantsSpent, BigDecimal buffetSpent,
                   BigDecimal officeSpent, BigDecimal owedByEmployees) {}
 
@@ -79,7 +83,7 @@ class UnifiedReportController {
         db.query("""
                 select r.employee_id, coalesce(e.full_name,'-'), coalesce(u.email,''),
                        coalesce(sum(r.charge_amount),0),
-                       coalesce(sum(case when r.cash_collected_at is null then r.employee_pays else 0 end),0),
+                       coalesce(sum(case when r.cash_collected_at is null and r.payment_mode <> 'CASH' then r.employee_pays else 0 end),0),
                        coalesce(sum(r.company_subsidy),0)
                   from buffet_reservations r
                   left join company.employees e on e.id=r.employee_id and e.tenant_id=r.tenant_id
