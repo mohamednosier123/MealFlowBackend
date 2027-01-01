@@ -226,7 +226,11 @@ class OfficeSupport {
         if ("MONTH".equalsIgnoreCase(term)) return today.with(java.time.temporal.TemporalAdjusters.lastDayOfMonth());
         java.time.DayOfWeek start = s.weekStart();
         LocalDate next = today.with(java.time.temporal.TemporalAdjusters.nextOrSame(start));
-        return next.minusDays(1);                 // the last day before the week starts again
+        LocalDate weekEnd = next.minusDays(1);    // the last day before the week starts again
+        // "Cash in a week" is a week from now, never sooner: bought on the last day of the week it would otherwise be
+        // due the same afternoon, which is cash now with extra steps.
+        LocalDate aWeek = today.plusDays(7);
+        return weekEnd.isAfter(aWeek) ? weekEnd : aWeek;
     }
 
     /** What the employee owes the office boy for this order: paid already when it was cash, due on a date when it was credit. */
