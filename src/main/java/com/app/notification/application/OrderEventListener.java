@@ -66,9 +66,9 @@ class OrderEventListener {
         params.put("outcome", e.outcome() == null ? "" : e.outcome());
         params.put("eta", e.etaMinutes() == null ? "" : String.valueOf(e.etaMinutes()));
         if (e.type() == OrderCallEvent.Type.RINGING) {
-            dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_CALL, params, "CALL", e.callId().toString(), e.employeeId());
+            dispatcher.notify(e.tenantId(), vendorManagers(e.tenantId()), NotificationType.VENDOR_CALL, params, "CALL", e.callId().toString(), e.callerId());
         } else {
-            dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.CALL_OUTCOME, params, "GROUP_CHAT", e.targetId().toString(), e.employeeId());
+            dispatcher.notify(e.tenantId(), e.recipients(), NotificationType.CALL_OUTCOME, params, "GROUP_CHAT", e.targetId().toString(), e.callerId());
         }
     }
 
