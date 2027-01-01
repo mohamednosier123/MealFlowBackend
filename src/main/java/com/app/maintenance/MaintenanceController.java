@@ -44,22 +44,27 @@ class MaintenanceController {
      */
     private static final String WRITERS =
             "!hasAnyRole('DRIVER','SERVICE_COORDINATOR') and "
-                    + "hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER')";
+                    + "hasAnyRole('EMPLOYEE','COMPANY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN','OFFICE_PROVIDER','VENDOR_MANAGER')";
 
-    record CreateRequest(@NotBlank @Size(max = 160) String title, @Size(max = 800) String description, @Size(max = 500) String photoUrl,
-                         UUID locationId, @Size(max = 300) String locationNote, @Size(max = 16) String urgency) {}
-    record AssignRequest(@NotNull UUID vendorId, @NotNull OffsetDateTime visitAt) {}
-    record QuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note) {}
-    record CompleteRequest(@Size(max = 500) String photoUrl) {}
-    record ReasonRequest(@Size(max = 300) String reason) {}
-    record EventView(String from, String to, OffsetDateTime at, String note) {}
+    /**
+     * A fault, with the workshop it goes to when the person raising it already knows. {@code vendorId} and
+     * {@code visitAt} are optional; without them the request waits in REQUESTED for an administrator to send it on.
+     */
+    record MaintenanceCreateRequest(@NotBlank @Size(max = 160) String title, @Size(max = 800) String description, @Size(max = 500) String photoUrl,
+                         UUID locationId, @Size(max = 300) String locationNote, @Size(max = 16) String urgency,
+                         UUID vendorId, OffsetDateTime visitAt) {}
+    record MaintenanceAssignRequest(@NotNull UUID vendorId, @NotNull OffsetDateTime visitAt) {}
+    record MaintenanceQuoteRequest(@NotNull @PositiveOrZero BigDecimal amount, @Size(max = 300) String note) {}
+    record MaintenanceCompleteRequest(@Size(max = 500) String photoUrl) {}
+    record MaintenanceReasonRequest(@Size(max = 300) String reason) {}
+    record MaintenanceEventView(String from, String to, OffsetDateTime at, String note) {}
     /** One vendor's own price for the job. The company side never fills these in. */
-    record OfferView(UUID id, UUID vendorId, String vendorName, BigDecimal amount, String note, String status) {}
-    record RequestView(UUID id, String title, String description, String photoUrl, UUID locationId, String locationName, String locationNote,
+    record MaintenanceOfferView(UUID id, UUID vendorId, String vendorName, BigDecimal amount, String note, String status) {}
+    record MaintenanceRequestView(UUID id, String title, String description, String photoUrl, UUID locationId, String locationName, String locationNote,
                        UUID vendorId, String vendorName, String status, String urgency, BigDecimal quoteAmount, String quoteNote,
                        OffsetDateTime scheduledAt, OffsetDateTime completedAt, String completionPhotoUrl, OffsetDateTime paidAt,
                        String rejectReason, OffsetDateTime createdAt, boolean mine, UUID confirmedBy, String confirmedByName,
-                       OffsetDateTime confirmedAt, List<EventView> events, List<OfferView> offers) {}
+                       OffsetDateTime confirmedAt, List<MaintenanceEventView> events, List<MaintenanceOfferView> offers) {}
 
     private static final String SELECT = "select m.id,m.title,m.description,m.photo_url,m.location_id,l.name,m.location_note,m.vendor_id,"
             + "coalesce(v.name_ar, v.name, m.vendor_name),m.status,m.urgency,m.quote_amount,m.quote_note,m.scheduled_at,m.completed_at,"
@@ -107,7 +112,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests") @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     @Transactional
-    RequestView create(@Valid @RequestBody CreateRequest r) {
+    MaintenanceRequestView create(@Valid @RequestBody MaintenanceCreateRequest r) {
         UUID tenant = TenantContext.require();
         if (r.locationId() != null) {
             Integer n = db.queryForObject("select count(*) from office.locations where tenant_id=? and id=?", Integer.class, tenant, r.locationId());
@@ -115,17 +120,34 @@ class MaintenanceController {
         }
         String urgency = r.urgency() == null || r.urgency().isBlank() ? "NORMAL" : r.urgency().toUpperCase();
         if (!List.of("LOW", "NORMAL", "URGENT").contains(urgency)) urgency = "NORMAL";
+        // A workshop named here is invited in the same breath. Before this the field was ignored, so a request arrived
+        // with no vendor and nothing could move it: assign wanted APPROVED, and the person who raised it could not even
+        // call it off.
+        if (r.vendorId() != null) {
+            Integer exists = db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?", Integer.class, tenant, r.vendorId());
+            if (exists == null || exists == 0) throw new NotFoundException("VENDOR_NOT_FOUND");
+        }
         UUID id = UUID.randomUUID();
-        db.update("insert into maintenance.requests(id,tenant_id,title,description,photo_url,location_id,location_note,status,urgency,created_by) "
-                        + "values (?,?,?,?,?,?,?,'REQUESTED',?,?)",
-                id, tenant, r.title().trim(), r.description(), r.photoUrl(), r.locationId(), r.locationNote(), urgency, actor());
-        event(tenant, id, null, "REQUESTED", "Raised");
-        audit.record(actor(), "MAINTENANCE_REQUESTED", "MAINTENANCE", id.toString(), "{}");
+        boolean invited = r.vendorId() != null;
+        db.update("insert into maintenance.requests(id,tenant_id,title,description,photo_url,location_id,location_note,status,urgency,created_by,"
+                        + "vendor_id,scheduled_at,assigned_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                id, tenant, r.title().trim(), r.description(), r.photoUrl(), r.locationId(), r.locationNote(),
+                invited ? "ASSIGNED" : "REQUESTED", urgency, actor(),
+                r.vendorId(), invited ? r.visitAt() : null, invited ? java.time.OffsetDateTime.now() : null);
+        event(tenant, id, null, invited ? "ASSIGNED" : "REQUESTED", invited ? "Raised and sent to a workshop" : "Raised");
+        audit.record(actor(), "MAINTENANCE_REQUESTED", "MAINTENANCE", id.toString(),
+                invited ? "{\"vendor\":\"" + r.vendorId() + "\"}" : "{}");
+        if (invited) {
+            db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,status) values (?,?,?,?,'INVITED') "
+                    + "on conflict (request_id, vendor_id) do update set status='INVITED', updated_at=now()",
+                    UUID.randomUUID(), tenant, id, r.vendorId());
+            audit.record(actor(), "MAINTENANCE_ASSIGNED", "MAINTENANCE", id.toString(), "{\"vendor\":\"" + r.vendorId() + "\"}");
+        }
         return load(id);
     }
 
     @GetMapping("/requests")
-    List<RequestView> list(@RequestParam(required = false) String status) {
+    List<MaintenanceRequestView> list(@RequestParam(required = false) String status) {
         UUID tenant = TenantContext.require();
         String f = status == null || status.isBlank() ? null : status.toUpperCase();
         UUID me = actor();
@@ -150,8 +172,8 @@ class MaintenanceController {
     }
 
     @GetMapping("/requests/{id}")
-    RequestView one(@PathVariable UUID id) {
-        RequestView v = load(id);
+    MaintenanceRequestView one(@PathVariable UUID id) {
+        MaintenanceRequestView v = load(id);
         if (adminLike() || v.mine()) return v;
         if (role().equals("VENDOR") && v.vendorId() != null && myVendors().contains(v.vendorId())) return v;
         if (role().equals("PROVIDER") && v.status().equals("DONE")) return v;
@@ -162,8 +184,8 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/approve")
     @Transactional
-    RequestView approve(@PathVariable UUID id) {
-        RequestView v = transition(id, "REQUESTED", "APPROVED", "Approved", "ADMIN");
+    MaintenanceRequestView approve(@PathVariable UUID id) {
+        MaintenanceRequestView v = transition(id, "REQUESTED", "APPROVED", "Approved", "ADMIN");
         db.update("update maintenance.requests set approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
         return load(v.id());
     }
@@ -175,13 +197,15 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/assign")
     @Transactional
-    RequestView assign(@PathVariable UUID id, @Valid @RequestBody AssignRequest r) {
+    MaintenanceRequestView assign(@PathVariable UUID id, @Valid @RequestBody MaintenanceAssignRequest r) {
         UUID tenant = TenantContext.require();
         Integer exists = db.queryForObject("select count(*) from vendor.vendors where tenant_id=? and id=?", Integer.class, tenant, r.vendorId());
         if (exists == null || exists == 0) throw new NotFoundException("Vendor not found");
         var m = lock(id);
         String from = m.status();
-        if (!List.of("APPROVED", "DECLINED", "ASSIGNED", "QUOTED").contains(from))
+        // REQUESTED is in the list because handing a fault to a workshop is the first thing an administrator does with
+        // it: requiring a separate approve first left every request sitting in REQUESTED with nothing able to move it.
+        if (!List.of("REQUESTED", "APPROVED", "DECLINED", "ASSIGNED", "QUOTED").contains(from))
             throw new ConflictException("INVALID_TRANSITION: " + from + " -> ASSIGNED");
         if (!adminLike()) throw new ConflictException("NOT_ALLOWED: only the service coordinator invites a vendor");
         db.update("insert into maintenance.offers(id,tenant_id,request_id,vendor_id,status) values (?,?,?,?,'INVITED') "
@@ -200,7 +224,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/decline")
     @Transactional
-    RequestView decline(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
+    MaintenanceRequestView decline(@PathVariable UUID id, @RequestBody(required = false) MaintenanceReasonRequest r) {
         var m = lock(id);
         if (!List.of("ASSIGNED", "QUOTED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DECLINED");
         assertMyOffer(id);
@@ -216,7 +240,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/quote")
     @Transactional
-    RequestView quote(@PathVariable UUID id, @Valid @RequestBody QuoteRequest r) {
+    MaintenanceRequestView quote(@PathVariable UUID id, @Valid @RequestBody MaintenanceQuoteRequest r) {
         UUID tenant = TenantContext.require();
         var m = lock(id);
         if (!List.of("ASSIGNED", "QUOTED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> QUOTED");
@@ -236,7 +260,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/offers/{offerId}/select")
     @Transactional
-    RequestView selectOffer(@PathVariable UUID id, @PathVariable UUID offerId) {
+    MaintenanceRequestView selectOffer(@PathVariable UUID id, @PathVariable UUID offerId) {
         UUID tenant = TenantContext.require();
         var m = lock(id);
         if (!List.of("QUOTED", "ASSIGNED").contains(m.status())) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> SELECTED");
@@ -259,8 +283,8 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/approve-price")
     @Transactional
-    RequestView approvePrice(@PathVariable UUID id) {
-        RequestView v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "ADMIN");
+    MaintenanceRequestView approvePrice(@PathVariable UUID id) {
+        MaintenanceRequestView v = transition(id, "SELECTED", "PRICE_APPROVED", "Price approved", "ADMIN");
         db.update("update maintenance.requests set price_approved_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
         return load(v.id());
     }
@@ -269,7 +293,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/complete")
     @Transactional
-    RequestView complete(@PathVariable UUID id, @RequestBody(required = false) CompleteRequest r) {
+    MaintenanceRequestView complete(@PathVariable UUID id, @RequestBody(required = false) MaintenanceCompleteRequest r) {
         var m = lock(id);
         if (!m.status().equals("PRICE_APPROVED")) throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> DONE");
         assertMyOffer(id);
@@ -286,7 +310,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/confirm")
     @Transactional
-    RequestView confirm(@PathVariable UUID id) {
+    MaintenanceRequestView confirm(@PathVariable UUID id) {
         UUID tenant = TenantContext.require();
         UUID me = actor();
         record Locked(UUID id, String status, UUID createdBy) {}
@@ -317,8 +341,8 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/paid")
     @Transactional
-    RequestView paid(@PathVariable UUID id) {
-        RequestView v = transition(id, "CONFIRMED", "PAID", "Vendor paid", "FINANCE");
+    MaintenanceRequestView paid(@PathVariable UUID id) {
+        MaintenanceRequestView v = transition(id, "CONFIRMED", "PAID", "Vendor paid", "FINANCE");
         db.update("update maintenance.requests set paid_at=now() where tenant_id=? and id=?", TenantContext.require(), id);
         return load(v.id());
     }
@@ -327,6 +351,9 @@ class MaintenanceController {
     private static final java.util.Set<String> REJECTABLE =
             java.util.Set.of("REQUESTED", "APPROVED", "DECLINED", "ASSIGNED", "QUOTED", "SELECTED");
 
+    /** The states a request can still be called off from: the same window, before anybody is on the way. */
+    private static final java.util.Set<String> CANCELLABLE = REJECTABLE;
+
     /**
      * Refusing the work. The person who asked for it can refuse it as well as the administrator, but only before the
      * price is approved: once it is, the technician has a job and the way out is a cancellation, not a rejection.
@@ -334,7 +361,7 @@ class MaintenanceController {
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/reject")
     @Transactional
-    RequestView reject(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
+    MaintenanceRequestView reject(@PathVariable UUID id, @RequestBody(required = false) MaintenanceReasonRequest r) {
         UUID tenant = TenantContext.require();
         UUID me = actor();
         record Locked(UUID id, String status, UUID createdBy) {}
@@ -355,11 +382,32 @@ class MaintenanceController {
         return load(id);
     }
 
+    /**
+     * Calling the work off. The administrator can do it until the technician starts, and the person who raised the
+     * request can do it to his own request in the same window - a fault he reported is his to withdraw, and before this
+     * he was told "EMPLOYEE cannot move REQUESTED -> CANCELLED" about a request nobody had even seen.
+     */
     @PreAuthorize(WRITERS)
     @PostMapping("/requests/{id}/cancel")
     @Transactional
-    RequestView cancel(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest r) {
-        return transition(id, null, "CANCELLED", r == null ? null : r.reason(), "ADMIN");
+    MaintenanceRequestView cancel(@PathVariable UUID id, @RequestBody(required = false) MaintenanceReasonRequest r) {
+        UUID tenant = TenantContext.require();
+        UUID me = actor();
+        record Locked(UUID id, String status, UUID createdBy) {}
+        var m = db.query("select id,status,created_by from maintenance.requests where tenant_id=? and id=? for update",
+                (rs, n) -> new Locked(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class)), tenant, id)
+                .stream().findFirst().orElseThrow(() -> new NotFoundException("MAINTENANCE_REQUEST_NOT_FOUND"));
+        if (!CANCELLABLE.contains(m.status()))
+            throw new ConflictException("INVALID_TRANSITION: " + m.status() + " -> CANCELLED; the work is already under way");
+        boolean admin = role().equals("ADMIN");
+        boolean requester = m.createdBy() != null && m.createdBy().equals(me);
+        if (!admin && !requester)
+            throw new ConflictException("NOT_ALLOWED: only the person who asked for this work or an administrator can cancel it");
+        String reason = r == null ? null : r.reason();
+        db.update("update maintenance.requests set status='CANCELLED',reject_reason=?,updated_at=now() where tenant_id=? and id=?", reason, tenant, id);
+        event(tenant, id, m.status(), "CANCELLED", reason);
+        audit.record(me, "MAINTENANCE_CANCELLED", "MAINTENANCE", id.toString(), "{\"from\":\"" + m.status() + "\",\"by\":\"" + (admin ? "ADMIN" : "REQUESTER") + "\"}");
+        return load(id);
     }
 
     // ---- internals
@@ -373,15 +421,15 @@ class MaintenanceController {
         if (n == null || n == 0) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
     }
 
-    private List<OfferView> offers(UUID requestId) {
+    private List<MaintenanceOfferView> offers(UUID requestId) {
         return db.query("select o.id,o.vendor_id,coalesce(v.name_ar, v.name, v.name_en),o.amount,o.note,o.status "
                         + "from maintenance.offers o left join vendor.vendors v on v.id=o.vendor_id "
                         + "where o.tenant_id=? and o.request_id=? order by o.created_at",
-                (rs, n) -> new OfferView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getBigDecimal(4),
+                (rs, n) -> new MaintenanceOfferView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), rs.getBigDecimal(4),
                         rs.getString(5), rs.getString(6)), TenantContext.require(), requestId);
     }
 
-    private RequestView transition(UUID id, String expectedFrom, String to, String note, String onlyRole) {
+    private MaintenanceRequestView transition(UUID id, String expectedFrom, String to, String note, String onlyRole) {
         var m = lock(id);
         String from = m.status();
         if (expectedFrom != null && !expectedFrom.equals(from)) throw new ConflictException("INVALID_TRANSITION: " + from + " -> " + to);
@@ -419,14 +467,14 @@ class MaintenanceController {
         }
     }
 
-    private List<EventView> events(UUID id) {
+    private List<MaintenanceEventView> events(UUID id) {
         return db.query("select from_status,to_status,at,note from maintenance.events where request_id=? order by at", (rs, n) ->
-                new EventView(rs.getString(1), rs.getString(2), rs.getObject(3, OffsetDateTime.class), rs.getString(4)), id);
+                new MaintenanceEventView(rs.getString(1), rs.getString(2), rs.getObject(3, OffsetDateTime.class), rs.getString(4)), id);
     }
 
-    private RequestView header(java.sql.ResultSet rs, UUID me) throws java.sql.SQLException {
+    private MaintenanceRequestView header(java.sql.ResultSet rs, UUID me) throws java.sql.SQLException {
         UUID createdBy = rs.getObject(20, UUID.class);
-        return new RequestView((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class),
+        return new MaintenanceRequestView((UUID) rs.getObject(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class),
                 rs.getString(6), rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10), rs.getString(11),
                 rs.getBigDecimal(12), rs.getString(13), rs.getObject(14, OffsetDateTime.class), rs.getObject(15, OffsetDateTime.class),
                 rs.getString(16), rs.getObject(17, OffsetDateTime.class), rs.getString(18), rs.getObject(19, OffsetDateTime.class),
@@ -434,14 +482,14 @@ class MaintenanceController {
                 List.of(), List.of());
     }
 
-    private RequestView attach(RequestView v, List<EventView> events) {
-        return new RequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(),
+    private MaintenanceRequestView attach(MaintenanceRequestView v, List<MaintenanceEventView> events) {
+        return new MaintenanceRequestView(v.id(), v.title(), v.description(), v.photoUrl(), v.locationId(), v.locationName(), v.locationNote(),
                 v.vendorId(), v.vendorName(), v.status(), v.urgency(), v.quoteAmount(), v.quoteNote(), v.scheduledAt(), v.completedAt(),
                 v.completionPhotoUrl(), v.paidAt(), v.rejectReason(), v.createdAt(), v.mine(), v.confirmedBy(), v.confirmedByName(),
                 v.confirmedAt(), events, offers(v.id()));
     }
 
-    private RequestView load(UUID id) {
+    private MaintenanceRequestView load(UUID id) {
         UUID me = actor();
         return db.query(SELECT + "where m.tenant_id=? and m.id=?", (rs, n) -> header(rs, me), TenantContext.require(), id).stream().findFirst()
                 .map(h -> attach(h, events(id)))
