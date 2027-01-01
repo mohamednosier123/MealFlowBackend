@@ -107,6 +107,17 @@ class OrderingService implements OrderingApi {
         EmployeeView employee = company.findEmployee(tenantId, employeeId).orElseThrow(() -> new NotFoundException("Employee not found"));
         VendorView vendor = vendors.findVendor(tenantId, cmd.vendorId()).orElseThrow(() -> new NotFoundException("Vendor not found"));
         if (!vendor.active()) throw new ConflictException("VENDOR_INACTIVE: " + vendor.name() + " is not taking orders");
+        // A restaurant that paused itself stops taking orders; its account and its history stay untouched.
+        var pause = db.query("select coalesce(paused,false), pause_reason, paused_until from vendor.vendor_profiles where tenant_id=? and vendor_id=?",
+                (rs, n) -> new Object[]{rs.getBoolean(1), rs.getString(2), rs.getObject(3, java.time.OffsetDateTime.class)},
+                tenantId, vendor.id());
+        if (!pause.isEmpty()) {
+            boolean paused = (Boolean) pause.get(0)[0];
+            java.time.OffsetDateTime until = (java.time.OffsetDateTime) pause.get(0)[2];
+            if (paused && (until == null || until.isAfter(java.time.OffsetDateTime.now())))
+                throw new ConflictException("VENDOR_PAUSED: " + vendor.name() + " stopped taking orders"
+                        + (pause.get(0)[1] == null ? "" : " (" + pause.get(0)[1] + ")"));
+        }
 
         Map<LineKey, Integer> quantities = mergeLines(cmd.lines());
         Map<UUID, PricedItem> priced = new LinkedHashMap<>();
@@ -134,6 +145,11 @@ class OrderingService implements OrderingApi {
         }
 
         ZonedDateTime now = ZonedDateTime.now(zone);
+        // A minimum order is the restaurant's rule, so it is checked before any money is quoted.
+        java.math.BigDecimal minimum = db.query("select min_order_amount from vendor.vendor_profiles where tenant_id=? and vendor_id=?",
+                (rs, n) -> rs.getBigDecimal(1), tenantId, vendor.id()).stream().findFirst().orElse(null);
+        if (minimum != null && minimum.signum() > 0 && itemsTotal.amount().compareTo(minimum) < 0)
+            throw new ConflictException("MIN_ORDER: " + vendor.name() + " takes orders from " + minimum + " " + Money.EGP.getCurrencyCode());
         RemainingAllowance remaining = ledger.remainingAllowance(tenantId, employeeId, now);
         // an item's own flag outranks the company's policies, so it travels with the quote
         var flags = itemSubsidies.flagsFor(tenantId, quoteLines.stream().map(QuoteLine::itemId).toList());

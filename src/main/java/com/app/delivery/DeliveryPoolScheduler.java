@@ -93,10 +93,14 @@ class DeliveryPoolScheduler {
                   and not exists (select 1 from delivery_assignments busy
                                    where busy.tenant_id = u.tenant_id and busy.driver_user_id = u.id
                                      and busy.status in ('ASSIGNED','PICKED_UP','EN_ROUTE','ARRIVED'))
-                order by (select count(*) from delivery_assignments d
+                order by (select count(*) from vendor.vendor_drivers vd
+                           join ordering.orders o on o.tenant_id = vd.tenant_id and o.vendor_id = vd.vendor_id
+                           join company.employees e on e.id = vd.employee_id and e.user_id = u.id
+                          where o.tenant_id = ? and o.id = ?) desc,
+                         (select count(*) from delivery_assignments d
                            where d.tenant_id = u.tenant_id and d.driver_user_id = u.id
                              and d.created_at > now() - interval '1 day') asc, u.id
                 limit 1
-                """, (rs, n) -> rs.getObject(1, UUID.class), tenant, tenant, orderId).stream().findFirst().orElse(null);
+                """, (rs, n) -> rs.getObject(1, UUID.class), tenant, tenant, orderId, tenant, orderId).stream().findFirst().orElse(null);
     }
 }
