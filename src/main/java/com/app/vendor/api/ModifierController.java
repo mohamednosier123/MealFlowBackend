@@ -35,8 +35,8 @@ class ModifierController {
     record OptionResponse(UUID id, String name, MoneyDto priceDelta, boolean available) {}
     record GroupResponse(UUID id, String name, boolean multi, boolean required, int minSelect, int maxSelect, List<OptionResponse> options) {}
     record CreateGroupRequest(@NotBlank String name, boolean multi, boolean required, @Min(0) int minSelect, @Min(1) @Max(20) int maxSelect) {}
-    record CreateOptionRequest(@NotBlank String name, @NotNull @PositiveOrZero BigDecimal priceDelta) {}
-    record UpdateOptionRequest(@PositiveOrZero BigDecimal priceDelta, Boolean available) {}
+    record CreateOptionRequest(@NotBlank String name, @NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal priceDelta) {}
+    record UpdateOptionRequest(@PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal priceDelta, Boolean available) {}
 
     private final ModifierApi modifiers;
 

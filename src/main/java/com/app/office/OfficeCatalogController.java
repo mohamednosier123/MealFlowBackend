@@ -40,7 +40,7 @@ class OfficeCatalogController {
 
     record SettingsView(boolean enabled, boolean payLaterEnabled, boolean payImmediatelyEnabled, String settlementPeriod, String weekStart, BigDecimal defaultCreditLimit, int expectedPrepMinutes,
                          boolean allowCashToProvider, boolean allowCreditWeek, boolean allowCreditMonth, BigDecimal platformRateCompany, BigDecimal platformRateProvider) {}
-    record SettingsRequest(boolean enabled, boolean payLaterEnabled, boolean payImmediatelyEnabled, @NotBlank String settlementPeriod, String weekStart, @PositiveOrZero BigDecimal defaultCreditLimit, @Min(1) @Max(10080) Integer expectedPrepMinutes,
+    record SettingsRequest(boolean enabled, boolean payLaterEnabled, boolean payImmediatelyEnabled, @NotBlank String settlementPeriod, String weekStart, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal defaultCreditLimit, @Min(1) @Max(10080) Integer expectedPrepMinutes,
                          Boolean allowCashToProvider, Boolean allowCreditWeek, Boolean allowCreditMonth,
                          @DecimalMin("0.0") @DecimalMax("1.0") BigDecimal platformRateCompany, @DecimalMin("0.0") @DecimalMax("1.0") BigDecimal platformRateProvider) {}
     record LocationView(UUID id, UUID parentId, String name, String path, String kind) {}
@@ -50,14 +50,14 @@ class OfficeCatalogController {
     record ProductView(UUID id, UUID categoryId, String categoryName, String name, String description, BigDecimal price, String imageUrl, boolean available, boolean inStock, boolean madeToOrder, boolean free) {}
     record ManagedProduct(UUID id, UUID categoryId, String categoryName, String name, String description, BigDecimal price, String imageUrl, boolean available, boolean trackStock,
                           boolean madeToOrder, int stockQty, int minStock, boolean lowStock, boolean free) {}
-    record ProductRequest(@NotNull UUID categoryId, @NotBlank @Size(max = 160) String name, @Size(max = 500) String description, @NotNull @PositiveOrZero BigDecimal price,
+    record ProductRequest(@NotNull UUID categoryId, @NotBlank @Size(max = 160) String name, @Size(max = 500) String description, @NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal price,
                           @Size(max = 500) String imageUrl, Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer stockQty, @Min(0) Integer minStock, Boolean free) {}
     record ProductPatch(UUID categoryId, @Size(max = 160) String name, @Size(max = 500) String description, @PositiveOrZero BigDecimal price, @Size(max = 500) String imageUrl,
                         Boolean available, Boolean trackStock, Boolean madeToOrder, @Min(0) Integer minStock, Boolean free) {}
     record StockRequest(@NotNull @Min(-100000) @Max(100000) Integer delta, @NotBlank String reason) {}
     record ProviderRequest(boolean active, List<UUID> locationIds) {}
     record ProviderView(UUID employeeId, String fullName, boolean active, List<UUID> locationIds) {}
-    record CreditLimitRequest(@PositiveOrZero BigDecimal creditLimit) {}
+    record CreditLimitRequest(@PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal creditLimit) {}
 
     private final OfficeSupport s;
     private final JdbcTemplate db;

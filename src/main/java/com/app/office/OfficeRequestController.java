@@ -44,10 +44,10 @@ class OfficeRequestController {
 
     record OfficeRequestCreateRequest(@NotBlank @Size(max = 160) String name, @Size(max = 800) String description, @Min(1) @Max(1000) int quantity, @Size(max = 500) String photoUrl,
                          @Size(max = 500) String note, @NotNull UUID locationId, @Size(max = 300) String locationNote, @NotNull String paymentMethod, @Size(max = 120) String idempotencyKey) {}
-    record QuotationRequest(@NotNull @PositiveOrZero BigDecimal total, @Size(max = 300) String note, @Size(max = 300) String alternative) {}
+    record QuotationRequest(@NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal total, @Size(max = 300) String note, @Size(max = 300) String alternative) {}
     record ApproveRequest(@NotNull UUID quotationId) {}
     record ReasonRequest(@Size(max = 300) String reason) {}
-    record ReadyRequest(@PositiveOrZero BigDecimal finalTotal) {}
+    record ReadyRequest(@PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal finalTotal) {}
     /** One price offered, with the substitute item it comes with: three of these can stand at once for the person to pick from. */
     record QuotationView(UUID id, int version, BigDecimal total, String note, String status, OffsetDateTime proposedAt, OffsetDateTime decidedAt, String alternative) {}
     record EventView(String from, String to, OffsetDateTime at) {}

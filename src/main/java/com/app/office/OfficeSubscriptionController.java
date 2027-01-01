@@ -45,7 +45,7 @@ class OfficeSubscriptionController {
                          @NotNull @DecimalMin("0") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal unitPrice, @Min(1) @Max(28) int deliveryDay, @NotNull UUID locationId,
                          UUID providerEmployeeId, @Size(max = 500) String note, LocalDate startsOn, LocalDate endsOn) {}
 
-    record PatchRequest(@Size(max = 160) String vendorName, @Min(1) @Max(10000) Integer quantity, @DecimalMin("0") BigDecimal unitPrice,
+    record PatchRequest(@Size(max = 160) String vendorName, @Min(1) @Max(10000) Integer quantity, @DecimalMin("0") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal unitPrice,
                         @Min(1) @Max(28) Integer deliveryDay, UUID providerEmployeeId, @Size(max = 500) String note, String status, LocalDate endsOn,
                         /** true runs the contract, false ends it: the same thing as status, said the way a screen says it. */
                         Boolean active) {}

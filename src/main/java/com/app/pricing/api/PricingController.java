@@ -58,7 +58,7 @@ class PricingController {
     record LineRequest(@NotBlank String lineId, @NotNull ServiceType serviceType, String itemId, String categoryId,
                        String serviceId, @NotNull @PositiveOrZero BigDecimal total) {}
 
-    record QuoteBody(@NotEmpty List<@Valid LineRequest> lines, @PositiveOrZero BigDecimal deliveryFee) {}
+    record QuoteBody(@NotEmpty List<@Valid LineRequest> lines, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal deliveryFee) {}
 
     record LineResponse(String lineId, MoneyDto total, MoneyDto subsidy, MoneyDto employeePays, UUID policyId) {}
 

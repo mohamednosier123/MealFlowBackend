@@ -66,7 +66,7 @@ class MaintenanceController {
     record MaintenanceQuoteRequest(@NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal amount, @Size(max = 300) String note,
                                    @Size(max = 300) String reason,
                                    /** The visit's own price, declared with the first offer. Null means the visit is free. */
-                                   @PositiveOrZero BigDecimal inspectionFee) {}
+                                   @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal inspectionFee) {}
     record MaintenanceCompleteRequest(@Size(max = 500) String photoUrl) {}
     record MaintenanceReasonRequest(@Size(max = 300) String reason) {}
     record MaintenanceEventView(String from, String to, OffsetDateTime at, String note) {}

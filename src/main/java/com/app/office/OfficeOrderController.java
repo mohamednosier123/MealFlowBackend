@@ -46,7 +46,7 @@ class OfficeOrderController {
     record ReasonRequest(@Size(max = 300) String reason) {}
     record ItemView(UUID productId, String name, BigDecimal unitPrice, int quantity, BigDecimal lineTotal, boolean free) {}
     record EventView(String from, String to, OffsetDateTime at) {}
-    record HandoverRequest(@Size(max = 500) String photoUrl, @PositiveOrZero BigDecimal collectedAmount) {}
+    record HandoverRequest(@Size(max = 500) String photoUrl, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal collectedAmount) {}
     record OrderView(UUID id, UUID employeeId, String employeeName, String status, String paymentMethod, BigDecimal subtotal, BigDecimal total, String note, UUID locationId,
                      String locationName, String locationNote, String rejectReason, OffsetDateTime createdAt, OffsetDateTime acceptedAt, OffsetDateTime readyAt, OffsetDateTime deliveredAt,
                      String deliveryPhotoUrl, BigDecimal collectedAmount, OffsetDateTime collectedAt, java.time.LocalDate dueDate,

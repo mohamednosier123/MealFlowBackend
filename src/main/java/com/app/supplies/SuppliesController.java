@@ -46,7 +46,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/v1/supplies")
 class SuppliesController {
 
-    record PurchaseRequest(UUID vendorId, LocalDate purchasedOn, @NotNull @DecimalMin("0.01") BigDecimal amount,
+    record PurchaseRequest(UUID vendorId, LocalDate purchasedOn, @NotNull @DecimalMin("0.01") @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal amount,
                            @Size(max = 200) String item, @Size(max = 500) String note, @Size(max = 120) String idempotencyKey) {}
 
     /** One bill. [settled] says whether it is already inside a supplies settlement, so a screen never offers it twice. */

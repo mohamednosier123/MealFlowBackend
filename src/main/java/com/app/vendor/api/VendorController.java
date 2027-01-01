@@ -40,12 +40,12 @@ class VendorController {
     record CategoryResponse(UUID id, String name, String nameAr, String nameEn, List<ItemResponse> items) {}
     record MenuResponse(VendorResponse vendor, List<CategoryResponse> categories) {}
 
-    record CreateVendorRequest(@NotBlank String name, String nameAr, String nameEn, @NotNull VendorType type, String description, String descriptionAr, String descriptionEn, @PositiveOrZero BigDecimal deliveryFee, String phone) {}
+    record CreateVendorRequest(@NotBlank String name, String nameAr, String nameEn, @NotNull VendorType type, String description, String descriptionAr, String descriptionEn, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal deliveryFee, String phone) {}
     record PhoneRequest(String phone) {}
     record CreateCategoryRequest(@NotBlank String name, String nameAr, String nameEn) {}
-    record CreateItemRequest(@NotNull UUID categoryId, @NotBlank String name, String nameAr, String nameEn, String description, @NotNull @PositiveOrZero BigDecimal price, String imageUrl) {}
+    record CreateItemRequest(@NotNull UUID categoryId, @NotBlank String name, String nameAr, String nameEn, String description, @NotNull @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal price, String imageUrl) {}
     /** imageUrl is a public link to the picture; blank clears it. */
-    record UpdateItemRequest(String name, String nameAr, String nameEn, @PositiveOrZero BigDecimal price, Boolean available, String imageUrl) {}
+    record UpdateItemRequest(String name, String nameAr, String nameEn, @PositiveOrZero @jakarta.validation.constraints.Digits(integer=12,fraction=2) BigDecimal price, Boolean available, String imageUrl) {}
     record ActiveRequest(boolean active) {}
     record ManagerRequest(@jakarta.validation.constraints.NotNull UUID employeeId) {}
     record ManagerView(UUID employeeId, String fullName) {}
