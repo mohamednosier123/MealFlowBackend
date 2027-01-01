@@ -38,7 +38,8 @@ class LedgerController {
     record WalletResponse(MoneyDto totalSpending, MoneyDto amountPaid, MoneyDto outstanding, MoneyDto companyContributions,
                           MoneyDto monthlyAllowance, MoneyDto remainingMonthlyAllowance, MoneyDto remainingDailyAllowance,
                           MoneyDto ordersOwed, MoneyDto buffetOwed, MoneyDto groupOwed, MoneyDto settled,
-                          MoneyDto ordersLedgerTotal, MoneyDto ordersPaidCash, String paymentMode) {}
+                          MoneyDto ordersLedgerTotal, MoneyDto ordersPaidCash, MoneyDto otherOwed, MoneyDto officeOwed,
+                          String paymentMode) {}
 
     /** The company's payment mode, and the only two values it can take. */
     record PaymentModeRequest(String paymentMode) {}
@@ -77,7 +78,8 @@ class LedgerController {
         WalletResponse w = wallet(employeeId);
         boolean orders = auth.getAuthorities().stream().anyMatch(a -> "ROLE_EMPLOYEE".equals(a.getAuthority()));
         return orders ? w : new WalletResponse(w.totalSpending(), w.amountPaid(), w.outstanding(), w.companyContributions(),
-                null, null, null, w.ordersOwed(), w.buffetOwed(), w.groupOwed(), w.settled(), w.ordersLedgerTotal(), w.ordersPaidCash(), w.paymentMode());
+                null, null, null, w.ordersOwed(), w.buffetOwed(), w.groupOwed(), w.settled(), w.ordersLedgerTotal(), w.ordersPaidCash(),
+                w.otherOwed(), w.officeOwed(), w.paymentMode());
     }
 
     @GetMapping("/me/ledger")
@@ -142,7 +144,8 @@ class LedgerController {
                 MoneyDto.of(w.companyContributions()), MoneyDto.of(w.monthlyAllowance()),
                 MoneyDto.of(w.remainingMonthlyAllowance()), MoneyDto.of(w.remainingDailyAllowance()),
                 MoneyDto.of(w.ordersOwed()), MoneyDto.of(w.buffetOwed()), MoneyDto.of(w.groupOwed()), MoneyDto.of(w.settled()),
-                MoneyDto.of(w.ordersLedgerTotal()), MoneyDto.of(w.ordersPaidCash()), paymentModes.mode(TenantContext.require()).name());
+                MoneyDto.of(w.ordersLedgerTotal()), MoneyDto.of(w.ordersPaidCash()), MoneyDto.of(w.otherOwed()),
+                MoneyDto.of(w.officeOwed()), paymentModes.mode(TenantContext.require()).name());
     }
 
     private static EntryResponse entry(LedgerEntryView e) {
