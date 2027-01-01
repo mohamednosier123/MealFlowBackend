@@ -54,9 +54,10 @@ public final class Postings {
     }
 
     /**
-     * A confirmed shared order. The organizer paid the vendor, so the company owes them the whole bill; every member
-     * (the organizer included) owes the company the part their allowance did not cover, and the company carries the
-     * allowance itself. The legs balance to zero: the members' cash plus their allowances add up to the bill.
+     * A confirmed shared order. The company pays the restaurant in its settlement, exactly as it does for a single
+     * order, so nobody is out of pocket and the organizer carries no "I paid the bill" debt: every member owes the
+     * company the part their allowance did not cover, the company carries the allowance, and the bill is owed to the
+     * restaurant. The legs balance to zero: the members' cash plus their allowances add up to the bill.
      */
     public static LedgerTransaction groupOrderCharge(UUID tenantId, UUID groupOrderId, UUID organizerId, Money total,
                                                      java.util.Map<UUID, Money> cashByMember,
@@ -69,9 +70,9 @@ public final class Postings {
         for (var e : allowanceByMember.entrySet()) {
             if (e.getValue() != null && e.getValue().isPositive()) legs.add(new Leg(COMPANY_SUBSIDY_EXPENSE, e.getKey(), groupOrderId, e.getValue()));
         }
-        legs.add(new Leg(EMPLOYEE_RECEIVABLE, organizerId, groupOrderId, total.negate()));
+        if (total.isPositive()) legs.add(new Leg(VENDOR_PAYABLE, organizerId, groupOrderId, total.negate()));
         return build(tenantId, TransactionType.ORDER_CHARGE, key, groupOrderId, actorId, null, at, legs,
-                "Shared order: each member's share, and the bill the organizer paid");
+                "Shared order: each member's share, and the bill the company owes the restaurant");
     }
 
     /**
