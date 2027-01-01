@@ -80,7 +80,7 @@ class OfficeReportController {
         // The things the company gives away that he handed over: free catalogue items, and free requests he bought.
         java.util.Map<UUID, Integer> freeRequests = new java.util.HashMap<>();
         db.query("select r.provider_employee_id,count(*) from office.requests r where r.tenant_id=? and r.free and r.status='DELIVERED' and r.delivered_at>=? and r.delivered_at<? group by 1",
-                rs -> { freeRequests.put(rs.getObject(1, UUID.class), rs.getInt(2)); }, t, a, b);
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> freeRequests.put(rs.getObject(1, UUID.class), rs.getInt(2)), t, a, b);
         var providers = db.query("select p.employee_id,e.full_name,count(*) filter (where o.status='DELIVERED'),count(*) filter (where o.status='CANCELLED'),count(*) filter (where o.status='REJECTED'),"
                         + "coalesce(sum((select count(*) from office.order_items i join office.products pr on pr.id=i.product_id where i.order_id=o.id and pr.free)) filter (where o.status='DELIVERED'),0),"
                         + "coalesce(sum(o.total) filter (where o.status='DELIVERED' and o.payment_method='TAB'),0),"
