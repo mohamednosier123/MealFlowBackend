@@ -108,6 +108,12 @@ public final class RefusalMessages {
                 "مفيش حاجة مسجّلة من النوع ده لسه، فمفيش حاجة تتسوّى.");
         put("SETTLEMENT_NOTHING_TO_SETTLE", "There is nothing unsettled for this supplier in this period.",
                 "مفيش حاجة مستحقة للمورد ده في الفترة دي.");
+        put("SUPPLIER_REQUIRED", "Choose the supplier this was bought from.", "اختار المورد اللي اتشرى منه.");
+        put("SUPPLIES_VENDOR_REQUIRED", "This supplier does not sell office stock.", "المورد ده مش بيبيع مستلزمات مكتب.");
+        put("SUPPLIES_SUPPLIER_REQUIRED", "This account does not manage a supplier of office stock.",
+                "الحساب ده مش مسؤول عن مورد مستلزمات.");
+        put("SUPPLIES_PURCHASE_IN_FUTURE", "A purchase cannot be dated in the future.", "مينفعش تسجّل شراء بتاريخ لسه مجاش.");
+        put("SUPPLIES_PURCHASE_NOT_FOUND", "This purchase is not there.", "الشراء ده مش موجود.");
         put("SERVER_ERROR", "The server is not answering. Try again in a minute.",
                 "السيرفر مش بيرد دلوقتي. جرّب تاني بعد شوية.");
     }

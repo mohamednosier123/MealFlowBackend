@@ -32,6 +32,8 @@ class EarlyRoleGuard extends OncePerRequestFilter {
     private static final Set<String> ADMIN = Set.of("COMPANY_ADMIN", "SUPER_ADMIN");
     private static final Set<String> ADMIN_OR_FINANCE = Set.of("COMPANY_ADMIN", "SUPER_ADMIN", "FINANCE_ADMIN");
     private static final Set<String> COORDINATION = Set.of("COMPANY_ADMIN", "SUPER_ADMIN", "SERVICE_COORDINATOR");
+    /** Office stock bought from a supplier: the coordinator records it, or the supplier says what he delivered. */
+    private static final Set<String> SUPPLIES = Set.of("COMPANY_ADMIN", "SUPER_ADMIN", "SERVICE_COORDINATOR", "VENDOR_MANAGER");
     /** Catering also lets the office boy confirm what arrived, so he stays at this door too. */
     private static final Set<String> COORDINATION_OR_RECEIVER = Set.of("COMPANY_ADMIN", "SUPER_ADMIN", "SERVICE_COORDINATOR", "OFFICE_PROVIDER");
 
@@ -44,7 +46,8 @@ class EarlyRoleGuard extends OncePerRequestFilter {
             new Rule("/api/v1/dues/**", ADMIN_OR_FINANCE),
             new Rule("/api/v1/settlements/**", ADMIN_OR_FINANCE),
             new Rule("/api/v1/audit/**", ADMIN),
-            new Rule("/api/v1/catering/**", COORDINATION_OR_RECEIVER));
+            new Rule("/api/v1/catering/**", COORDINATION_OR_RECEIVER),
+            new Rule("/api/v1/supplies/**", SUPPLIES));
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)

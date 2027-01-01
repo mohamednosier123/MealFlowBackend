@@ -79,6 +79,13 @@ class VendorSettlementController {
                and not exists (select 1 from vendor_settlement_orders s where s.source_type='GROUP' and s.source_id=g.id)
             """;
 
+    /** What the company bought from a supplier of office stock in the period: tea, sugar, paper, one-off errands too. */
+    private static final String SUPPLIES_CANDIDATES = """
+            select 'SUPPLIES' t, p.id, p.amount amt from office.supplies_purchases p
+             where p.tenant_id=? and p.vendor_id=? and p.purchased_on >= ? and p.purchased_on <= ?
+               and not exists (select 1 from vendor_settlement_orders s where s.source_type='SUPPLIES' and s.source_id=p.id)
+            """;
+
     /** A workshop's paid jobs in the period, at the price that was approved for each of them. */
     private static final String MAINTENANCE_CANDIDATES = """
             select 'MAINTENANCE' t, r.id, r.quote_amount amt from maintenance.requests r
@@ -329,11 +336,9 @@ class VendorSettlementController {
             case ORDERS -> db.query(CANDIDATES, row, tenant, r.vendorId(), from, to, tenant, r.vendorId(), from, to);
             // The jobs this workshop finished and finance paid for in the period, at the price that was approved.
             case MAINTENANCE -> db.query(MAINTENANCE_CANDIDATES, row, tenant, r.vendorId(), from, to);
-            // Nothing records what the company bought from a supplier of office stock yet: the subscriptions carry the
-            // supplier's name as free text, and what the office boy buys himself outside the app is not recorded at all.
-            // Until a purchase against a registered supplier exists, this kind has no source to collect and says so.
-            case SUPPLIES -> throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "SETTLEMENT_KIND_NO_SOURCE: nothing is recorded as bought from a supplier of supplies yet, so there is nothing to settle");
+            // What the company bought from a supplier of office stock in the period, month by month or one errand at a
+            // time. A purchase the office boy paid for himself outside the app is not here, because it is not recorded.
+            case SUPPLIES -> db.query(SUPPLIES_CANDIDATES, row, tenant, r.vendorId(), r.from(), r.to());
             // A gift campaign and a catered event are billed by the flow that owns them, at the total that was approved.
             case GIFTS, CATERING -> throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "SETTLEMENT_KIND_AUTOMATIC: a gift campaign and a catered event are billed from their own screens, not collected here");

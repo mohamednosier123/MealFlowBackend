@@ -95,6 +95,21 @@ class PaymentController {
         return new PaymentBalance(orderId,due,reserved,due.subtract(reserved).max(BigDecimal.ZERO));
     }
 
+    /**
+     * The payments on one order, newest first: what was charged, and what came back. A refund carries the payment
+     * provider's own reference, so the person reading the order sees where the money went back to; a refund the
+     * provider left without a reference is said in words, never left as a blank line.
+     */
+    @GetMapping("/orders/{orderId}/payments")
+    List<PaymentView> paymentsOfOrder(@PathVariable UUID orderId){
+        UUID tenant=TenantContext.require(),employee=employeeId(tenant);
+        var owner=db.query("select employee_id from ordering.orders where tenant_id=? and id=?",
+            (rs,n)->rs.getObject(1,UUID.class),tenant,orderId).stream().findFirst()
+            .orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"ORDER_NOT_FOUND"));
+        if(!owner.equals(employee) && !isFinance()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"FORBIDDEN");
+        return db.query("select * from payment_intents where tenant_id=? and order_id=? order by created_at desc",this::map,tenant,orderId);
+    }
+
     /** The desks that settle money for somebody else: they read another person's order on purpose. */
     private static boolean isFinance(){
         var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
