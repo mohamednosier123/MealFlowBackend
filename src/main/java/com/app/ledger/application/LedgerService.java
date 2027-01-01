@@ -107,7 +107,36 @@ class LedgerService implements LedgerApi {
     @Transactional(readOnly = true)
     public WalletView wallet(UUID tenantId, UUID employeeId, ZonedDateTime at) {
         var entries = ledger.findEmployeeEntries(tenantId, employeeId);
-        WalletCalculator.Wallet w = WalletCalculator.compute(entries, Money.EGP);
+        // The four wallet figures are read straight off the entries, and a reversal is read as what it reverses: a
+        // cancelled charge takes money off the account, while a reversal of a payment gives back money that was paid.
+        // Reading every CANCELLATION_ADJUSTMENT as spending made a refunded payment look like fresh spending.
+        record Totals(Money spending, Money paid, Money outstanding, Money company) {}
+        Totals w = db.query("""
+                select coalesce(sum(case when e.account='EMPLOYEE_RECEIVABLE' then e.amount else 0 end),0),
+                       coalesce(sum(case when e.account='EMPLOYEE_RECEIVABLE'
+                                          and (e.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')
+                                               or (e.transaction_type='CANCELLATION_ADJUSTMENT'
+                                                   and coalesce(orig.type::text,'') in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')))
+                                         then e.amount else 0 end),0),
+                       coalesce(sum(case when e.account='EMPLOYEE_RECEIVABLE'
+                                          and (e.transaction_type in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND')
+                                               or (e.transaction_type='CANCELLATION_ADJUSTMENT'
+                                                   and coalesce(orig.type::text,'') in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND')))
+                                         then -e.amount else 0 end),0),
+                       coalesce(sum(case when e.account='COMPANY_SUBSIDY_EXPENSE'
+                                          and (e.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')
+                                               or (e.transaction_type='CANCELLATION_ADJUSTMENT'
+                                                   and coalesce(orig.type::text,'') in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION')))
+                                         then e.amount else 0 end),0)
+                  from ledger.ledger_entries e
+                  left join ledger.ledger_transactions t on t.id = e.transaction_id
+                  left join ledger.ledger_transactions orig on orig.id = t.reverses_transaction_id
+                 where e.tenant_id = ? and e.employee_id = ?
+                   and e.account in ('EMPLOYEE_RECEIVABLE','COMPANY_SUBSIDY_EXPENSE')
+                """, (rs, n) -> new Totals(Money.of(rs.getBigDecimal(2), Money.EGP), Money.of(rs.getBigDecimal(3), Money.EGP),
+                        Money.of(rs.getBigDecimal(1), Money.EGP), Money.of(rs.getBigDecimal(4), Money.EGP)),
+                tenantId, employeeId).stream().findFirst()
+                .orElse(new Totals(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
         AllowancePolicy policy = policyFor(tenantId, employeeId);
         RemainingAllowance remaining = AllowanceCalculator.remaining(policy, entries, at);
         // What the one number is made of: food orders, buffet reservations, and the members' shares of group orders.
@@ -131,7 +160,7 @@ class LedgerService implements LedgerApi {
                                      or (en.transaction_type='CANCELLATION_ADJUSTMENT' and exists (
                                            select 1 from ledger.ledger_transactions t
                                              join ledger.ledger_entries o on o.transaction_id=t.reverses_transaction_id
-                                            where t.id=en.transaction_id and o.order_id=en.order_id and o.transaction_type='BUFFET_CHARGE'))
+                                            where t.id=en.transaction_id and o.order_id=en.order_id and o.transaction_type in ('BUFFET_CHARGE','CASH_COLLECTION')))
                                    then en.amount else 0 end),0),
                   coalesce(sum(case when en.transaction_type='ORDER_CHARGE' and exists (select 1 from ordering.group_orders g where g.id=en.order_id and g.tenant_id=en.tenant_id) then en.amount
                                     when en.transaction_type='CANCELLATION_ADJUSTMENT'
@@ -150,7 +179,7 @@ class LedgerService implements LedgerApi {
                     Money.of(rs.getBigDecimal(3),Money.EGP),Money.of(rs.getBigDecimal(4),Money.EGP),Money.of(rs.getBigDecimal(5),Money.EGP)),
                 tenantId, employeeId, tenantId, employeeId, tenantId, employeeId).stream().findFirst()
                 .orElse(new Split(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
-        return new WalletView(w.totalSpending(), w.amountPaid(), w.outstanding(), w.companyContributions(),
+        return new WalletView(w.spending(), w.paid(), w.outstanding(), w.company(),
                 policy == null ? null : policy.monthlyAmount(), remaining.monthly(), remaining.daily(),
                 split.orders(), split.buffet(), split.group(), split.ordersTotal(), split.ordersPaidCash());
     }
