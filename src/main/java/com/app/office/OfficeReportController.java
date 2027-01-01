@@ -185,7 +185,7 @@ class OfficeReportController {
                         + "coalesce(sum(o.total) filter (where o.status='DELIVERED' and o.payment_method='TAB'),0) "
                         + "from office.orders o where o.tenant_id=? and o.created_at>=? and o.created_at<? and " + who2,
                 (rs, n) -> new Object[]{rs.getInt(1), rs.getBigDecimal(2)}, args2).get(0);
-        int freeRequests = db.queryForObject("select count(*) from office.requests r where r.tenant_id=? and r.free and r.status='DELIVERED'"
+        Integer freeRequests = db.queryForObject("select count(*) from office.requests r where r.tenant_id=? and r.free and r.status='DELIVERED'"
                         + " and r.delivered_at>=? and r.delivered_at<?" + (c.admin() ? "" : " and r.provider_employee_id=?"), Integer.class,
                 c.admin() ? new Object[]{c.tenant(), a, b} : new Object[]{c.tenant(), a, b, c.employeeId()});
         return new Performance((Integer) row[0], OfficeSupport.money((BigDecimal) row[1]), OfficeSupport.money(owed), (Double) row[3], (Double) row[4], (Integer) row[2],
