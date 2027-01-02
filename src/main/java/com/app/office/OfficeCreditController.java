@@ -29,7 +29,8 @@ class OfficeCreditController {
      * a request for something that was not in it - and nothing else about the line differs: same money, same states.
      */
     record CreditView(UUID id, UUID employeeId, String employeeName, UUID providerEmployeeId, String providerName, UUID orderId, UUID requestId,
-                      String source, String title, BigDecimal amount, LocalDate dueDate, String status, OffsetDateTime paidAt, boolean overdue) {}
+                      String source, String title, BigDecimal amount, LocalDate dueDate, String status, OffsetDateTime paidAt, boolean overdue,
+                      OffsetDateTime refundedAt, String refundReason, boolean refundDue) {}
 
     /**
      * What the person owes, said as the two different things it is. The office boy handed over his own money and is owed
@@ -47,17 +48,29 @@ class OfficeCreditController {
 
     private static final String SELECT = "select c.id,c.employee_id,e.full_name,c.provider_employee_id,p.full_name,c.order_id,c.amount,c.due_date,c.status,c.paid_at,"
             + "c.request_id,c.source,coalesce((select string_agg(i.name, ' + ' order by i.name) from office.order_items i where i.order_id=c.order_id),"
-            + "(select r.name from office.requests r where r.id=c.request_id)) "
+            + "(select r.name from office.requests r where r.id=c.request_id)),"
+            + "c.refunded_at,c.refund_reason,"
+            + "(select r.status from office.requests r where r.id=c.request_id),"
+            + "(select o.status from office.orders o where o.id=c.order_id) "
             + "from office.provider_credit c join company.employees e on e.id=c.employee_id join company.employees p on p.id=c.provider_employee_id ";
 
     private CreditView row(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         LocalDate due = rs.getObject(8, LocalDate.class);
         String status = rs.getString(9);
         boolean overdue = "DUE".equals(status) && due != null && due.isBefore(LocalDate.now());
+        String source = rs.getString(12);
+        String sourceStatus = rs.getString(16) != null ? rs.getString(16) : rs.getString(17);
+        // The office boy has the money and the thing never happened: this is the one row he still has to answer for, so
+        // it is named as such instead of sitting in the paid pile looking finished.
+        boolean refundDue = "PAID".equals(status) && CLOSED.contains(sourceStatus);
         return new CreditView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), (UUID) rs.getObject(4), rs.getString(5), (UUID) rs.getObject(6),
-                (UUID) rs.getObject(11), rs.getString(12), rs.getString(13),
-                OfficeSupport.money(rs.getBigDecimal(7)), due, status, rs.getObject(10, OffsetDateTime.class), overdue);
+                (UUID) rs.getObject(11), source, rs.getString(13),
+                OfficeSupport.money(rs.getBigDecimal(7)), due, status, rs.getObject(10, OffsetDateTime.class), overdue,
+                rs.getObject(14, OffsetDateTime.class), rs.getString(15), refundDue);
     }
+
+    /** A thing that did not happen: the money taken for it belongs back with the person who paid it. */
+    private static final java.util.Set<String> CLOSED = java.util.Set.of("CANCELLED", "REJECTED", "UNAVAILABLE");
 
     /**
      * Lifting the week's block for one person, for an administrator, with the reason on record. It covers both sides of
@@ -135,6 +148,52 @@ class OfficeCreditController {
     private ReimbursementView reimbursement(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new ReimbursementView((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getString(3), (UUID) rs.getObject(4), OfficeSupport.money(rs.getBigDecimal(5)),
                 rs.getString(6), rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class));
+    }
+
+    /**
+     * The money comes back to the person it was taken from, and he is the one who says so. He paid the office boy in cash
+     * for something the catalogue did not have; the request was then cancelled, so nothing was ever delivered and the
+     * money in the office boy's pocket is not his. The confirmation is the payer's - the same rule as everywhere else:
+     * the one who hands money over is the one who says he got it back - and an administrator or finance can record it
+     * when the two of them disagree. The row keeps its history instead of being deleted, so his statement and the office
+     * boy's account both still show what happened and who said so.
+     */
+    record RefundCreditRequest(@jakarta.validation.constraints.Size(max = 300) String reason) {}
+
+    @PostMapping("/credit/{id}/refund")
+    @Transactional
+    CreditView refund(@PathVariable UUID id, @org.springframework.web.bind.annotation.RequestBody(required = false) RefundCreditRequest r,
+                      @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.caller(jwt, auth);
+        var row = db.query("select employee_id,provider_employee_id,status,amount,request_id,order_id from office.provider_credit where tenant_id=? and id=? for update",
+                        (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getBigDecimal(4),
+                                rs.getObject(5, UUID.class), rs.getObject(6, UUID.class)},
+                        c.tenant(), id)
+                .stream().findFirst().orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
+        UUID employee = (UUID) row[0];
+        // The money was his: he says he got it back. An administrator or finance can record the same fact for him.
+        if (!c.finance() && !employee.equals(c.employeeId())) throw new com.app.shared.NotFoundException("Credit not found");
+        String status = (String) row[2];
+        if ("DUE".equals(status))
+            throw new com.app.shared.ConflictException("CREDIT_NOT_PAID: no money was ever collected for this, so there is nothing to give back");
+        if ("REFUNDED".equals(status))
+            throw new com.app.shared.ConflictException("ALREADY_REFUNDED: this money was already given back");
+        String sourceStatus = row[4] != null
+                ? db.queryForObject("select status from office.requests where tenant_id=? and id=?", String.class, c.tenant(), (UUID) row[4])
+                : db.queryForObject("select status from office.orders where tenant_id=? and id=?", String.class, c.tenant(), (UUID) row[5]);
+        if (!CLOSED.contains(sourceStatus))
+            throw new com.app.shared.ConflictException("NOT_CLOSED: the thing was not cancelled (it is " + sourceStatus + "), so the money is still owed");
+        String reason = r == null || r.reason() == null || r.reason().isBlank() ? null : r.reason().trim();
+        db.update("update office.provider_credit set status='REFUNDED',refunded_at=now(),refunded_by=?,refund_reason=? where tenant_id=? and id=?",
+                c.userId(), reason, c.tenant(), id);
+        String amount = ((BigDecimal) row[3]).toPlainString();
+        s.audit(c, "OFFICE_PROVIDER_CREDIT_REFUNDED", "OFFICE_CREDIT", id,
+                "{\"amount\":\"" + amount + "\",\"reason\":\"" + (reason == null ? "" : reason.replace("\"", "'")) + "\"}");
+        // He is told, because the money leaving his pocket is his to know about.
+        s.notify(c.tenant(), List.of((UUID) row[1]), "The money went back", "الفلوس رجعت للموظف",
+                amount + " EGP" + (reason == null ? "" : " - " + reason), amount + " جنيه" + (reason == null ? "" : " - " + reason), "OFFICE_CREDIT", id);
+        return db.query(SELECT + "where c.tenant_id=? and c.id=?", this::row, c.tenant(), id).stream().findFirst()
+                .orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
     }
 
     /** The office boy got the money: the employee is told straight away and the balance moves. */
