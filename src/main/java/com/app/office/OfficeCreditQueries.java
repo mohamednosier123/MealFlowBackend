@@ -45,10 +45,28 @@ final class OfficeCreditQueries {
             + "from office.provider_credit c left join office.orders o on o.id=c.order_id left join office.requests r on r.id=c.request_id "
             + "where c.tenant_id=?";
 
+    /**
+     * One employee's company-tab balance: the same sum of his ledger entries the accounts list and his own statement
+     * read, so "آجل مرتب" is a number somebody can open and check line by line, not a figure of its own.
+     */
+    static final String BALANCE_PER_EMPLOYEE = "coalesce((select sum(l.amount) from office.ledger_entries l "
+            + "where l.tenant_id=e.tenant_id and l.employee_id=e.id),0)";
+
+    /**
+     * The people whose company tab one office boy collects: the same rule the accounts list uses, so the total and the
+     * rows he can open are the same population. Two placeholders, both his employee id.
+     */
+    static final String VISIBLE_SCOPE = " and (exists (select 1 from office.orders o where o.tenant_id=e.tenant_id and o.employee_id=e.id and "
+            + OfficeSupport.providerSees("o") + ") or exists (select 1 from office.requests rq where rq.tenant_id=e.tenant_id and rq.employee_id=e.id and "
+            + OfficeSupport.providerSees("rq") + "))";
+
     /** The company's tab, summed per person and only where it is a debt: one person's credit does not hide another's. */
     static final String SALARY_TAB = "select coalesce(sum(greatest(bal,0)),0) from ("
-            + "select coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0) bal "
-            + "from company.employees e where e.tenant_id=?) t";
+            + "select " + BALANCE_PER_EMPLOYEE + " bal from company.employees e where e.tenant_id=?" + "SCOPE) t";
+
+    /** Who owes what on the company tab, one row per person: what the total is made of. */
+    static final String SALARY_TAB_ROWS = "select e.id,e.full_name," + BALANCE_PER_EMPLOYEE + " bal from company.employees e "
+            + "where e.tenant_id=?" + "SCOPE and " + BALANCE_PER_EMPLOYEE + " > 0 order by bal desc";
 
     /** One line locked for a change, with the facts the change needs. */
     static final String LOCK_FOR_REFUND = "select employee_id,provider_employee_id,status,amount,request_id,order_id from office.provider_credit where tenant_id=? and id=? for update";

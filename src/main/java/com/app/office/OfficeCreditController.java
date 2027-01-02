@@ -145,7 +145,11 @@ class OfficeCreditController {
         // The salary tab is the company's, collected through him: kept as its own number, never added to his own money.
         // The company tab is the same ledger the employee's own account reads: summed per person, and only the people
         // who owe something, so one person's credit balance does not hide another's debt.
-        BigDecimal salary = db.queryForObject(OfficeCreditQueries.SALARY_TAB, BigDecimal.class, c.tenant());
+        // Scoped exactly like the accounts list he can open: the same people, so the total is the sum of the rows he sees.
+        String salaryScope = c.admin() ? "" : OfficeCreditQueries.VISIBLE_SCOPE;
+        BigDecimal salary = c.admin()
+                ? db.queryForObject(OfficeCreditQueries.SALARY_TAB.replace("SCOPE", ""), BigDecimal.class, c.tenant())
+                : db.queryForObject(OfficeCreditQueries.SALARY_TAB.replace("SCOPE", salaryScope), BigDecimal.class, c.tenant(), c.employeeId(), c.employeeId());
         BigDecimal cash = OfficeSupport.money(row[0]), week = OfficeSupport.money(row[1]);
         BigDecimal salaryTab = OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary);
         // Everything owed to him in the end: the cash and the week he collected against, and the salary tab he is the one
@@ -153,6 +157,20 @@ class OfficeCreditController {
         // its own parts contradict.
         return new ProviderSummary(cash, week, salaryTab, OfficeSupport.money(cash.add(week).add(salaryTab)),
                 OfficeSupport.money(row[3]), OfficeSupport.money(row[4]));
+    }
+
+    /** What the salary tab is made of, one person per row, so the total can be checked against the ledger. */
+    record SalaryTabRow(UUID employeeId, String employeeName, BigDecimal balance) {}
+
+    @GetMapping("/provider/salary-tab")
+    List<SalaryTabRow> salaryTab(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var mapper = (org.springframework.jdbc.core.RowMapper<SalaryTabRow>) (rs, n) ->
+                new SalaryTabRow(rs.getObject(1, UUID.class), rs.getString(2), OfficeSupport.money(rs.getBigDecimal(3)));
+        return c.admin()
+                ? db.query(OfficeCreditQueries.SALARY_TAB_ROWS.replace("SCOPE", ""), mapper, c.tenant())
+                : db.query(OfficeCreditQueries.SALARY_TAB_ROWS.replace("SCOPE", OfficeCreditQueries.VISIBLE_SCOPE), mapper,
+                        c.tenant(), c.employeeId(), c.employeeId());
     }
 
     record ReimbursementView(UUID id, UUID providerEmployeeId, String providerName, UUID requestId, BigDecimal amount, String status, OffsetDateTime createdAt, OffsetDateTime settledAt) {}
