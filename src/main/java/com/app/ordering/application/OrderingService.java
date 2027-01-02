@@ -511,8 +511,11 @@ class OrderingService implements OrderingApi {
         // A cancelled or rejected order owes nothing: "unpaid" on an order nobody will ever pay is a wrong answer on a
         // screen, and the person reading it cannot tell whether money is still expected from them.
         boolean over = o.status() == OrderStatus.CANCELLED || o.status() == OrderStatus.REJECTED;
+        // ... unless the money is on its way back: a cancelled order the office boy still owes cash for is not "nothing
+        // to pay", and a screen that said so hid the refund from the person waiting for it.
+        PaymentStatus shown = over && o.paymentStatus() != PaymentStatus.REFUND_PENDING ? PaymentStatus.NONE : o.paymentStatus();
         return new OrderView(o.id(), o.employeeId(), name, o.vendorId(), o.vendorName(), o.status(),
-                over ? PaymentStatus.NONE : o.paymentStatus(), o.lines(),
+                shown, o.lines(),
                 o.itemsTotal(), o.deliveryFee(), o.companySubsidy(), o.employeePays(), o.note(), o.createdAt(),
                 o.deliveryLatitude(), o.deliveryLongitude(), o.deliveryLabel(), o.deliveryNote(), o.scheduledFor(),
                 o.prepMinutes(), o.cancellationCutoff(), changeable, changeable, history(tenantId, o.id()),
