@@ -19,8 +19,8 @@
 
 - **One person orders, one order.** A single person placing an order is an ordinary order even when the food is for
   four people. More than one person on the same order makes it a shared order, with one organizer.
-- **The organizer owes the money.** The organizer is the one who pays the buffet or the restaurant, in cash or on the
-  tab, and the company collects from the organizer only.
+- **The organizer is the one the restaurant or the buffet deals with.** He is the payer of the order; on the tab the
+  company carries it and collects from him, in cash he settles it himself and the company is not part of it.
 - **What the members owe each other is not the company's debt, and cash does not touch the books.** When the order is
   paid in cash, the person who ordered is responsible: he pays the buffet or the restaurant, and he collects from the
   others. The app keeps that as an internal note between them - it does not track who paid whom and it never puts a
