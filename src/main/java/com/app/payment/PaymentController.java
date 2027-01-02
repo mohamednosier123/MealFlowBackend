@@ -35,7 +35,9 @@ class PaymentController {
     record RefundRequest(@NotBlank @Size(max=500) String reason,@NotBlank @Size(max=180) String settlementReference){}
     record PaymentView(UUID id,String provider,String providerReference,BigDecimal amount,String currency,String status,
         String checkoutUrl,String failureReason,OffsetDateTime createdAt,OffsetDateTime settledAt,
-        String refundReference,OffsetDateTime refundedAt){}
+        String refundReference,OffsetDateTime refundedAt,
+        /** When the office boy said he had the cash in his hand, and who said it. Null means nobody has it yet. */
+        OffsetDateTime cashCollectedAt,UUID cashCollectedBy){}
     record PayrollExportRow(UUID paymentId,String employeeEmail,String employeeName,UUID orderId,BigDecimal amount,OffsetDateTime createdAt){}
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
@@ -82,7 +84,9 @@ class PaymentController {
     }
 
     record PaymentBalance(UUID orderId,BigDecimal employeeContribution,BigDecimal reservedOrPaid,BigDecimal remaining){}
-    record PendingPaymentView(UUID id,String provider,UUID orderId,String employeeName,String employeeEmail,BigDecimal amount,String status,OffsetDateTime createdAt){}
+    record PendingPaymentView(UUID id,String provider,UUID orderId,String employeeName,String employeeEmail,BigDecimal amount,String status,OffsetDateTime createdAt,
+        /** True when the office boy already has the cash: a refund on a cancelled order is only owed then. */
+        boolean cashCollected){}
     @GetMapping("/orders/{orderId}/balance")
     PaymentBalance balance(@PathVariable UUID orderId){
         UUID tenant=TenantContext.require(),employee=employeeId(tenant);
@@ -187,13 +191,19 @@ class PaymentController {
     @GetMapping("/pending")
     @PreAuthorize("hasAnyRole('FINANCE_ADMIN','COMPANY_ADMIN')")
     List<PendingPaymentView> pendingPayments(){
+        // Three kinds of money are still moving, and the list has to tell them apart: cash waiting to be confirmed, a
+        // salary deduction waiting for its export, a refund owed because the order was called off after the cash was
+        // collected - and, next to the last one, an order cancelled before anybody collected anything, which owes nothing.
         return db.query("""
-            select p.id,p.provider,p.order_id,e.full_name,e.email,p.amount,p.status,p.created_at
+            select p.id,p.provider,p.order_id,e.full_name,e.email,p.amount,p.status,p.created_at,p.cash_collected_at
             from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
-            where p.tenant_id=? and p.status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','REFUND_PENDING')
+            where p.tenant_id=?
+              and (p.status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','REFUND_PENDING')
+                   or (p.provider='CASH' and p.status='CANCELLED' and p.updated_at > now() - interval '7 days'))
             order by p.created_at
             """,(rs,n)->new PendingPaymentView(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),
-                rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class)),TenantContext.require());
+                rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class),
+                rs.getObject(9,OffsetDateTime.class)!=null),TenantContext.require());
     }
 
     @GetMapping("/payroll/export.csv")
@@ -212,6 +222,49 @@ class PaymentController {
         }
         return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=mealflow-payroll-deductions.csv")
             .contentType(new MediaType("text","csv",StandardCharsets.UTF_8)).body(csv.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** What the office boy still has to collect, and what he already took: his own short list, in his own words. */
+    record CashToCollectView(UUID id,UUID orderId,String employeeName,BigDecimal amount,String status,
+                             OffsetDateTime createdAt,OffsetDateTime cashCollectedAt){}
+
+    @GetMapping("/cash-queue")
+    @PreAuthorize("hasAnyRole('OFFICE_PROVIDER','COMPANY_ADMIN','FINANCE_ADMIN','SUPER_ADMIN')")
+    List<CashToCollectView> cashQueue(){
+        return db.query("""
+            select p.id,p.order_id,e.full_name,p.amount,p.status,p.created_at,p.cash_collected_at
+            from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
+            where p.tenant_id=? and p.provider='CASH'
+              and (p.status='PENDING_CASH_CONFIRMATION'
+                   or (p.status='REFUND_PENDING' and p.cash_collected_at is not null))
+            order by p.cash_collected_at nulls first, p.created_at
+            """,(rs,n)->new CashToCollectView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,OffsetDateTime.class),rs.getObject(7,OffsetDateTime.class)),
+                TenantContext.require());
+    }
+
+    /**
+     * "I have the cash." The office boy presses it on the order he is delivering, and the order remembers who said it and
+     * when. Pressing it twice is the same fact, so the second press answers with the payment as it stands.
+     */
+    @PostMapping("/{id}/cash-collected")
+    @PreAuthorize("hasAnyRole('OFFICE_PROVIDER','COMPANY_ADMIN','FINANCE_ADMIN','SUPER_ADMIN')")
+    @org.springframework.transaction.annotation.Transactional
+    PaymentView cashCollected(@PathVariable UUID id){
+        UUID tenant=TenantContext.require(),actor=actor();
+        var rows=db.query("select provider,status,cash_collected_at from payment_intents where tenant_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getString(1),rs.getString(2),rs.getObject(3,OffsetDateTime.class)},tenant,id);
+        if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"PAYMENT_NOT_FOUND: مفيش دفعة بالرقم ده");
+        Object[] row=rows.get(0);
+        if(!"CASH".equals(row[0]))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"NOT_CASH: الدفعة دي مش كاش");
+        if(row[2]!=null) return get(id);
+        if(!"PENDING_CASH_CONFIRMATION".equals(row[1]))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "NOT_WAITING_FOR_CASH: الدفعة دي اتقفلت خلاص ("+row[1]+")");
+        db.update("update payment_intents set cash_collected_at=now(),cash_collected_by=?,updated_at=now() where tenant_id=? and id=?",actor,tenant,id);
+        audit.record(actor,"CASH_COLLECTED","PAYMENT_INTENT",id.toString(),"{}");
+        return get(id);
     }
 
     @PostMapping("/{id}/refund") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
@@ -280,7 +333,8 @@ class PaymentController {
         return new PaymentView(rs.getObject("id",UUID.class),rs.getString("provider"),rs.getString("provider_reference"),rs.getBigDecimal("amount"),
             rs.getString("currency"),rs.getString("status"),rs.getString("checkout_url"),rs.getString("failure_reason"),
             rs.getObject("created_at",OffsetDateTime.class),rs.getObject("settled_at",OffsetDateTime.class),
-            rs.getString("refund_reference"),rs.getObject("refunded_at",OffsetDateTime.class));
+            rs.getString("refund_reference"),rs.getObject("refunded_at",OffsetDateTime.class),
+            rs.getObject("cash_collected_at",OffsetDateTime.class),rs.getObject("cash_collected_by",UUID.class));
     }
     private UUID actor(){return UUID.fromString(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName());}
     private UUID employeeId(UUID tenant){

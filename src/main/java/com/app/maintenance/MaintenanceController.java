@@ -302,7 +302,9 @@ class MaintenanceController {
     }
 
     /** 3. The vendor says no. The visit date stays so the coordinator can hand it to somebody else. */
-    @PreAuthorize(WRITERS)
+    // Not only the writers: a coordinator or an administrator who presses it is told that the refusal belongs to the
+    // vendor who owns the request, instead of a bare 403 that reads like a bug in the app.
+    @PreAuthorize("!hasRole('DRIVER')")
     @PostMapping("/requests/{id}/decline")
     @Transactional
     MaintenanceRequestView decline(@PathVariable UUID id, @RequestBody(required = false) MaintenanceReasonRequest r) {
@@ -585,10 +587,10 @@ class MaintenanceController {
      */
     private void assertMyOffer(UUID id) {
         List<UUID> mine = myVendors();
-        if (mine.isEmpty()) throw new ConflictException("NOT_ALLOWED: this request belongs to another vendor");
+        if (mine.isEmpty()) throw new ConflictException("NOT_ALLOWED: الرفض والتسعير بيتعملوا من المورد صاحب الطلب، وانت مش مورد على الطلب ده");
         Integer assigned = db.queryForObject("select count(*) from maintenance.requests where tenant_id=? and id=? and vendor_id = any(?)",
                 Integer.class, TenantContext.require(), id, mine.toArray(new UUID[0]));
-        if (assigned == null || assigned == 0) throw new ConflictException("NOT_ALLOWED: this request is assigned to another supplier");
+        if (assigned == null || assigned == 0) throw new ConflictException("NOT_ALLOWED: الطلب ده متسند لمورد تاني، والرفض بيتعمل من المورد صاحب الطلب");
     }
 
     private List<MaintenanceOfferView> offers(UUID requestId) {

@@ -127,6 +127,7 @@ class DriverPoolController {
     /** "Not mine": the order goes back to the pool now instead of waiting out the minute. */
     @PostMapping("/deliveries/{orderId}/decline")
     @PreAuthorize("hasRole('DRIVER')")
+    @org.springframework.transaction.annotation.Transactional
     void decline(@PathVariable UUID orderId) {
         UUID tenant = TenantContext.require();
         UUID me = caller();
@@ -135,7 +136,30 @@ class DriverPoolController {
                        last_offered_driver = ?, updated_at = now()
                 where tenant_id = ? and order_id = ? and status = 'OFFERED' and driver_user_id = ?
                 """, me, tenant, orderId, me);
-        if (released == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_NOT_OFFERED_TO_YOU");
+        if (released > 0) {
+            db.update("insert into delivery_events(id,tenant_id,delivery_id,status,by_user) "
+                    + "select ?, ?, id, 'AVAILABLE', ? from delivery_assignments where tenant_id=? and order_id=?",
+                    UUID.randomUUID(), tenant, me, tenant, orderId);
+            audit.record(me, "DELIVERY_DECLINED", "DELIVERY", orderId.toString(), "{}");
+            return;
+        }
+        // Saying "not offered to you" to every case told a driver nothing: an order that does not exist, one that is
+        // waiting in the pool for whoever takes it, one another driver is being offered, and one he already has all
+        // read the same. Each of them now says what it actually is, in the driver's own language.
+        java.util.List<Object[]> state = db.query("select status, driver_user_id, offered_until from delivery_assignments where tenant_id=? and order_id=?",
+                (rs, n) -> new Object[]{rs.getString(1), rs.getObject(2, UUID.class), rs.getObject(3, java.time.OffsetDateTime.class)}, tenant, orderId);
+        if (state.isEmpty())
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "DELIVERY_NOT_FOUND: مفيش توصيلة بالرقم ده");
+        Object[] row = state.get(0);
+        String status = (String) row[0];
+        boolean mine = me.equals(row[1]);
+        if ("ASSIGNED".equals(status) && mine)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_ALREADY_YOURS: التوصيلة دي معاك بالفعل، مش محتاجة رفض");
+        if ("ASSIGNED".equals(status))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_TAKEN: التوصيلة دي واخدها مندوب تاني");
+        if ("OFFERED".equals(status))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_OFFERED_ELSEWHERE: التوصيلة دي معروضة على مندوب تاني دلوقتي");
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "DELIVERY_NOT_OFFERED: التوصيلة دي في الپول ومش معروضة عليك، خدها الأول وبعدين تقدر ترفضها");
     }
 
     private UUID caller() {

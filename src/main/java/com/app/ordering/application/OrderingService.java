@@ -380,16 +380,26 @@ class OrderingService implements OrderingApi {
      * confirmation nobody needs and asks for the money back instead. Says whether anything was marked that way.
      */
     private boolean callOffCash(UUID tenantId, UUID orderId) {
-        Integer cash = db.queryForObject("""
+        // Only cash the office boy said he has in his hand comes back: money nobody collected is called off, and the
+        // order owes nothing to anybody. The two cases look identical in the status alone, which is why the mark exists.
+        Integer inHand = db.queryForObject("""
                 select count(*) from public.payment_intents
                  where tenant_id = ? and order_id = ? and provider = 'CASH' and status = 'PENDING_CASH_CONFIRMATION'
+                   and cash_collected_at is not null
                 """, Integer.class, tenantId, orderId);
-        if (cash == null || cash == 0) return false;
+        boolean refundOwed = inHand != null && inHand > 0;
+        if (refundOwed) {
+            db.update("""
+                    update public.payment_intents set status = 'REFUND_PENDING', updated_at = now()
+                     where tenant_id = ? and order_id = ? and provider = 'CASH' and status = 'PENDING_CASH_CONFIRMATION'
+                       and cash_collected_at is not null
+                    """, tenantId, orderId);
+        }
         db.update("""
-                update public.payment_intents set status = 'REFUND_PENDING', updated_at = now()
-                 where tenant_id = ? and order_id = ? and provider = 'CASH' and status = 'PENDING_CASH_CONFIRMATION'
+                update public.payment_intents set status = 'CANCELLED', updated_at = now()
+                 where tenant_id = ? and order_id = ? and status = 'PENDING_CASH_CONFIRMATION'
                 """, tenantId, orderId);
-        return true;
+        return refundOwed;
     }
 
     /**
