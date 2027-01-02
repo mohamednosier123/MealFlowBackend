@@ -157,7 +157,11 @@ class OfficeCreditController {
                 (rs, n) -> new BigDecimal[]{rs.getBigDecimal(1), rs.getBigDecimal(2), rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBigDecimal(5)},
                 args).stream().findFirst().orElse(new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
         // The salary tab is the company's, collected through him: kept as its own number, never added to his own money.
-        BigDecimal salary = db.queryForObject("select coalesce(sum(greatest(a.balance,0)),0) from office.employee_accounts a where a.tenant_id=?",
+        // The company tab is the same ledger the employee's own account reads: summed per person, and only the people
+        // who owe something, so one person's credit balance does not hide another's debt.
+        BigDecimal salary = db.queryForObject("select coalesce(sum(greatest(bal,0)),0) from ("
+                        + "select coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0) bal "
+                        + "from company.employees e where e.tenant_id=?) t",
                 BigDecimal.class, c.tenant());
         return new ProviderSummary(OfficeSupport.money(row[0]), OfficeSupport.money(row[1]), OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary),
                 OfficeSupport.money(row[2]), OfficeSupport.money(row[3]), OfficeSupport.money(row[4]));
