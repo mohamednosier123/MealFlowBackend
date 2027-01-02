@@ -157,7 +157,7 @@ class VendorSettlementController {
                     "SETTLEMENT_ORDER_ALREADY_SETTLED: an order in this period is already in another settlement; void that one first");
         }
         audit.record(actor, "VENDOR_SETTLEMENT_CREATED", "vendor_settlement", id.toString(), "{\"net\":\"" + p.net().toPlainString() + "\",\"orders\":" + sources.size() + "}");
-        return get(id);
+        return get(id, null);
     }
 
     /**
@@ -246,10 +246,23 @@ class VendorSettlementController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN','VENDOR_MANAGER')")
     @Transactional(readOnly = true)
-    SettlementView get(@PathVariable UUID id) {
-        return db.query("select * from vendor_settlements where tenant_id=? and id=?", this::map, TenantContext.require(), id).stream().findFirst()
+    SettlementView get(@PathVariable UUID id, org.springframework.security.core.Authentication auth) {
+        UUID tenant = TenantContext.require();
+        SettlementView s = db.query("select * from vendor_settlements where tenant_id=? and id=?", this::map, tenant, id).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Settlement not found"));
+        // A supplier reads his own settlement and no other: the one that is not his is refused in words, not handed over.
+        assertMine(tenant, s.vendorId(), auth);
+        return s;
+    }
+
+    /** The supplier who owns the settlement reads it; the company reads every one. */
+    private void assertMine(UUID tenant, UUID vendorId, org.springframework.security.core.Authentication auth) {
+        boolean manager = auth != null && auth.getAuthorities().stream().anyMatch(a -> "ROLE_VENDOR_MANAGER".equals(a.getAuthority()));
+        if (!manager) return;
+        if (!myVendors(tenant, auth).contains(vendorId))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "NOT_YOUR_SETTLEMENT: التسوية دي مش لمطعمك");
     }
 
     @PostMapping("/{id}/approve")
@@ -258,7 +271,7 @@ class VendorSettlementController {
         UUID actor = UUID.fromString(jwt.getSubject());
         move(id, "DRAFT", "update vendor_settlements set status='APPROVED', approved_by=?, approved_at=now() where tenant_id=? and id=? and status='DRAFT'", actor);
         audit.record(actor, "VENDOR_SETTLEMENT_APPROVED", "vendor_settlement", id.toString(), null);
-        return get(id);
+        return get(id, null);
     }
 
     @PostMapping("/{id}/pay")
@@ -271,7 +284,7 @@ class VendorSettlementController {
         if (n == 0) throw conflict(id, "APPROVED");
         postPayout(tenant, id, actor);
         audit.record(actor, "VENDOR_SETTLEMENT_PAID", "vendor_settlement", id.toString(), null);
-        return get(id);
+        return get(id, null);
     }
 
     @PostMapping("/{id}/void")
@@ -287,13 +300,14 @@ class VendorSettlementController {
         if (n == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Only a draft or approved settlement can be voided");
         db.update("delete from vendor_settlement_orders where settlement_id=?", id);   // frees the orders for a new settlement
         audit.record(actor, "VENDOR_SETTLEMENT_VOIDED", "vendor_settlement", id.toString(), null);
-        return get(id);
+        return get(id, null);
     }
 
     @GetMapping(value = "/{id}/statement.csv", produces = "text/csv")
+    @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN','VENDOR_MANAGER')")
     @Transactional(readOnly = true)
-    ResponseEntity<byte[]> statement(@PathVariable UUID id) {
-        SettlementView s = get(id);
+    ResponseEntity<byte[]> statement(@PathVariable UUID id, org.springframework.security.core.Authentication auth) {
+        SettlementView s = get(id, auth);
         StringBuilder csv = new StringBuilder("vendor,period_start,period_end,source,id,amount\n");
         db.query("select source_type, source_id, amount from vendor_settlement_orders where settlement_id=? order by source_type, source_id", rs -> {
             csv.append(esc(s.vendorName())).append(',').append(s.periodStart()).append(',').append(s.periodEnd()).append(',')
