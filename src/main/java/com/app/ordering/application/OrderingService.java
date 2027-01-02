@@ -445,6 +445,11 @@ class OrderingService implements OrderingApi {
 
     private OrderView move(UUID tenantId, Order order, OrderAction action, Actor actor, UUID actorId, String reason) {
         OrderStatus next = OrderStateMachine.apply(order.status(), action, actor);
+        // An order asked for a later time is not ready early: a kitchen that marks it ready at nine in the morning for a
+        // meal at ten tomorrow hands the driver a cold plate and the employee a delivery nobody ordered yet.
+        if (next == OrderStatus.READY && order.scheduledFor() != null && java.time.Instant.now().isBefore(order.scheduledFor())) {
+            throw new ConflictException("ORDER_SCHEDULED_FOR_LATER: الطلب ده محجوز لوقت لسه ما جاش، مش ينفع يبقى جاهز قبل ميعاده");
+        }
         if (OrderStateMachine.releasesMoney(next)) {
             ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CANCELLATION_ADJUSTMENT, actorId, "reverse-" + order.id());
         }

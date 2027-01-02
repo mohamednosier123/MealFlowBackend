@@ -57,6 +57,8 @@ class DeliveryPoolScheduler {
                 from ordering.orders o
                 join vendor.vendors v on v.id = o.vendor_id and v.tenant_id = o.tenant_id
                 where o.status = 'READY' and v.delivers = false
+                  -- an order asked for a later time is not offered to a driver before that time
+                  and (o.scheduled_for is null or o.scheduled_for <= now())
                   and not exists (select 1 from delivery_assignments a where a.tenant_id = o.tenant_id and a.order_id = o.id)
                 """);
     }
