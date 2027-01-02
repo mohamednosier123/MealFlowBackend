@@ -190,7 +190,7 @@ class PaymentController {
         return db.query("""
             select p.id,p.provider,p.order_id,e.full_name,e.email,p.amount,p.status,p.created_at
             from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
-            where p.tenant_id=? and p.status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')
+            where p.tenant_id=? and p.status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','REFUND_PENDING')
             order by p.created_at
             """,(rs,n)->new PendingPaymentView(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),
                 rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class)),TenantContext.require());
