@@ -39,7 +39,9 @@ class OfficeCreditController {
      * account still showed a balance. [outstanding] stays as their sum, for the screens that already read it.
      */
     record MyCredit(BigDecimal owedToOfficeBoy, BigDecimal owedOnCompanyAccount, BigDecimal outstanding,
-                    LocalDate nextDueDate, List<CreditView> rows) {}
+                    LocalDate nextDueDate, List<CreditView> rows,
+                    /** Money the office boy handed back for items that went back: his debt to me, not part of what I owe. */
+                    BigDecimal refundedToMe) {}
 
     private final OfficeSupport s;
     private final JdbcTemplate db;
@@ -101,8 +103,10 @@ class OfficeCreditController {
         // here - a credit balance is the person's, and it is not a debt to be summed with the other one.
         BigDecimal onCompanyAccount = s.balance(c.tenant(), c.employeeId()).max(BigDecimal.ZERO);
         LocalDate next = rows.stream().filter(r -> r.status().equals("DUE")).map(CreditView::dueDate).min(LocalDate::compareTo).orElse(null);
+        // The same rows the office boy's screen adds up: one number on both sides, so the two accounts close together.
+        BigDecimal back = rows.stream().filter(r -> "REFUNDED".equals(r.status())).map(CreditView::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         return new MyCredit(OfficeSupport.money(toOfficeBoy), OfficeSupport.money(onCompanyAccount),
-                OfficeSupport.money(toOfficeBoy.add(onCompanyAccount)), next, rows);
+                OfficeSupport.money(toOfficeBoy.add(onCompanyAccount)), next, rows, OfficeSupport.money(back));
     }
 
     /** The office boy's side: who owes him, and who is late. An administrator sees every office boy. */
@@ -112,6 +116,20 @@ class OfficeCreditController {
         return c.admin()
                 ? db.query(SELECT + "where c.tenant_id=? order by c.status,c.due_date", this::row, c.tenant())
                 : db.query(SELECT + "where c.tenant_id=? and c.provider_employee_id=? order by c.status,c.due_date", this::row, c.tenant(), c.employeeId());
+    }
+
+    /** What the office boy has given back to employees, and to whom: the mirror of refundedToMe, from the same rows. */
+    record RefundedToEmployees(BigDecimal total, int count, List<CreditView> rows) {}
+
+    @GetMapping("/provider/credit/refunded")
+    RefundedToEmployees refunded(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        List<CreditView> rows = c.admin()
+                ? db.query(SELECT + "where c.tenant_id=? and c.status='REFUNDED' order by c.refunded_at desc", this::row, c.tenant())
+                : db.query(SELECT + "where c.tenant_id=? and c.provider_employee_id=? and c.status='REFUNDED' order by c.refunded_at desc",
+                        this::row, c.tenant(), c.employeeId());
+        BigDecimal total = rows.stream().map(CreditView::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return new RefundedToEmployees(OfficeSupport.money(total), rows.size(), rows);
     }
 
     record ReimbursementView(UUID id, UUID providerEmployeeId, String providerName, UUID requestId, BigDecimal amount, String status, OffsetDateTime createdAt, OffsetDateTime settledAt) {}
