@@ -53,12 +53,11 @@ final class OfficeCreditQueries {
             + "where l.tenant_id=e.tenant_id and l.employee_id=e.id),0)";
 
     /**
-     * The people whose company tab one office boy collects: the same rule the accounts list uses, so the total and the
-     * rows he can open are the same population. Two placeholders, both his employee id.
+     * The people whose company tab one office boy collects: the ones in his own credit book, so the total is the sum of
+     * the rows he can open. One placeholder, his employee id.
      */
-    static final String VISIBLE_SCOPE = " and (exists (select 1 from office.orders o where o.tenant_id=e.tenant_id and o.employee_id=e.id and "
-            + OfficeSupport.providerSees("o") + ") or exists (select 1 from office.requests rq where rq.tenant_id=e.tenant_id and rq.employee_id=e.id and "
-            + OfficeSupport.providerSees("rq") + "))";
+    static final String VISIBLE_SCOPE = " and exists (select 1 from office.provider_credit pc where pc.tenant_id=e.tenant_id "
+            + "and pc.employee_id=e.id and pc.provider_employee_id=?)";
 
     /** The company's tab, summed per person and only where it is a debt: one person's credit does not hide another's. */
     static final String SALARY_TAB = "select coalesce(sum(greatest(bal,0)),0) from ("

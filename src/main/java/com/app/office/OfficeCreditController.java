@@ -149,7 +149,7 @@ class OfficeCreditController {
         String salaryScope = c.admin() ? "" : OfficeCreditQueries.VISIBLE_SCOPE;
         BigDecimal salary = c.admin()
                 ? db.queryForObject(OfficeCreditQueries.SALARY_TAB.replace("SCOPE", ""), BigDecimal.class, c.tenant())
-                : db.queryForObject(OfficeCreditQueries.SALARY_TAB.replace("SCOPE", salaryScope), BigDecimal.class, c.tenant(), c.employeeId(), c.employeeId());
+                : db.queryForObject(OfficeCreditQueries.SALARY_TAB.replace("SCOPE", salaryScope), BigDecimal.class, c.tenant(), c.employeeId());
         BigDecimal cash = OfficeSupport.money(row[0]), week = OfficeSupport.money(row[1]);
         BigDecimal salaryTab = OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary);
         // Everything owed to him in the end: the cash and the week he collected against, and the salary tab he is the one
