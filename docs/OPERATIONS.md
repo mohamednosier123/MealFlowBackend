@@ -21,7 +21,10 @@
   four people. More than one person on the same order makes it a shared order, with one organizer.
 - **The organizer owes the money.** The organizer is the one who pays the buffet or the restaurant, in cash or on the
   tab, and the company collects from the organizer only.
-- **What the members owe each other is not the company's debt.** The app tracks who has paid the organizer (a mark plus
-  an entry on the organizer's account), and never puts the members in debt to the company. A member's wallet shows what
-  he owes the company only when the company is the one collecting from him.
+- **What the members owe each other is not the company's debt, and cash does not touch the books.** When the order is
+  paid in cash, the person who ordered is responsible: he pays the buffet or the restaurant, and he collects from the
+  others. The app keeps that as an internal note between them - it does not track who paid whom and it never puts a
+  member in debt to the company.
+- **Deferred is the company's money, person by person.** When the order is on the tab, the company carries it and
+  deducts each member's own share from his salary: there the app must record every participant's share and charge it.
 - **The buffet speaks of orders, not reservations.** Every buffet screen says order (طلب / أوردر), never reservation.
