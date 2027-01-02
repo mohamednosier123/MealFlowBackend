@@ -79,7 +79,11 @@ class MaintenanceLifecycleTests {
         String offerId = first(quoted.body(), "\"offers\":\\[\\{\"id\":\"([0-9a-f-]{36})\"");
 
         assertThat(post("/api/v1/maintenance/requests/" + id + "/offers/" + offerId + "/select", admin, null).statusCode()).isEqualTo(200);
-        HttpResponse<String> priced = post("/api/v1/maintenance/requests/" + id + "/approve-price", admin, null);
+        // the price is accepted by whoever raised the request, not by an administrator
+        HttpResponse<String> byAdmin = post("/api/v1/maintenance/requests/" + id + "/approve-price", admin, null);
+        assertThat(byAdmin.statusCode()).as(byAdmin.body()).isEqualTo(409);
+        assertThat(byAdmin.body()).contains("NOT_ALLOWED");
+        HttpResponse<String> priced = post("/api/v1/maintenance/requests/" + id + "/approve-price", eve, null);
         assertThat(priced.statusCode()).as(priced.body()).isEqualTo(200);
         assertThat(priced.body()).contains("\"status\":\"PRICE_APPROVED\"");
 

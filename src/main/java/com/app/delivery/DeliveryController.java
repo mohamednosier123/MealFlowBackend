@@ -125,8 +125,8 @@ class DeliveryController {
             String where=order.vendorName()==null?"":order.vendorName();
             java.util.Map<String,String> params=new java.util.HashMap<>();
             params.put("t_en","A delivery is waiting for you"); params.put("t_ar","فيه توصيلة مستنياك");
-            params.put("b_en",(where.isBlank()?"":"From "+where+" - ")+"order "+orderId);
-            params.put("b_ar",(where.isBlank()?"":"من "+where+" - ")+"طلب "+orderId);
+            params.put("b_en",where.isBlank()?"Open your deliveries for the details":"Pick it up from "+where);
+            params.put("b_ar",where.isBlank()?"افتح توصيلاتك تشوف التفاصيل":"هتستلمها من "+where);
             publisher.publishEvent(new com.app.office.OfficeNotification(tenant,List.of(driverEmployee),params,
                     "DELIVERY",orderId.toString(),"DELIVERY_ASSIGNED",UUID.fromString(jwt.getSubject())));
         }
