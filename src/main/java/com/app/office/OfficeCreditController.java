@@ -170,7 +170,7 @@ class OfficeCreditController {
         return c.admin()
                 ? db.query(OfficeCreditQueries.SALARY_TAB_ROWS.replace("SCOPE", ""), mapper, c.tenant())
                 : db.query(OfficeCreditQueries.SALARY_TAB_ROWS.replace("SCOPE", OfficeCreditQueries.VISIBLE_SCOPE), mapper,
-                        c.tenant(), c.employeeId(), c.employeeId());
+                        c.tenant(), c.employeeId());
     }
 
     record ReimbursementView(UUID id, UUID providerEmployeeId, String providerName, UUID requestId, BigDecimal amount, String status, OffsetDateTime createdAt, OffsetDateTime settledAt) {}
