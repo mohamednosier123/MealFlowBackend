@@ -28,4 +28,10 @@
 - **The buffet works exactly the same way.**
 - **Deferred is different: the company pays.** It carries the subsidy and deducts the rest from each person's salary on
   his own, and the report shows it that way.
+- **What the organizer hands to the vendor is the total minus the subsidy.** A 100 EGP order with a 5 EGP subsidy per
+  participant (10 in all) is paid by the organizer as 90; the vendor takes the 10 from the company on the tab. Each
+  participant settles with the organizer his own share minus his subsidy (50 - 5 = 45).
+- **«استلمت من فلان» is not a step in the payment.** It is available at any point in the order's life, because the
+  organizer may collect from the people first and pay afterwards. The confirmation is what closes that person's amount,
+  not the payment.
 - **The buffet speaks of orders, not reservations.** Every buffet screen says order (طلب / أوردر), never reservation.
