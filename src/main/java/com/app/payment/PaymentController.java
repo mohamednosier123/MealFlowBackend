@@ -228,19 +228,43 @@ class PaymentController {
     record CashToCollectView(UUID id,UUID orderId,String employeeName,BigDecimal amount,String status,
                              OffsetDateTime createdAt,OffsetDateTime cashCollectedAt){}
 
+    /**
+     * Who takes the cash decides who may say he has it: the driver carrying a restaurant order, or the restaurant itself
+     * when the employee collects from the branch. The office boy is not in this list - restaurant orders are not his.
+     */
     @GetMapping("/cash-queue")
-    @PreAuthorize("hasAnyRole('OFFICE_PROVIDER','COMPANY_ADMIN','FINANCE_ADMIN','SUPER_ADMIN')")
-    List<CashToCollectView> cashQueue(){
-        return db.query("""
+    @PreAuthorize("hasAnyRole('DRIVER','VENDOR_MANAGER','COMPANY_ADMIN','FINANCE_ADMIN','SUPER_ADMIN')")
+    List<CashToCollectView> cashQueue(org.springframework.security.core.Authentication auth){
+        UUID tenant=TenantContext.require(),me=employeeId(tenant);
+        boolean admin=auth.getAuthorities().stream().anyMatch(a->a.getAuthority().equals("ROLE_COMPANY_ADMIN")
+            ||a.getAuthority().equals("ROLE_FINANCE_ADMIN")||a.getAuthority().equals("ROLE_SUPER_ADMIN"));
+        String scope="";
+        List<Object> args=new java.util.ArrayList<>();
+        args.add(tenant);
+        if(!admin){
+            boolean driver=auth.getAuthorities().stream().anyMatch(a->a.getAuthority().equals("ROLE_DRIVER"));
+            if(driver){
+                scope=" and exists (select 1 from delivery_assignments a where a.tenant_id=p.tenant_id and a.order_id=p.order_id and a.driver_user_id=?) ";
+                args.add(actor());
+            } else {
+                scope=" and exists (select 1 from vendor.vendor_managers vm where vm.tenant_id=p.tenant_id and vm.vendor_id=o.vendor_id and vm.employee_id=?) ";
+                args.add(me);
+            }
+        }
+        String sql="""
             select p.id,p.order_id,e.full_name,p.amount,p.status,p.created_at,p.cash_collected_at
-            from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
+            from payment_intents p
+            join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
+            join ordering.orders o on o.id=p.order_id and o.tenant_id=p.tenant_id
             where p.tenant_id=? and p.provider='CASH'
               and (p.status='PENDING_CASH_CONFIRMATION'
                    or (p.status='REFUND_PENDING' and p.cash_collected_at is not null))
+            """+scope+"""
             order by p.cash_collected_at nulls first, p.created_at
-            """,(rs,n)->new CashToCollectView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+            """;
+        return db.query(sql,(rs,n)->new CashToCollectView(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
                 rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,OffsetDateTime.class),rs.getObject(7,OffsetDateTime.class)),
-                TenantContext.require());
+                args.toArray());
     }
 
     /**
@@ -248,10 +272,25 @@ class PaymentController {
      * when. Pressing it twice is the same fact, so the second press answers with the payment as it stands.
      */
     @PostMapping("/{id}/cash-collected")
-    @PreAuthorize("hasAnyRole('OFFICE_PROVIDER','COMPANY_ADMIN','FINANCE_ADMIN','SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('DRIVER','VENDOR_MANAGER','COMPANY_ADMIN','FINANCE_ADMIN','SUPER_ADMIN')")
     @org.springframework.transaction.annotation.Transactional
-    PaymentView cashCollected(@PathVariable UUID id){
+    PaymentView cashCollected(@PathVariable UUID id,org.springframework.security.core.Authentication auth){
         UUID tenant=TenantContext.require(),actor=actor();
+        // The hand that takes the money says so, and nobody else: the driver carrying the order, the restaurant it comes
+        // from, or an administrator clearing up after them.
+        boolean admin=auth.getAuthorities().stream().anyMatch(a->a.getAuthority().equals("ROLE_COMPANY_ADMIN")
+            ||a.getAuthority().equals("ROLE_FINANCE_ADMIN")||a.getAuthority().equals("ROLE_SUPER_ADMIN"));
+        if(!admin){
+            Integer allowed=db.queryForObject("""
+                select count(*) from payment_intents p join ordering.orders o on o.id=p.order_id and o.tenant_id=p.tenant_id
+                 where p.tenant_id=? and p.id=?
+                   and (exists (select 1 from delivery_assignments a where a.tenant_id=p.tenant_id and a.order_id=p.order_id and a.driver_user_id=?)
+                        or exists (select 1 from vendor.vendor_managers vm where vm.tenant_id=p.tenant_id and vm.vendor_id=o.vendor_id and vm.employee_id=?))
+                """,Integer.class,tenant,id,actor(),employeeId(tenant));
+            if(allowed==null||allowed==0)
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "NOT_YOUR_CASH: الكاش ده بيتقبض من اللي بيستلمه - السواق اللي على الطلب أو المطعم");
+        }
         var rows=db.query("select provider,status,cash_collected_at from payment_intents where tenant_id=? and id=? for update",
             (rs,n)->new Object[]{rs.getString(1),rs.getString(2),rs.getObject(3,OffsetDateTime.class)},tenant,id);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"PAYMENT_NOT_FOUND: مفيش دفعة بالرقم ده");
