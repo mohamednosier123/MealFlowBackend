@@ -61,9 +61,14 @@ class OfficeRequestController {
             + "from office.requests r join company.employees e on e.id=r.employee_id join office.locations l on l.id=r.location_id ";
 
     private final OfficeSupport s;
+    /** The company's own calendar: a due date is a day in Cairo, not in whatever zone the server runs in. */
+    private final java.time.ZoneId zone;
     private final JdbcTemplate db;
 
-    OfficeRequestController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
+    OfficeRequestController(OfficeSupport s, JdbcTemplate db,
+                           @org.springframework.beans.factory.annotation.Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.s = s; this.db = db; this.zone = java.time.ZoneId.of(zone);
+    }
 
     // ---- employee
 
@@ -470,7 +475,8 @@ class OfficeRequestController {
             UUID provider = db.query("select provider_employee_id from office.requests where tenant_id=? and id=?",
                     (rs, n) -> (UUID) rs.getObject(1), c.tenant(), r.id()).stream().findFirst().orElse(null);
             if (provider == null) throw new ConflictException("NO_PROVIDER: nobody is recorded as having bought this");
-            java.time.LocalDate due = r.method().equals("CREDIT_WEEK") ? s.dueDate(s.settings(c.tenant()), "WEEK") : java.time.LocalDate.now();
+            java.time.LocalDate due = r.method().equals("CREDIT_WEEK") ? s.dueDate(s.settings(c.tenant()), "WEEK")
+                    : java.time.LocalDate.now(zone);
             s.providerCreditForRequest(c.tenant(), r.employee(), provider, r.id(), total, r.method(), due, c.userId());
             s.recordPlatformFee(c.tenant(), "PROVIDER", "REQUEST", r.id(), total, s.settings(c.tenant()).platformRateProvider());
             s.notify(c.tenant(), List.of(r.employee()), r.method().equals("CASH") ? "Pay the office boy in cash" : "Your request is on credit with the office boy",

@@ -56,9 +56,14 @@ class OfficeOrderController {
             + "o.created_at,o.accepted_at,o.ready_at,o.delivered_at,o.delivery_photo_url,o.collected_amount,o.collected_at,o.due_date from office.orders o join company.employees e on e.id=o.employee_id join office.locations l on l.id=o.location_id ";
 
     private final OfficeSupport s;
+    /** The company's own calendar: a due date is a day in Cairo, not in whatever zone the server runs in. */
+    private final java.time.ZoneId zone;
     private final JdbcTemplate db;
 
-    OfficeOrderController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
+    OfficeOrderController(OfficeSupport s, JdbcTemplate db,
+                           @org.springframework.beans.factory.annotation.Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.s = s; this.db = db; this.zone = java.time.ZoneId.of(zone);
+    }
 
     // ---- employee
 
@@ -255,7 +260,7 @@ class OfficeOrderController {
             UUID provider = owed.isEmpty() ? null : (UUID) owed.get(0)[0];
             if (provider != null) {
                 java.time.LocalDate due = owed.isEmpty() ? null : (java.time.LocalDate) owed.get(0)[1];
-                s.providerCredit(c.tenant(), owner, provider, id, total, method, due == null ? java.time.LocalDate.now() : due, c.userId());
+                s.providerCredit(c.tenant(), owner, provider, id, total, method, due == null ? java.time.LocalDate.now(zone) : due, c.userId());
                 s.recordPlatformFee(c.tenant(), "PROVIDER", "ORDER", id, total, s.settings(c.tenant()).platformRateProvider());
                 s.notify(c.tenant(), List.of(owner), method.equals("CASH") ? "Cash recorded for your order" : "Your order is on credit with the office boy",
                         method.equals("CASH") ? "تم تسجيل كاش طلبك" : "طلبك آجل عند الأوفيس بوي",

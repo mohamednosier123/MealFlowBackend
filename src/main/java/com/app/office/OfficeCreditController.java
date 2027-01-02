@@ -44,16 +44,22 @@ class OfficeCreditController {
                     BigDecimal refundedToMe) {}
 
     private final OfficeSupport s;
+    private final java.time.ZoneId zone;
     private final JdbcTemplate db;
 
-    OfficeCreditController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
+    OfficeCreditController(OfficeSupport s, JdbcTemplate db,
+                           @org.springframework.beans.factory.annotation.Value("${app.business-zone:Africa/Cairo}") String zone) {
+        this.s = s; this.db = db; this.zone = java.time.ZoneId.of(zone);
+    }
 
     private static final String SELECT = OfficeCreditQueries.LINE;
 
     private CreditView row(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         LocalDate due = rs.getObject(8, LocalDate.class);
         String status = rs.getString(9);
-        boolean overdue = "DUE".equals(status) && due != null && due.isBefore(LocalDate.now());
+        // The company's own calendar day: at one in the morning in Cairo the server is still on yesterday, and a debt
+        // taken today was reading as already late.
+        boolean overdue = "DUE".equals(status) && due != null && due.isBefore(LocalDate.now(zone));
         String source = rs.getString(12);
         String sourceStatus = rs.getString(16) != null ? rs.getString(16) : rs.getString(17);
         // The office boy has the money and the thing never happened: this is the one row he still has to answer for, so
