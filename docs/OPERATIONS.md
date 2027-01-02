@@ -37,3 +37,10 @@
   «استلمت من علي», then «استلمت من حسين», each closing only that person's amount. Whoever is not confirmed still owes
   his share.
 - **The buffet speaks of orders, not reservations.** Every buffet screen says order (طلب / أوردر), never reservation.
+
+## Working with the second branch
+
+`mealflow-enhance` is a second line of work on the same product. After every round, read what is new there, compare it
+against `mealflow-improvements`, and take what is right: if a change is sound, does not contradict what is already built
+here, and serves the product, it is taken and carried on as usual. Where the two collide - the same Flyway version, the
+same endpoint built twice - this branch keeps its own working version and the reason is reported, never merged blind.
