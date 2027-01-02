@@ -297,13 +297,13 @@ class PaymentController {
         Object[] row=rows.get(0);
         if(!"CASH".equals(row[0]))
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"NOT_CASH: الدفعة دي مش كاش");
-        if(row[2]!=null) return get(id);
+        if(row[2]!=null) return byId(tenant,id);
         if(!"PENDING_CASH_CONFIRMATION".equals(row[1]))
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
                 "NOT_WAITING_FOR_CASH: الدفعة دي اتقفلت خلاص ("+row[1]+")");
         db.update("update payment_intents set cash_collected_at=now(),cash_collected_by=?,updated_at=now() where tenant_id=? and id=?",actor,tenant,id);
         audit.record(actor,"CASH_COLLECTED","PAYMENT_INTENT",id.toString(),"{}");
-        return get(id);
+        return byId(tenant,id);
     }
 
     @PostMapping("/{id}/refund") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
@@ -367,6 +367,11 @@ class PaymentController {
         var posted=ledger.postPayment(tenant,employee,order,Money.of(amount,Money.EGP),
             provider.equals("CASH")?PaymentChannel.CASH:PaymentChannel.ONLINE,collector,actor,"payment:"+paymentId);
         return new PostedResult(posted.transactionId());
+    }
+    /** The payment as the company holds it, for the hand that took the money - not only for the person who owes it. */
+    private PaymentView byId(UUID tenant,UUID id){
+        return db.query("select * from payment_intents where tenant_id=? and id=?",this::map,tenant,id)
+            .stream().findFirst().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND,"PAYMENT_NOT_FOUND"));
     }
     private PaymentView map(java.sql.ResultSet rs,int n)throws java.sql.SQLException{
         return new PaymentView(rs.getObject("id",UUID.class),rs.getString("provider"),rs.getString("provider_reference"),rs.getBigDecimal("amount"),
