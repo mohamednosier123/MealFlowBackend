@@ -419,7 +419,27 @@ class OrderingService implements OrderingApi {
         if (OrderStateMachine.releasesMoney(next)) {
             ledger.reverse(tenantId, order.ledgerTransactionId(), TransactionType.CANCELLATION_ADJUSTMENT, actorId, "reverse-" + order.id());
         }
-        Order saved = orders.save(order.withStatus(next));
+        // A cancelled order takes no money: what was never collected is called off here, and what the office boy already
+        // has in his hand is marked for a refund instead of sitting as a payment waiting for a confirmation nobody needs.
+        boolean moneyToGiveBack = false;
+        if (next == OrderStatus.CANCELLED || next == OrderStatus.REJECTED) {
+            db.update("""
+                    update public.payment_intents set status = 'CANCELLED', updated_at = now()
+                     where tenant_id = ? and order_id = ? and status in ('PENDING_PROVIDER','REQUIRES_PROVIDER_CONFIGURATION')
+                    """, tenantId, order.id());
+            Integer collected = db.queryForObject("""
+                    select count(*) from public.payment_intents
+                     where tenant_id = ? and order_id = ? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')
+                    """, Integer.class, tenantId, order.id());
+            if (collected != null && collected > 0) {
+                db.update("""
+                        update public.payment_intents set status = 'REFUND_PENDING', updated_at = now()
+                         where tenant_id = ? and order_id = ? and status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT')
+                        """, tenantId, order.id());
+                moneyToGiveBack = true;
+            }
+        }
+        Order saved = orders.save(moneyToGiveBack ? order.withStatus(next).withPaymentStatus(PaymentStatus.REFUND_PENDING) : order.withStatus(next));
         // What the person said when they refused or called it off stays on the order: a refusal with no reason tells the
         // employee nothing, and the notification carries it too.
         String why = reason == null || reason.isBlank() ? null : reason.trim();

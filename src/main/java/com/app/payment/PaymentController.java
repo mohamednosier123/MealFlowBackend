@@ -222,12 +222,23 @@ class PaymentController {
             throw new com.app.shared.DomainException("REFUND_BODY_REQUIRED: send the reason and the refund reference in the body, "
                     + "{\"reason\":\"...\",\"settlementReference\":\"...\"}");
         UUID tenant=TenantContext.require(),actor=actor();
-        var rows=db.query("select employee_id,order_id,provider,amount,status,settled_collector_employee_id,provider_reference from payment_intents where tenant_id=? and id=? for update",
-            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,UUID.class),rs.getString(7)},tenant,id);
+        var rows=db.query("select employee_id,order_id,provider,amount,status,settled_collector_employee_id,provider_reference,ledger_transaction_id from payment_intents where tenant_id=? and id=? for update",
+            (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,UUID.class),rs.getString(7),rs.getObject(8,UUID.class)},tenant,id);
         if(rows.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND);
         Object[] row=rows.get(0);
         UUID employee=(UUID)row[0],orderId=(UUID)row[1];String provider=(String)row[2];BigDecimal amount=(BigDecimal)row[3];String status=(String)row[4];UUID originalCollector=(UUID)row[5];
-        if(!"PAID".equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Only settled payments can be refunded");
+        // Money collected in cash for an order that was then cancelled: it never reached the ledger, so giving it back is a
+        // hand-back between two people, recorded here - not a ledger reversal of a charge that was never posted.
+        boolean handedBackInCash = "REFUND_PENDING".equals(status) && row[7] == null;
+        if(!"PAID".equals(status) && !handedBackInCash)
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Only settled payments can be refunded");
+        if (handedBackInCash) {
+            db.update("update payment_intents set status='REFUNDED',refund_reason=?,refund_reference=?,refunded_at=now(),refunded_by=?,updated_at=now() where tenant_id=? and id=?",
+                    request.reason(), request.settlementReference(), actor, tenant, id);
+            audit.record(actor, "PAYMENT_REFUNDED", "PAYMENT_INTENT", id.toString(), "{\"cash\":\"handed back, never settled\"}");
+            db.update("update ordering.orders set payment_status='UNPAID',version=version+1 where tenant_id=? and id=?", tenant, orderId);
+            return db.query("select * from payment_intents where tenant_id=? and id=?",this::map,tenant,id).get(0);
+        }
         db.query("select id from ordering.orders where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,orderId);
         LedgerAccount source;
         UUID holder=null;

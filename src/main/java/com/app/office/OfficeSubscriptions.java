@@ -111,7 +111,7 @@ class OfficeSubscriptions {
         db.update("insert into office.subscription_invoices(id,tenant_id,subscription_id,delivery_id,number,issued_on,amount,currency,status) values (?,?,?,?,?,?,?,'EGP','ISSUED')",
                 invoiceId, tenant, d.subscriptionId(), deliveryId, number, LocalDate.now(zone), amount);
         postCompanyEntry(tenant, "INVOICE", amount, "INVOICE", invoiceId, "subscription-invoice:" + invoiceId,
-                "Subscription " + d.vendorName() + " - " + d.product() + " " + d.periodMonth().substring(0, 7), by);
+                "اشتراك " + d.vendorName() + " - " + d.product() + " " + d.periodMonth().substring(0, 7), by);
         // the platform earns on the company side only: a rate on what the company is invoiced, from the company settings
         s.recordPlatformFee(tenant, "COMPANY", "SUBSCRIPTION", invoiceId, amount, s.settings(tenant).platformRateCompany());
 
@@ -151,7 +151,7 @@ class OfficeSubscriptions {
         if (!List.of("TRANSFER", "CASH", "CHEQUE").contains(m)) throw new DomainException("PAYMENT_METHOD_NOT_ALLOWED: " + method);
 
         postCompanyEntry(tenant, "PAYMENT", amount.negate(), "INVOICE", invoiceId, "subscription-payment:" + invoiceId,
-                "Paid invoice " + row[2] + (reference == null || reference.isBlank() ? "" : " - " + reference), by);
+                "سداد فاتورة " + row[2] + (reference == null || reference.isBlank() ? "" : " - " + reference), by);
         db.update("update office.subscription_invoices set status='PAID',paid_at=now() where tenant_id=? and id=?", tenant, invoiceId);
         audit.record(by, "OFFICE_SUBSCRIPTION_INVOICE_PAID", "OFFICE_SUBSCRIPTION_INVOICE", invoiceId.toString(),
                 "{\"amount\":\"" + amount.toPlainString() + "\",\"method\":\"" + m + "\"}");
