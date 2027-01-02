@@ -33,5 +33,7 @@
   participant settles with the organizer his own share minus his subsidy (50 - 5 = 45).
 - **«استلمت من فلان» is not a step in the payment.** It is available at any point in the order's life, because the
   organizer may collect from the people first and pay afterwards. The confirmation is what closes that person's amount,
-  not the payment.
+  not the payment, and it is one person at a time: in a group of four the organizer confirms «استلمت من أحمد», then
+  «استلمت من علي», then «استلمت من حسين», each closing only that person's amount. Whoever is not confirmed still owes
+  his share.
 - **The buffet speaks of orders, not reservations.** Every buffet screen says order (طلب / أوردر), never reservation.
