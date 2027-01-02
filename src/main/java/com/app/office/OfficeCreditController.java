@@ -132,6 +132,37 @@ class OfficeCreditController {
         return new RefundedToEmployees(OfficeSupport.money(total), rows.size(), rows);
     }
 
+    /**
+     * The office boy's whole position in one place: what is still owed to him split the way it is collected (cash now,
+     * the week's credit at the end of the week), what is on the company's salary tab, what is already in his hand, and
+     * what he has given back. One row of numbers, so no two screens can disagree about the same money.
+     */
+    record ProviderSummary(BigDecimal cash, BigDecimal week, BigDecimal salaryDeferred, BigDecimal owedTotal,
+                           BigDecimal inHand, BigDecimal givenBack) {}
+
+    @GetMapping("/provider/summary")
+    ProviderSummary summary(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        // An administrator reads the whole office; the office boy reads his own column.
+        String scope = c.admin() ? "" : " and c.provider_employee_id=?";
+        Object[] args = c.admin() ? new Object[]{c.tenant()} : new Object[]{c.tenant(), c.employeeId()};
+        var row = db.query("select "
+                        + "coalesce(sum(case when c.status='DUE' and coalesce(o.payment_method,r.payment_method)='CASH' then c.amount end),0) cash, "
+                        + "coalesce(sum(case when c.status='DUE' and coalesce(o.payment_method,r.payment_method)='CREDIT_WEEK' then c.amount end),0) week, "
+                        + "coalesce(sum(case when c.status='DUE' then c.amount end),0) owed, "
+                        + "coalesce(sum(case when c.status='PAID' then c.amount end),0) in_hand, "
+                        + "coalesce(sum(case when c.status='REFUNDED' then c.amount end),0) given_back "
+                        + "from office.provider_credit c left join office.orders o on o.id=c.order_id left join office.requests r on r.id=c.request_id "
+                        + "where c.tenant_id=?" + scope,
+                (rs, n) -> new BigDecimal[]{rs.getBigDecimal(1), rs.getBigDecimal(2), rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBigDecimal(5)},
+                args).stream().findFirst().orElse(new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
+        // The salary tab is the company's, collected through him: kept as its own number, never added to his own money.
+        BigDecimal salary = db.queryForObject("select coalesce(sum(greatest(a.balance,0)),0) from office.employee_accounts a where a.tenant_id=?",
+                BigDecimal.class, c.tenant());
+        return new ProviderSummary(OfficeSupport.money(row[0]), OfficeSupport.money(row[1]), OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary),
+                OfficeSupport.money(row[2]), OfficeSupport.money(row[3]), OfficeSupport.money(row[4]));
+    }
+
     record ReimbursementView(UUID id, UUID providerEmployeeId, String providerName, UUID requestId, BigDecimal amount, String status, OffsetDateTime createdAt, OffsetDateTime settledAt) {}
 
     /** What the company owes the office boy for free items he bought himself. */
