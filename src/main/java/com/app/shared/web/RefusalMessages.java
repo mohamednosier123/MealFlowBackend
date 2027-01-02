@@ -81,8 +81,10 @@ public final class RefusalMessages {
                 "المناسبة دي اتدفعت خلاص، فمحتاجة تسوية يدوية من المالية.");
         put("CATERING_NOT_OPEN_FOR_OFFERS", "The event is not open for offers any more.",
                 "المناسبة مبقتش مفتوحة للعروض.");
-        put("POLL_ALREADY_OPEN", "You already have an open poll. Close it or wait for it.",
-                "عندك استطلاع مفتوح. اقفله أو استنى.");
+        put("CASH_TAKEN_BY_RESTAURANT", "The restaurant confirms the cash for this order.",
+                "المطعم هو اللي بيأكد استلام كاش الطلب ده.");
+        put("POLL_ALREADY_OPEN", "You already have an open poll. Wait for it to end, or ask an administrator to close it.",
+                "عندك استطلاع مفتوح. استنى لما يخلص، أو اطلب من الأدمن يقفله.");
         put("POLL_CLOSED", "Voting is closed on this poll.", "التصويت على الاستطلاع ده مقفول.");
         put("RESERVATION_NOT_DELIVERABLE", "This booking is not in a state that can be handed over.",
                 "الحجز ده مش في حالة تسمح بتسليمه.");

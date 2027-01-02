@@ -77,7 +77,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus
+        include: health,info    # metrics are not served on the public port
   endpoint:
     health:
       probes:
