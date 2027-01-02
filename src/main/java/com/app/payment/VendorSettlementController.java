@@ -276,7 +276,10 @@ class VendorSettlementController {
 
     @PostMapping("/{id}/void")
     @Transactional
-    SettlementView voidSettlement(@PathVariable UUID id, @Valid @RequestBody VoidRequest r, @AuthenticationPrincipal Jwt jwt) {
+    SettlementView voidSettlement(@PathVariable UUID id, @Valid @RequestBody(required=false) VoidRequest r, @AuthenticationPrincipal Jwt jwt) {
+        // Why a settlement was voided is the whole record of it: a call without that reason is refused in words.
+        if (r == null || r.reason() == null || r.reason().isBlank())
+            throw new com.app.shared.DomainException("VOID_REASON_REQUIRED: say why the settlement is voided, {\"reason\":\"...\"}");
         UUID actor = UUID.fromString(jwt.getSubject());
         UUID tenant = TenantContext.require();
         int n = db.update("update vendor_settlements set status='VOID', void_reason=?, voided_by=?, voided_at=now() where tenant_id=? and id=? and status in ('DRAFT','APPROVED')",

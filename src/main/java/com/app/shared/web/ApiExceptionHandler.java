@@ -143,6 +143,12 @@ class ApiExceptionHandler {
         } else if (message.contains("Cannot deserialize value of type")) {
             detail = "one of the values in the body is not of the expected type";
         }
+        // No body at all is a different complaint from a body that would not parse: the caller sent nothing, and the
+        // answer says so and what the call needs, instead of a sentence about reading.
+        if (message.contains("Required request body is missing")) {
+            detail = "the request body is missing: this call needs a JSON body with the fields it documents "
+                    + "(a settlement reference, a reason, or the values the endpoint asks for)";
+        }
         if (field.find()) detail = detail + " (field: " + field.group(1) + ")";
         var pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
         pd.setProperty("code", "VALIDATION_FAILED");

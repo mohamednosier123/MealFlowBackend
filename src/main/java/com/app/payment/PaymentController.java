@@ -155,7 +155,11 @@ class PaymentController {
     @PostMapping("/{id}/confirm-settlement")
     @PreAuthorize("hasAnyRole('FINANCE_ADMIN','COMPANY_ADMIN')")
     @org.springframework.transaction.annotation.Transactional
-    PaymentView confirmSettlement(@PathVariable UUID id,@Valid @RequestBody ConfirmSettlement request){
+    PaymentView confirmSettlement(@PathVariable UUID id,@Valid @RequestBody(required=false) ConfirmSettlement request){
+        // A body that never arrived is not a body that would not read: the answer names what this call needs.
+        if (request == null || request.settlementReference() == null || request.settlementReference().isBlank())
+            throw new com.app.shared.DomainException("SETTLEMENT_REFERENCE_REQUIRED: send the provider's settlement reference in the body, "
+                    + "{\"settlementReference\":\"...\"}");
         UUID tenant=TenantContext.require(),actor=actor();
         var rows=db.query("select employee_id,order_id,provider,amount,status from payment_intents where tenant_id=? and id=? for update",
             (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5)},tenant,id);
@@ -212,7 +216,11 @@ class PaymentController {
 
     @PostMapping("/{id}/refund") @PreAuthorize("hasAnyRole('COMPANY_ADMIN','FINANCE_ADMIN')")
     @org.springframework.transaction.annotation.Transactional
-    PaymentView refund(@PathVariable UUID id,@Valid @RequestBody RefundRequest request){
+    PaymentView refund(@PathVariable UUID id,@Valid @RequestBody(required=false) RefundRequest request){
+        if (request == null || request.reason() == null || request.reason().isBlank()
+                || request.settlementReference() == null || request.settlementReference().isBlank())
+            throw new com.app.shared.DomainException("REFUND_BODY_REQUIRED: send the reason and the refund reference in the body, "
+                    + "{\"reason\":\"...\",\"settlementReference\":\"...\"}");
         UUID tenant=TenantContext.require(),actor=actor();
         var rows=db.query("select employee_id,order_id,provider,amount,status,settled_collector_employee_id,provider_reference from payment_intents where tenant_id=? and id=? for update",
             (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getObject(6,UUID.class),rs.getString(7)},tenant,id);
