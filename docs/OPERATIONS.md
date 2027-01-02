@@ -19,12 +19,13 @@
 
 - **One person orders, one order.** A single person placing an order is an ordinary order even when the food is for
   four people. More than one person on the same order makes it a shared order, with one organizer.
-- **The organizer is the one the restaurant or the buffet deals with.** He is the payer of the order; on the tab the
-  company carries it and collects from him, in cash he settles it himself and the company is not part of it.
-- **What the members owe each other is not the company's debt, and cash does not touch the books.** When the order is
-  paid in cash, the person who ordered is responsible: he pays the buffet or the restaurant, and he collects from the
-  others. The app keeps that as an internal note between them - it does not track who paid whom and it never puts a
-  member in debt to the company.
-- **Deferred is the company's money, person by person.** When the order is on the tab, the company carries it and
-  deducts each member's own share from his salary: there the app must record every participant's share and charge it.
+- **One way of paying cash, whether the order is one person's or a group's.** The person who ordered pays the counter.
+  In a group, the organizer hands the money over himself - not each member - and then confirms «استلمت من أحمد» for each
+  person, which is what closes that person's amount. Without the confirmation it stands as if the organizer paid for
+  him.
+- **The app tracks who paid the organizer, on the organizer's account, never as a debt to the company.** The company
+  collects from the organizer only, and a member's wallet carries no company debt in the cash case.
+- **The buffet works exactly the same way.**
+- **Deferred is different: the company pays.** It carries the subsidy and deducts the rest from each person's salary on
+  his own, and the report shows it that way.
 - **The buffet speaks of orders, not reservations.** Every buffet screen says order (طلب / أوردر), never reservation.
