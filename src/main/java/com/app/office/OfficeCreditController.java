@@ -163,8 +163,13 @@ class OfficeCreditController {
                         + "select coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0) bal "
                         + "from company.employees e where e.tenant_id=?) t",
                 BigDecimal.class, c.tenant());
-        return new ProviderSummary(OfficeSupport.money(row[0]), OfficeSupport.money(row[1]), OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary),
-                OfficeSupport.money(row[2]), OfficeSupport.money(row[3]), OfficeSupport.money(row[4]));
+        BigDecimal cash = OfficeSupport.money(row[0]), week = OfficeSupport.money(row[1]);
+        BigDecimal salaryTab = OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary);
+        // Everything owed to him in the end: the cash and the week he collected against, and the salary tab he is the one
+        // who collects. The three parts add up to the total by construction, so the screen can never show a total that
+        // its own parts contradict.
+        return new ProviderSummary(cash, week, salaryTab, OfficeSupport.money(cash.add(week).add(salaryTab)),
+                OfficeSupport.money(row[3]), OfficeSupport.money(row[4]));
     }
 
     record ReimbursementView(UUID id, UUID providerEmployeeId, String providerName, UUID requestId, BigDecimal amount, String status, OffsetDateTime createdAt, OffsetDateTime settledAt) {}
