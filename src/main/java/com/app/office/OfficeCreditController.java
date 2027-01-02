@@ -48,13 +48,7 @@ class OfficeCreditController {
 
     OfficeCreditController(OfficeSupport s, JdbcTemplate db) { this.s = s; this.db = db; }
 
-    private static final String SELECT = "select c.id,c.employee_id,e.full_name,c.provider_employee_id,p.full_name,c.order_id,c.amount,c.due_date,c.status,c.paid_at,"
-            + "c.request_id,c.source,coalesce((select string_agg(i.name, ' + ' order by i.name) from office.order_items i where i.order_id=c.order_id),"
-            + "(select r.name from office.requests r where r.id=c.request_id)),"
-            + "c.refunded_at,c.refund_reason,"
-            + "(select r.status from office.requests r where r.id=c.request_id),"
-            + "(select o.status from office.orders o where o.id=c.order_id) "
-            + "from office.provider_credit c join company.employees e on e.id=c.employee_id join company.employees p on p.id=c.provider_employee_id ";
+    private static final String SELECT = OfficeCreditQueries.LINE;
 
     private CreditView row(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         LocalDate due = rs.getObject(8, LocalDate.class);
@@ -97,7 +91,7 @@ class OfficeCreditController {
     @GetMapping("/credit/me")
     MyCredit mine(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.caller(jwt, auth);
-        List<CreditView> rows = db.query(SELECT + "where c.tenant_id=? and c.employee_id=? order by c.status,c.due_date desc", this::row, c.tenant(), c.employeeId());
+        List<CreditView> rows = db.query(OfficeCreditQueries.MINE, this::row, c.tenant(), c.employeeId());
         BigDecimal toOfficeBoy = rows.stream().filter(r -> r.status().equals("DUE")).map(CreditView::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         // The company's side is the ledger balance of the office account: what is charged and not paid yet. Never negative
         // here - a credit balance is the person's, and it is not a debt to be summed with the other one.
@@ -114,8 +108,8 @@ class OfficeCreditController {
     List<CreditView> provider(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
         return c.admin()
-                ? db.query(SELECT + "where c.tenant_id=? order by c.status,c.due_date", this::row, c.tenant())
-                : db.query(SELECT + "where c.tenant_id=? and c.provider_employee_id=? order by c.status,c.due_date", this::row, c.tenant(), c.employeeId());
+                ? db.query(OfficeCreditQueries.ALL, this::row, c.tenant())
+                : db.query(OfficeCreditQueries.BY_PROVIDER, this::row, c.tenant(), c.employeeId());
     }
 
     /** What the office boy has given back to employees, and to whom: the mirror of refundedToMe, from the same rows. */
@@ -125,9 +119,8 @@ class OfficeCreditController {
     RefundedToEmployees refunded(@AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
         List<CreditView> rows = c.admin()
-                ? db.query(SELECT + "where c.tenant_id=? and c.status='REFUNDED' order by c.refunded_at desc", this::row, c.tenant())
-                : db.query(SELECT + "where c.tenant_id=? and c.provider_employee_id=? and c.status='REFUNDED' order by c.refunded_at desc",
-                        this::row, c.tenant(), c.employeeId());
+                ? db.query(OfficeCreditQueries.REFUNDED_ALL, this::row, c.tenant())
+                : db.query(OfficeCreditQueries.REFUNDED_BY_PROVIDER, this::row, c.tenant(), c.employeeId());
         BigDecimal total = rows.stream().map(CreditView::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         return new RefundedToEmployees(OfficeSupport.money(total), rows.size(), rows);
     }
@@ -146,23 +139,13 @@ class OfficeCreditController {
         // An administrator reads the whole office; the office boy reads his own column.
         String scope = c.admin() ? "" : " and c.provider_employee_id=?";
         Object[] args = c.admin() ? new Object[]{c.tenant()} : new Object[]{c.tenant(), c.employeeId()};
-        var row = db.query("select "
-                        + "coalesce(sum(case when c.status='DUE' and coalesce(o.payment_method,r.payment_method)='CASH' then c.amount end),0) cash, "
-                        + "coalesce(sum(case when c.status='DUE' and coalesce(o.payment_method,r.payment_method)='CREDIT_WEEK' then c.amount end),0) week, "
-                        + "coalesce(sum(case when c.status='DUE' then c.amount end),0) owed, "
-                        + "coalesce(sum(case when c.status='PAID' then c.amount end),0) in_hand, "
-                        + "coalesce(sum(case when c.status='REFUNDED' then c.amount end),0) given_back "
-                        + "from office.provider_credit c left join office.orders o on o.id=c.order_id left join office.requests r on r.id=c.request_id "
-                        + "where c.tenant_id=?" + scope,
+        var row = db.query(OfficeCreditQueries.SUMMARY_HEAD + scope,
                 (rs, n) -> new BigDecimal[]{rs.getBigDecimal(1), rs.getBigDecimal(2), rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getBigDecimal(5)},
                 args).stream().findFirst().orElse(new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
         // The salary tab is the company's, collected through him: kept as its own number, never added to his own money.
         // The company tab is the same ledger the employee's own account reads: summed per person, and only the people
         // who owe something, so one person's credit balance does not hide another's debt.
-        BigDecimal salary = db.queryForObject("select coalesce(sum(greatest(bal,0)),0) from ("
-                        + "select coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0) bal "
-                        + "from company.employees e where e.tenant_id=?) t",
-                BigDecimal.class, c.tenant());
+        BigDecimal salary = db.queryForObject(OfficeCreditQueries.SALARY_TAB, BigDecimal.class, c.tenant());
         BigDecimal cash = OfficeSupport.money(row[0]), week = OfficeSupport.money(row[1]);
         BigDecimal salaryTab = OfficeSupport.money(salary == null ? BigDecimal.ZERO : salary);
         // Everything owed to him in the end: the cash and the week he collected against, and the salary tab he is the one
@@ -223,7 +206,7 @@ class OfficeCreditController {
     CreditView refund(@PathVariable UUID id, @org.springframework.web.bind.annotation.RequestBody(required = false) RefundCreditRequest r,
                       @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.caller(jwt, auth);
-        var row = db.query("select employee_id,provider_employee_id,status,amount,request_id,order_id from office.provider_credit where tenant_id=? and id=? for update",
+        var row = db.query(OfficeCreditQueries.LOCK_FOR_REFUND,
                         (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getBigDecimal(4),
                                 rs.getObject(5, UUID.class), rs.getObject(6, UUID.class)},
                         c.tenant(), id)
@@ -237,20 +220,19 @@ class OfficeCreditController {
         if ("REFUNDED".equals(status))
             throw new com.app.shared.ConflictException("ALREADY_REFUNDED: this money was already given back");
         String sourceStatus = row[4] != null
-                ? db.queryForObject("select status from office.requests where tenant_id=? and id=?", String.class, c.tenant(), (UUID) row[4])
-                : db.queryForObject("select status from office.orders where tenant_id=? and id=?", String.class, c.tenant(), (UUID) row[5]);
+                ? db.queryForObject(OfficeCreditQueries.REQUEST_STATUS, String.class, c.tenant(), (UUID) row[4])
+                : db.queryForObject(OfficeCreditQueries.ORDER_STATUS, String.class, c.tenant(), (UUID) row[5]);
         if (!CLOSED.contains(sourceStatus))
             throw new com.app.shared.ConflictException("NOT_CLOSED: the thing was not cancelled (it is " + sourceStatus + "), so the money is still owed");
         String reason = r == null || r.reason() == null || r.reason().isBlank() ? null : r.reason().trim();
-        db.update("update office.provider_credit set status='REFUNDED',refunded_at=now(),refunded_by=?,refund_reason=? where tenant_id=? and id=?",
-                c.userId(), reason, c.tenant(), id);
+        db.update(OfficeCreditQueries.MARK_REFUNDED, c.userId(), reason, c.tenant(), id);
         String amount = ((BigDecimal) row[3]).toPlainString();
         s.audit(c, "OFFICE_PROVIDER_CREDIT_REFUNDED", "OFFICE_CREDIT", id,
                 "{\"amount\":\"" + amount + "\",\"reason\":\"" + (reason == null ? "" : reason.replace("\"", "'")) + "\"}");
         // He is told, because the money leaving his pocket is his to know about.
         s.notify(c.tenant(), List.of((UUID) row[1]), "The money went back", "الفلوس رجعت للموظف",
                 amount + " EGP" + (reason == null ? "" : " - " + reason), amount + " جنيه" + (reason == null ? "" : " - " + reason), "OFFICE_CREDIT", id);
-        return db.query(SELECT + "where c.tenant_id=? and c.id=?", this::row, c.tenant(), id).stream().findFirst()
+        return db.query(OfficeCreditQueries.ONE, this::row, c.tenant(), id).stream().findFirst()
                 .orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
     }
 
@@ -259,7 +241,7 @@ class OfficeCreditController {
     @Transactional
     CreditView markPaid(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
         var c = s.staff(jwt, auth);
-        var row = db.query("select employee_id,provider_employee_id,status,amount from office.provider_credit where tenant_id=? and id=? for update",
+        var row = db.query(OfficeCreditQueries.LOCK_FOR_PAID,
                 (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getBigDecimal(4)}, c.tenant(), id)
                 .stream().findFirst().orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
         if (!c.admin() && !c.employeeId().equals((UUID) row[1])) throw new com.app.shared.NotFoundException("Credit not found");
@@ -271,7 +253,7 @@ class OfficeCreditController {
         s.audit(c, "OFFICE_PROVIDER_CREDIT_PAID", "OFFICE_CREDIT", id, "{\"amount\":\"" + ((BigDecimal) row[3]).toPlainString() + "\"}");
         s.notify(c.tenant(), List.of((UUID) row[0]), "Payment received", "تم استلام الدفعة",
                 ((BigDecimal) row[3]).toPlainString() + " EGP", ((BigDecimal) row[3]).toPlainString() + " جنيه", "OFFICE_CREDIT", id);
-        return db.query(SELECT + "where c.tenant_id=? and c.id=?", this::row, c.tenant(), id).stream().findFirst()
+        return db.query(OfficeCreditQueries.ONE, this::row, c.tenant(), id).stream().findFirst()
                 .orElseThrow(() -> new com.app.shared.NotFoundException("Credit not found"));
     }
 }
