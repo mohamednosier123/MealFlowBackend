@@ -160,13 +160,14 @@ class DuesReportController {
                        coalesce((select sum(l.amount) from ledger.ledger_entries l
                                   where l.tenant_id=e.tenant_id and l.employee_id=e.id and l.account::text='EMPLOYEE_RECEIVABLE'),0) ledger_balance,
                        coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0)
-                     + coalesce((select sum(c.amount) from office.provider_credit c where c.tenant_id=e.tenant_id and c.employee_id=e.id and c.status='DUE'),0) office
+                     + coalesce((select sum(c.amount) from office.provider_credit c where c.tenant_id=e.tenant_id and c.employee_id=e.id and c.status='DUE'),0) office,
+                       coalesce((select sum(l.amount) from office.ledger_entries l where l.tenant_id=e.tenant_id and l.employee_id=e.id),0) office_tab
                 from company.employees e
                 left join company.departments d on d.id = e.department_id and d.tenant_id = e.tenant_id
                 where e.tenant_id = ?
                 order by e.full_name
                 """, (rs, n) -> new DuesRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBigDecimal(4),
-                rs.getBigDecimal(5), rs.getBigDecimal(7), rs.getBigDecimal(6).add(rs.getBigDecimal(7))),
+                rs.getBigDecimal(5), rs.getBigDecimal(7), rs.getBigDecimal(6).add(rs.getBigDecimal(8))),
                 from, from, to, to, from, from, to, to, TenantContext.require())
                 .stream().filter(r -> r.owedByEmployee().signum() != 0 || r.owedToEmployee().signum() != 0
                         || r.net().signum() != 0 || r.officeOwed().signum() != 0).toList();

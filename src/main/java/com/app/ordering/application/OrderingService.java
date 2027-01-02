@@ -376,20 +376,18 @@ class OrderingService implements OrderingApi {
     }
 
     /**
-     * Cash for a cancelled order: the money may already be with the office boy, so the payment stops asking for a
-     * confirmation nobody needs and asks for the money back instead. Says whether anything was marked that way.
+     * Cash for a cancelled order. A payment nobody confirmed taking is simply called off; money that was confirmed
+     * received is owed back by whoever took it. Says whether anything is to be given back.
      */
     private boolean callOffCash(UUID tenantId, UUID orderId) {
-        Integer cash = db.queryForObject("""
-                select count(*) from public.payment_intents
-                 where tenant_id = ? and order_id = ? and provider = 'CASH' and status = 'PENDING_CASH_CONFIRMATION'
-                """, Integer.class, tenantId, orderId);
-        if (cash == null || cash == 0) return false;
         db.update("""
-                update public.payment_intents set status = 'REFUND_PENDING', updated_at = now()
+                update public.payment_intents set status = 'CANCELLED', updated_at = now()
                  where tenant_id = ? and order_id = ? and provider = 'CASH' and status = 'PENDING_CASH_CONFIRMATION'
                 """, tenantId, orderId);
-        return true;
+        return db.update("""
+                update public.payment_intents set status = 'REFUND_PENDING', updated_at = now()
+                 where tenant_id = ? and order_id = ? and provider = 'CASH' and status = 'PAID' and cash_received_at is not null
+                """, tenantId, orderId) > 0;
     }
 
     /**

@@ -141,6 +141,8 @@ class LedgerService implements LedgerApi {
         Split split = db.query("""
                 with classified as (
                     select en.amount,
+                           (""" + IS_PAYMENT + """
+                           ) as is_payment,
                            (""" + BUCKET_CASE + """
                            ) as bucket
                       from ledger.ledger_entries en
@@ -153,15 +155,13 @@ class LedgerService implements LedgerApi {
                   coalesce(sum(amount) filter (where bucket='BUFFET'),0),
                   coalesce(sum(amount) filter (where bucket='GROUP'),0),
                   coalesce(sum(amount) filter (where bucket='OTHER'),0),
-                  coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
-                              and o.status not in ('CANCELLED','REJECTED','SHARED')),0),
-                  coalesce((select sum(o.employee_pays) from ordering.orders o where o.tenant_id=? and o.employee_id=?
-                              and o.status not in ('CANCELLED','REJECTED','SHARED') and o.payment_mode='CASH'),0)
+                  coalesce(sum(amount) filter (where bucket='ORDERS' and not is_payment),0),
+                  coalesce(-sum(amount) filter (where bucket='ORDERS' and is_payment),0)
                 from classified
                 """,(rs,n)->new Split(Money.of(rs.getBigDecimal(1),Money.EGP),Money.of(rs.getBigDecimal(2),Money.EGP),
                     Money.of(rs.getBigDecimal(3),Money.EGP),Money.of(rs.getBigDecimal(4),Money.EGP),Money.of(rs.getBigDecimal(5),Money.EGP),
                     Money.of(rs.getBigDecimal(6),Money.EGP),Money.of(rs.getBigDecimal(7),Money.EGP),Money.of(rs.getBigDecimal(8),Money.EGP)),
-                tenantId, employeeId, tenantId, employeeId, tenantId, employeeId).stream().findFirst()
+                tenantId, employeeId).stream().findFirst()
                 .orElse(new Split(Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP),
                         Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP), Money.zero(Money.EGP)));
         // The office boy keeps his own ledger, so his part is asked for on its own and added as its own component: the
@@ -222,6 +222,24 @@ class LedgerService implements LedgerApi {
      * How a receivable entry is filed: by the thing it was for, and a reversal by the thing its original was for. Written
      * once, used by the wallet and by the unified report, so the two cannot drift apart.
      */
+    /**
+     * Whether a receivable entry is money handed over (a payment or its refund) rather than spending (a charge or its
+     * cancellation). The cash leg of a cash charge is money handed over; a reversal counts as what it reverses.
+     */
+    private static final String IS_PAYMENT = """
+                           case
+                             when en.transaction_type in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND') then true
+                             when en.transaction_type in ('ORDER_CHARGE','BUFFET_CHARGE','CORRECTION') then en.amount < 0
+                             when en.transaction_type='CANCELLATION_ADJUSTMENT' then exists (
+                                 select 1 from ledger.ledger_transactions t
+                                   join ledger.ledger_entries orig on orig.transaction_id=t.reverses_transaction_id
+                                  where t.id=en.transaction_id and orig.account=en.account
+                                    and orig.employee_id is not distinct from en.employee_id and orig.amount=-en.amount
+                                    and (orig.transaction_type in ('EMPLOYEE_PAYMENT','CASH_COLLECTION','REFUND') or orig.amount < 0))
+                             else false
+                           end
+            """;
+
     private static final String BUCKET_CASE = """
                            case
                              when en.transaction_type='CANCELLATION_ADJUSTMENT' then coalesce(

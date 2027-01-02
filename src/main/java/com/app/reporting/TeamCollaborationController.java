@@ -37,7 +37,7 @@ class TeamCollaborationController {
         if(!r.closesAt().isAfter(OffsetDateTime.now())) throw new IllegalArgumentException("Poll closing time must be in the future");
         // One open poll per person: a poll notifies the whole company, so nobody gets to flood it.
         Integer open=db.queryForObject("select count(*) from team_polls where tenant_id=? and created_by=? and closes_at>now() and status='OPEN'",Integer.class,tenant,actor);
-        if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"POLL_ALREADY_OPEN: close or wait for your open poll first");
+        if(open!=null&&open>0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"POLL_ALREADY_OPEN: wait for your open poll to end, or ask an administrator to close it");
         List<OptionView> opts=new ArrayList<>();
         for(String text:r.options().stream().filter(t->t!=null&&!t.isBlank()).map(String::trim).distinct().limit(20).toList())
             opts.add(new OptionView(UUID.randomUUID().toString(),text));

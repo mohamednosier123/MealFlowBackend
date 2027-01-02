@@ -169,6 +169,11 @@ class PaymentController {
         UUID employee=(UUID)row[0],orderId=(UUID)row[1];String provider=(String)row[2];BigDecimal amount=(BigDecimal)row[3];String status=(String)row[4];
         if(!List.of("CASH","PAYROLL").contains(provider)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"This provider requires a configured gateway webhook");
         db.query("select id from ordering.orders where tenant_id=? and id=? for update",(rs,n)->rs.getObject(1,UUID.class),tenant,orderId);
+        // A cash order is booked as paid when it is placed, and the money goes to the restaurant: settling it here booked a
+        // second payment and left the company owing the employee money nobody had given it.
+        if(provider.equals("CASH") && "CASH".equals(db.queryForObject("select payment_mode from ordering.orders where tenant_id=? and id=?",String.class,tenant,orderId)))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "CASH_TAKEN_BY_RESTAURANT: the restaurant confirms the cash for this order");
         String expected=provider.equals("CASH")?"PENDING_CASH_CONFIRMATION":"PENDING_PAYROLL_EXPORT";
         if(!expected.equals(status)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"Payment is not awaiting settlement confirmation");
         UUID collector=provider.equals("CASH")?employeeId(tenant):null;
@@ -191,6 +196,8 @@ class PaymentController {
             select p.id,p.provider,p.order_id,e.full_name,e.email,p.amount,p.status,p.created_at
             from payment_intents p join company.employees e on e.id=p.employee_id and e.tenant_id=p.tenant_id
             where p.tenant_id=? and p.status in ('PENDING_CASH_CONFIRMATION','PENDING_PAYROLL_EXPORT','REFUND_PENDING')
+              and not (p.provider='CASH' and p.status='PENDING_CASH_CONFIRMATION'
+                       and exists(select 1 from ordering.orders o where o.id=p.order_id and o.tenant_id=p.tenant_id and o.payment_mode='CASH'))
             order by p.created_at
             """,(rs,n)->new PendingPaymentView(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),
                 rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getObject(8,OffsetDateTime.class)),TenantContext.require());

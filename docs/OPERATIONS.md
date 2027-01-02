@@ -8,9 +8,5 @@
 
 ## Open decisions
 
-- **Cancelled order with cash collected (open, to settle with Mohamed after the demo).** A cancelled or rejected order
-  now moves a cash payment still sitting at `PENDING_CASH_CONFIRMATION` to `REFUND_PENDING`, and finance sees it in
-  `GET /api/v1/payments/pending` and refunds it with the normal refund action. What is still missing is the fact the
-  system cannot tell apart today: whether the office boy actually took the cash before the order was called off. Until
-  there is a "cash collected" marker on the payment, a cancelled order where no cash changed hands also shows a refund
-  that is owed to nobody. Decide with Mohamed: add the marker, or keep the automatic `REFUND_PENDING`.
+- None on cash refunds. Decided: whoever takes the cash (the restaurant or the order's driver) confirms it at
+  `/api/v1/payments/cash-desk`; only confirmed money is owed back on cancellation, and the same person confirms the return.
