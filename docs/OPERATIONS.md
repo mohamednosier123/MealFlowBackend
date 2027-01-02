@@ -14,3 +14,14 @@
   system cannot tell apart today: whether the office boy actually took the cash before the order was called off. Until
   there is a "cash collected" marker on the payment, a cancelled order where no cash changed hands also shows a refund
   that is owed to nobody. Decide with Mohamed: add the marker, or keep the automatic `REFUND_PENDING`.
+
+## Product rules agreed with the owner (January 2, 2027)
+
+- **One person orders, one order.** A single person placing an order is an ordinary order even when the food is for
+  four people. More than one person on the same order makes it a shared order, with one organizer.
+- **The organizer owes the money.** The organizer is the one who pays the buffet or the restaurant, in cash or on the
+  tab, and the company collects from the organizer only.
+- **What the members owe each other is not the company's debt.** The app tracks who has paid the organizer (a mark plus
+  an entry on the organizer's account), and never puts the members in debt to the company. A member's wallet shows what
+  he owes the company only when the company is the one collecting from him.
+- **The buffet speaks of orders, not reservations.** Every buffet screen says order (طلب / أوردر), never reservation.
