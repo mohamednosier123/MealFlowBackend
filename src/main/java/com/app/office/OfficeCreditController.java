@@ -70,7 +70,7 @@ class OfficeCreditController {
     }
 
     /** A thing that did not happen: the money taken for it belongs back with the person who paid it. */
-    private static final java.util.Set<String> CLOSED = java.util.Set.of("CANCELLED", "REJECTED", "UNAVAILABLE");
+    private static final java.util.Set<String> CLOSED = java.util.Set.of("CANCELLED", "REJECTED", "UNAVAILABLE", "RETURNED");
 
     /**
      * Lifting the week's block for one person, for an administrator, with the reason on record. It covers both sides of

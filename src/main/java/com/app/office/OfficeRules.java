@@ -21,6 +21,8 @@ final class OfficeRules {
 
     private static final Set<Actor> E = Set.of(Actor.EMPLOYEE), P = Set.of(Actor.PROVIDER, Actor.ADMIN), A = Set.of(Actor.ADMIN);
     private static final Set<Actor> EPA = Set.of(Actor.EMPLOYEE, Actor.PROVIDER, Actor.ADMIN), EA = Set.of(Actor.EMPLOYEE, Actor.ADMIN);
+    /** The office boy who bought it, or an administrator acting for him: money going back is not the employee's move. */
+    private static final Set<Actor> PA = Set.of(Actor.PROVIDER, Actor.ADMIN);
 
     /** Order lifecycle. An employee can cancel only until the kitchen (the office boy) starts preparing; delivery can also be confirmed by the employee. */
     private static final Map<String, Map<String, Set<Actor>>> ORDER = Map.of(
@@ -45,7 +47,12 @@ final class OfficeRules {
             // Nothing else was possible from UNAVAILABLE, so a request nobody could source sat there for ever: the
             // employee closes his own, and an administrator closes any.
             "UNAVAILABLE", Map.of("CANCELLED", EA),
-            "READY", Map.of("DELIVERED", EPA));
+            // An item that was bought and delivered can still go back - wrong, damaged, not what was asked for - and the
+            // money the office boy took for it then belongs to the employee again. That return is recorded, with its
+            // reason, by the office boy who bought it or by an administrator; it is not a cancellation of something that
+            // never happened.
+            "READY", Map.of("DELIVERED", EPA),
+            "DELIVERED", Map.of("RETURNED", PA));
 
     static boolean orderMove(String from, String to, Actor actor) { return allowed(ORDER, from, to, actor); }
 

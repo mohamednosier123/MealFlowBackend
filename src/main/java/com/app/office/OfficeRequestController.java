@@ -264,6 +264,30 @@ class OfficeRequestController {
         return finish(jwt, auth, id, "UNAVAILABLE", body == null ? null : body.reason(), body == null ? null : body.alternative(), "Product unavailable", "المنتج غير متاح");
     }
 
+    /**
+     * The item went back after it was delivered - wrong, damaged, not what was asked for. The office boy who bought it
+     * says so, or an administrator for him, and the reason is on record: the money he collected for it is the employee's
+     * again, and the employee is the one who then says he got it back.
+     */
+    @PostMapping("/provider/requests/{id}/return")
+    @Transactional
+    RequestView returned(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest body, @AuthenticationPrincipal Jwt jwt, Authentication auth) {
+        var c = s.staff(jwt, auth);
+        var r = staffLock(c, id);
+        if (body == null || body.reason() == null || body.reason().isBlank())
+            throw new ConflictException("RETURN_REASON_REQUIRED: say why the item went back");
+        if ("RETURNED".equals(r.status())) throw new ConflictException("ALREADY_RETURNED: this item already went back");
+        if (!OfficeRules.requestMove(r.status(), "RETURNED", c.actorForStaff()))
+            throw new ConflictException("INVALID_TRANSITION: " + r.status() + " -> RETURNED (only a delivered item can go back)");
+        String reason = body.reason().trim();
+        // The office boy stays the one who bought it: an administrator recording the return does not become the buyer.
+        setStatus(c, id, r.status(), "RETURNED", reason);
+        String what = s.requestSummary(c.tenant(), id);
+        s.notify(c.tenant(), List.of(r.employee()), "The item went back", "الصنف رجع",
+                what + " - " + reason + ". The office boy has your money; confirm it when he gives it back.", what + " - " + reason, "OFFICE_REQUEST", id);
+        return load(c.tenant(), id);
+    }
+
     record QuotationRequestLite(@Size(max = 300) String reason, @Size(max = 300) String alternative) {}
 
     private RequestView finish(Jwt jwt, Authentication auth, UUID id, String to, String reason, String alternative, String titleEn, String titleAr) {
